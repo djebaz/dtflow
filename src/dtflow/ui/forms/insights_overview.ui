@@ -24,69 +24,119 @@
     </widget></item>
     <item><widget class="QLabel" name="overviewStatus"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
     <item><widget class="QGroupBox" name="overviewWeightsCard">
-     <property name="title"><string>LoRA weights</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <property name="accessibleName"><string>LoRA weights</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <layout class="QVBoxLayout" name="weightsCardLayout">
+      <property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><property name="spacing"><number>0</number></property>
+      <item><widget class="QFrame" name="weightsSectionHeader"><property name="role" stdset="0"><string>sectionHeader</string></property>
+       <layout class="QHBoxLayout" name="weightsHeaderLayout"><property name="leftMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="topMargin"><number>6</number></property><property name="bottomMargin"><number>6</number></property>
+        <item><widget class="QLabel" name="weightsHeading"><property name="text"><string>LoRA weights</string></property><property name="textRole" stdset="0"><string>section</string></property></widget></item>
+       </layout>
+      </widget></item>
+      <item><widget class="QWidget" name="weightsSectionContents"><property name="role" stdset="0"><string>sectionContents</string></property>
      <layout class="QVBoxLayout" name="weightsLayout">
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
       <item><widget class="QLabel" name="weightsContext"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
-      <item><widget class="QWidget" name="weightsTableHost"><layout class="QVBoxLayout" name="weightsTableLayout"/></widget></item>
+      <item><widget class="QWidget" name="weightsTableHost"><layout class="QVBoxLayout" name="weightsTableLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><layout class="QHBoxLayout" name="weightsDetailControls">
       <item><widget class="QComboBox" name="overviewLora"><property name="accessibleName"><string>Inspect a LoRA weight context</string></property></widget></item>
       <item><widget class="QPushButton" name="weightsShowData"><property name="text"><string>Supporting observations</string></property><property name="checkable"><bool>true</bool></property></widget></item>
        <item><spacer name="weightsDetailSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>10</width><height>10</height></size></property></spacer></item>
       </layout></item>
-      <item><widget class="QWidget" name="weightsRangeHost"><layout class="QVBoxLayout" name="weightsRangeLayout"/></widget></item>
-      <item><widget class="QWidget" name="weightsPlotHost"><layout class="QVBoxLayout" name="weightsPlotLayout"/></widget></item>
-      <item><widget class="QWidget" name="weightsPointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="weightsPointsLayout"/></widget></item>
+      <item><widget class="QWidget" name="weightsRangeHost"><layout class="QVBoxLayout" name="weightsRangeLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
+      <item><widget class="QWidget" name="weightsPlotHost"><layout class="QVBoxLayout" name="weightsPlotLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
+      <item><widget class="QWidget" name="weightsPointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="weightsPointsLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><widget class="QLabel" name="weightsNote"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
+     </layout>
+      </widget></item>
      </layout>
     </widget></item>
     <item><widget class="QGroupBox" name="overviewCombinationsCard">
-     <property name="title"><string>LoRA combinations</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <property name="accessibleName"><string>LoRA combinations</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <layout class="QVBoxLayout" name="combinationsCardLayout">
+      <property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><property name="spacing"><number>0</number></property>
+      <item><widget class="QFrame" name="combinationsSectionHeader"><property name="role" stdset="0"><string>sectionHeader</string></property>
+       <layout class="QHBoxLayout" name="combinationsHeaderLayout"><property name="leftMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="topMargin"><number>6</number></property><property name="bottomMargin"><number>6</number></property>
+        <item><widget class="QLabel" name="combinationsHeading"><property name="text"><string>LoRA combinations</string></property><property name="textRole" stdset="0"><string>section</string></property></widget></item>
+       </layout>
+      </widget></item>
+      <item><widget class="QWidget" name="combinationsSectionContents"><property name="role" stdset="0"><string>sectionContents</string></property>
      <layout class="QVBoxLayout" name="combinationsLayout">
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
       <item><widget class="QLabel" name="combinationsContext"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
-      <item><widget class="QWidget" name="combinationsTableHost"><layout class="QVBoxLayout" name="combinationsTableLayout"/></widget></item>
+      <item><widget class="QWidget" name="combinationsTableHost"><layout class="QVBoxLayout" name="combinationsTableLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><widget class="QLabel" name="combinationsNote"><property name="wordWrap"><bool>true</bool></property><property name="textRole" stdset="0"><string>supporting</string></property><property name="text"><string>Jointly observed weights only; select a combination to inspect its evidence.</string></property></widget></item>
+     </layout>
+      </widget></item>
      </layout>
     </widget></item>
     <item><widget class="QGroupBox" name="overviewResolutionCard">
-     <property name="title"><string>Resolution &amp; aspect ratio</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <property name="accessibleName"><string>Resolution &amp; aspect ratio</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <layout class="QVBoxLayout" name="resolutionCardLayout">
+      <property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><property name="spacing"><number>0</number></property>
+      <item><widget class="QFrame" name="resolutionSectionHeader"><property name="role" stdset="0"><string>sectionHeader</string></property>
+       <layout class="QHBoxLayout" name="resolutionHeaderLayout"><property name="leftMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="topMargin"><number>6</number></property><property name="bottomMargin"><number>6</number></property>
+        <item><widget class="QLabel" name="resolutionHeading"><property name="text"><string>Resolution &amp; aspect ratio</string></property><property name="textRole" stdset="0"><string>section</string></property></widget></item>
+       </layout>
+      </widget></item>
+      <item><widget class="QWidget" name="resolutionSectionContents"><property name="role" stdset="0"><string>sectionContents</string></property>
      <layout class="QVBoxLayout" name="resolutionLayout">
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
       <item><widget class="QLabel" name="resolutionContext"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
-      <item><widget class="QWidget" name="resolutionTableHost"><layout class="QVBoxLayout" name="resolutionTableLayout"/></widget></item>
+      <item><widget class="QWidget" name="resolutionTableHost"><layout class="QVBoxLayout" name="resolutionTableLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><widget class="QLabel" name="resolutionNote"><property name="wordWrap"><bool>true</bool></property><property name="textRole" stdset="0"><string>supporting</string></property><property name="text"><string>Compare observed resolutions; pixel area and aspect ratio are shown separately.</string></property></widget></item>
+     </layout>
+      </widget></item>
      </layout>
     </widget></item>
     <item><widget class="QGroupBox" name="overviewSamplingCard">
-     <property name="title"><string>Sampling — top 3 per checkpoint</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <property name="accessibleName"><string>Sampling — top 3 per checkpoint</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <layout class="QVBoxLayout" name="samplingCardLayout">
+      <property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><property name="spacing"><number>0</number></property>
+      <item><widget class="QFrame" name="samplingSectionHeader"><property name="role" stdset="0"><string>sectionHeader</string></property>
+       <layout class="QHBoxLayout" name="samplingHeaderLayout"><property name="leftMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="topMargin"><number>6</number></property><property name="bottomMargin"><number>6</number></property>
+        <item><widget class="QLabel" name="samplingHeading"><property name="text"><string>Sampling — top 3 per checkpoint</string></property><property name="textRole" stdset="0"><string>section</string></property></widget></item>
+       </layout>
+      </widget></item>
+      <item><widget class="QWidget" name="samplingSectionContents"><property name="role" stdset="0"><string>sectionContents</string></property>
      <layout class="QVBoxLayout" name="samplingLayout">
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
       <item><widget class="QLabel" name="samplingContext"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
-      <item><widget class="QWidget" name="samplingTableHost"><layout class="QVBoxLayout" name="samplingTableLayout"/></widget></item>
+      <item><widget class="QWidget" name="samplingTableHost"><layout class="QVBoxLayout" name="samplingTableLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><layout class="QHBoxLayout" name="stepsDetailControls">
       <item><widget class="QComboBox" name="overviewSampler"><property name="accessibleName"><string>Sampler context for steps and guidance</string></property></widget></item>
       <item><widget class="QPushButton" name="stepsShowData"><property name="text"><string>Supporting observations</string></property><property name="checkable"><bool>true</bool></property></widget></item>
        <item><spacer name="stepsDetailSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>10</width><height>10</height></size></property></spacer></item>
       </layout></item>
-      <item><widget class="QWidget" name="stepsRangeHost"><layout class="QVBoxLayout" name="stepsRangeLayout"/></widget></item>
+      <item><widget class="QWidget" name="stepsRangeHost"><layout class="QVBoxLayout" name="stepsRangeLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><layout class="QHBoxLayout" name="stepsChartsLayout">
-      <item><widget class="QWidget" name="stepsPlotHost"><layout class="QVBoxLayout" name="stepsPlotLayout"/></widget></item>
-      <item><widget class="QWidget" name="stepsTimingHost"><layout class="QVBoxLayout" name="stepsTimingLayout"/></widget></item>
+      <item><widget class="QWidget" name="stepsPlotHost"><layout class="QVBoxLayout" name="stepsPlotLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
+      <item><widget class="QWidget" name="stepsTimingHost"><layout class="QVBoxLayout" name="stepsTimingLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       </layout></item>
-      <item><widget class="QWidget" name="stepsPointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="stepsPointsLayout"/></widget></item>
+      <item><widget class="QWidget" name="stepsPointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="stepsPointsLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><widget class="QLabel" name="stepsNote"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
+     </layout>
+      </widget></item>
      </layout>
     </widget></item>
     <item><widget class="QGroupBox" name="overviewGuidanceCard">
-     <property name="title"><string>Guidance (CFG)</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <property name="accessibleName"><string>Guidance (CFG)</string></property><property name="role" stdset="0"><string>sectionCard</string></property>
+     <layout class="QVBoxLayout" name="guidanceCardLayout">
+      <property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><property name="spacing"><number>0</number></property>
+      <item><widget class="QFrame" name="guidanceSectionHeader"><property name="role" stdset="0"><string>sectionHeader</string></property>
+       <layout class="QHBoxLayout" name="guidanceHeaderLayout"><property name="leftMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="topMargin"><number>6</number></property><property name="bottomMargin"><number>6</number></property>
+        <item><widget class="QLabel" name="guidanceHeading"><property name="text"><string>Guidance (CFG)</string></property><property name="textRole" stdset="0"><string>section</string></property></widget></item>
+       </layout>
+      </widget></item>
+      <item><widget class="QWidget" name="guidanceSectionContents"><property name="role" stdset="0"><string>sectionContents</string></property>
      <layout class="QVBoxLayout" name="guidanceLayout">
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
-      <item><widget class="QWidget" name="guidanceRangeHost"><layout class="QVBoxLayout" name="guidanceRangeLayout"/></widget></item>
-      <item><widget class="QWidget" name="guidancePlotHost"><layout class="QVBoxLayout" name="guidancePlotLayout"/></widget></item>
+      <item><widget class="QWidget" name="guidanceRangeHost"><layout class="QVBoxLayout" name="guidanceRangeLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
+      <item><widget class="QWidget" name="guidancePlotHost"><layout class="QVBoxLayout" name="guidancePlotLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><widget class="QPushButton" name="guidanceShowData"><property name="text"><string>Supporting observations</string></property><property name="checkable"><bool>true</bool></property></widget></item>
-      <item><widget class="QWidget" name="guidancePointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="guidancePointsLayout"/></widget></item>
+      <item><widget class="QWidget" name="guidancePointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="guidancePointsLayout"><property name="leftMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
       <item><widget class="QLabel" name="guidanceNote"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
+     </layout>
+      </widget></item>
      </layout>
     </widget></item>
     <item><spacer name="overviewBottomSpacer"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeHint" stdset="0"><size><width>10</width><height>10</height></size></property></spacer></item>
