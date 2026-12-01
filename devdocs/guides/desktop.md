@@ -374,16 +374,16 @@ counts/navigation can still update.
 
 ### Rate a saved image
 
-Rate a saved still image in Generate or in the bottom-right overlay in **Images → Detail**. Each row has five stars: **Very poor**, **Poor**, **Acceptable**, **Good**, and **Very good**. An empty row is **Unrated**.
+Rate a saved still image in Generate or in the bottom-right overlay in **Images → Detail**. Each row is a compact five-segment gauge, filling from blue to purple: **Very poor**, **Poor**, **Acceptable**, **Good**, and **Very good**. An empty gauge is **Unrated**.
 
-| Rating | What to judge | 1 ★ | 2 ★ | 3 ★ | 4 ★ | 5 ★ |
+| Rating | What to judge | 1/5 | 2/5 | 3/5 | 4/5 | 5/5 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Instruction adherence | How closely the result follows the prompt and any source image, mask or ControlNet input. Include areas intended to stay unchanged during inpainting. | 1 | 2 | 3 | 4 | 5 |
 | Image quality | Visual coherence, aesthetics and unwanted artifacts. | 6 | 7 | 8 | 9 | 0 |
 
-Click a star or press the corresponding physical number-row key while reviewing the image. French AZERTY works without Shift, and the numeric keypad works with Num Lock on. Text-entry fields keep their normal keys. To clear a rating, click the highest filled star in that row again. With keyboard focus on a star, **Space** activates it the same way.
+Click a segment or press the corresponding physical number-row key while reviewing the image. French AZERTY works without Shift, and the numeric keypad works with Num Lock on. Text-entry fields keep their normal keys. To clear a rating, click the last filled segment in that row again. With keyboard focus on a segment, **Space** activates it the same way.
 
-The stars update immediately and the row says **Saving…** until the write succeeds. **Saved** or **Cleared** confirms it completed. If the write fails, the last confirmed stars return and the row says **Not saved**. Ratings follow the individual image between Generate and Images and across restarts.
+The gauge updates immediately. A small **…** indicates loading or saving, **✓** confirms a saved rating, and **○** marks an unrated or cleared row. If the write fails, the last confirmed segments return and **!** signals that the edit was not saved; a warning also explains the failure. Hover the indicator for the full rating and save status; accessible labels retain that wording too. Ratings follow the individual image between Generate and Images and across restarts.
 
 In a Generate batch, click **Rate** on a saved image tile, or focus the grid and use **Left/Right** to select a saved image. Click the rest of the tile to open it in Images. If a single attempt returned several outputs, select the image in Generate Details. For Inpaint or ControlNet, use the canvas's **Result** view. In Images, use **Previous/Next**, the filmstrip or **Left/Right** to move through images in Detail. Rating keeps the current image selected. In F6, select **Rate** in the Forward / Backward / New / Rate cycle to advance after both ratings are saved. It moves forward through outputs with at least one rating missing, wraps once, and exits when none remain. Manual arrows can skip the current image.
 

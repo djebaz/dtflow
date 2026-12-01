@@ -18,6 +18,15 @@ _NUMBER_ROW = (1, 2, 3, 4, 5, 6, 7, 8, 9, 0)
 # Cocoa uses the NSEvent virtual codes for the physical number row.
 _MAC_NUMBER_ROW = dict(zip((0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D), _NUMBER_ROW, strict=True))
 _MODIFIERS = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier
+_STATUS = {
+    "Saving…": ("…", "pending"),
+    "Loading…": ("…", "pending"),
+    "Saved": ("✓", "saved"),
+    "Cleared": ("○", "empty"),
+    "Unrated": ("○", "empty"),
+    "Not saved": ("!", "error"),
+    "Unavailable": ("!", "error"),
+}
 
 
 def _rating_key(event, platform: str) -> int | None:
@@ -126,7 +135,7 @@ class RatingPanel(QObject):
         for dimension in _DIMENSIONS:
             buttons = tuple(getattr(form, f"{dimension}{level}Button") for level in range(1, 6))
             for level, button in enumerate(buttons, 1):
-                button.clicked.connect(lambda _, d=dimension, v=level: self._star_clicked(d, v))
+                button.clicked.connect(lambda _, d=dimension, v=level: self._segment_clicked(d, v))
             self._rows[dimension] = buttons, getattr(form, f"{dimension}Status")
         form.installEventFilter(self)
         form.hide()
@@ -138,7 +147,7 @@ class RatingPanel(QObject):
         index, level = divmod(_NUMBER_ROW.index(key), 5)
         self.save(_DIMENSIONS[index], level + 1)
 
-    def _star_clicked(self, dimension: str, level: int) -> None:
+    def _segment_clicked(self, dimension: str, level: int) -> None:
         self.save(dimension, None if level == self._score(dimension) else level)
 
     def select(self, identity, *, ready=True):
@@ -198,7 +207,6 @@ class RatingPanel(QObject):
             for level, button in enumerate(buttons, 1):
                 filled = score is not None and level <= score
                 button.setChecked(filled)
-                button.setText("★" if filled else "☆")
             if dimension in self._pending:
                 message = "Saving…"
             elif dimension in self._feedback:
@@ -207,8 +215,15 @@ class RatingPanel(QObject):
                 message = "Unavailable" if self._load_failed else "Loading…"
             else:
                 message = "Saved" if score is not None else "Unrated"
-            status.setText(message)
-            status.setToolTip(f"{_LABELS[score - 1]} · {score}/5 · {message}" if score is not None else message)
+            symbol, state = _STATUS[message]
+            description = f"{_LABELS[score - 1]} · {score}/5 · {message}" if score is not None else message
+            status.setText(symbol)
+            status.setToolTip(description)
+            status.setAccessibleName(f"{dimension.capitalize()}: {description}")
+            if status.property("ratingState") != state:
+                status.setProperty("ratingState", state)
+                status.style().unpolish(status)
+                status.style().polish(status)
 
     def save(self, dimension, value):
         if not self._ready or self.owner.runner.closed:

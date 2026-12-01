@@ -113,7 +113,7 @@ WSL access continues to follow the runtime's SQLite ownership limitations.
 Generate and Gallery Detail use one shared Designer form and a window-owned
 controller. Gallery mounts it in the bottom-right canvas overlay and moves that same form into the F6 information panel during playback. Rate mode queries the next incomplete still-image identity in the existing filtered sort after both values commit. State is read
 when a committed output is selected or its rating panel is shown again. The
-controller serializes requests across both surfaces and shows pending changes
+controller presents compact blue-to-purple segmented gauges with visual status indicators, full tooltips and accessible status labels. It serializes requests across both surfaces and shows pending changes
 separately for each rating. Successful writes confirm the stored values.
 If the initial Rate lookup returns the current image after its ratings have finished saving, it rechecks the next incomplete image once the lookup settles so completion signals received during the lookup are not lost.
 Failed writes return the row to its last confirmed value. Callbacks for other

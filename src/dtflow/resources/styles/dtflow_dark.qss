@@ -2917,34 +2917,62 @@ QFrame#ImageRatings {
   border-radius: ${size.radius};
 }
 QFrame#ImageRatings QToolButton {
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: ${size.radiusSm};
-  color: ${color.secondary};
-  font-size: 13pt;
-  min-width: 20px;
-  min-height: 20px;
+  background: ${color.button};
+  border: 1px solid ${color.buttonBorder};
+  border-radius: ${size.radius2xs};
+  min-width: 16px;
+  max-width: 16px;
+  min-height: 14px;
+  max-height: 14px;
   padding: 0;
 }
 QFrame#ImageRatings QToolButton:checked {
-  color: ${color.selectionText};
-  background: ${color.selection};
+  background: ${color.accent};
+  border-color: ${color.accent};
+}
+QFrame#ImageRatings QToolButton[ratingLevel="2"]:checked {
+  background: ${color.ratingLowMid};
+  border-color: ${color.ratingLowMid};
+}
+QFrame#ImageRatings QToolButton[ratingLevel="3"]:checked {
+  background: ${color.ratingMid};
+  border-color: ${color.ratingMid};
+}
+QFrame#ImageRatings QToolButton[ratingLevel="4"]:checked {
+  background: ${color.ratingHighMid};
+  border-color: ${color.ratingHighMid};
+}
+QFrame#ImageRatings QToolButton[ratingLevel="5"]:checked {
+  background: ${color.runStart};
+  border-color: ${color.runStart};
 }
 QFrame#ImageRatings QToolButton:hover,
-QFrame#ImageRatings QToolButton:checked:hover {
-  background: ${color.selectionHover};
-}
-QFrame#ImageRatings QToolButton:focus {
+QFrame#ImageRatings QToolButton:focus,
+QFrame#ImageRatings QToolButton:checked:hover,
+QFrame#ImageRatings QToolButton:checked:focus {
   border-color: ${color.focus};
 }
 QFrame#ImageRatings QToolButton:disabled {
-  color: ${color.disabled};
-  background: transparent;
+  background: ${color.disabledBorder};
+  border-color: ${color.border};
 }
 QFrame#ImageRatings QLabel[role="ratingStatus"],
 QWidget#GalleryDetailPage QFrame#ImageRatings QLabel[role="ratingStatus"] {
   color: ${color.secondary};
   font-size: ${type.small};
-  padding-left: 4px;
-  min-width: 64px;
+  padding: 0;
+  min-width: 14px;
+  max-width: 14px;
+}
+QFrame#ImageRatings QLabel[ratingState="saved"],
+QWidget#GalleryDetailPage QFrame#ImageRatings QLabel[ratingState="saved"] {
+  color: ${color.success};
+}
+QFrame#ImageRatings QLabel[ratingState="pending"],
+QWidget#GalleryDetailPage QFrame#ImageRatings QLabel[ratingState="pending"] {
+  color: ${color.warning};
+}
+QFrame#ImageRatings QLabel[ratingState="error"],
+QWidget#GalleryDetailPage QFrame#ImageRatings QLabel[ratingState="error"] {
+  color: ${color.error};
 }
