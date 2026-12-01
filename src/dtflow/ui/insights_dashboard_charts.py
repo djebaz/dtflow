@@ -195,7 +195,7 @@ class WeightRangeComparison(_Hit):
         return (
             QFontMetrics(self._heading).height()
             + 2 * QFontMetrics(self._metric).height()
-            + 6 * QFontMetrics(self._small).height()
+            + 7 * QFontMetrics(self._small).height()
             + 5 * self._gutter
         )
 
@@ -284,13 +284,34 @@ class WeightRangeComparison(_Hit):
             painter.setPen(QPen(colors["borderStrong"], 1))
             painter.drawLine(QPointF(x(low), y), QPointF(x(high), y))
 
+            def zone_rect(first, last):
+                # Minimum visual width is in pixels, not an inferred weight interval.
+                center = (x(first) + x(last)) / 2
+                extent = min(width, max(2 * g, x(last) - x(first)))
+                start = max(left, min(center - extent / 2, right - extent))
+                return QRectF(start, y - 4, extent, 8)
+
             def zone(first, last, color):
-                painter.setPen(QPen(color, 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                painter.drawLine(QPointF(x(first), y), QPointF(x(last), y))
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(color)
-                painter.drawEllipse(QPointF(x(first), y), 3, 3)
-                painter.drawEllipse(QPointF(x(last), y), 3, 3)
+                painter.drawRoundedRect(zone_rect(first, last), 4, 4)
+
+            # Graduations describe the observed domain, not additional observations.
+            ticks = [low]
+            if high > low:
+                target = (high - low) / 4
+                magnitude = 10 ** math.floor(math.log10(target))
+                step = next(m * magnitude for m in (1, 2, 2.5, 5, 10) if m * magnitude >= target)
+                first_tick = math.ceil(low / step)
+                last_tick = math.floor(high / step)
+                ticks.extend(
+                    k * step for k in range(first_tick, last_tick + 1)
+                    if low < k * step < high
+                )
+                ticks.append(high)
+            for value in ticks:
+                painter.setPen(QPen(colors["borderStrong"], 1))
+                painter.drawLine(QPointF(x(value), y + 5), QPointF(x(value), y + 9))
 
             for first, last in poor_runs:
                 zone(first, last, self._poor)
@@ -303,10 +324,27 @@ class WeightRangeComparison(_Hit):
                 # Preserve the poor zone; outline the selected best point or interval separately.
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(colors["focus"], 1))
-                painter.drawRoundedRect(QRectF(x(lo) - 5, y - 5, x(hi) - x(lo) + 10, 10), 4, 4)
+                painter.drawRoundedRect(zone_rect(lo, hi).adjusted(-1, -1, 1, 1), 4, 4)
             else:
                 zone(lo, hi, colors["accent"])
             top += 2 * g
+            # Reserve both endpoint labels, then show as many interior labels as fit.
+            metrics = QFontMetrics(self._small)
+
+            def tick_label(value):
+                label = f"{value:.6g}"
+                extent = metrics.horizontalAdvance(label) + 2
+                start = max(left, min(x(value) - extent / 2, right - extent))
+                return label, QRectF(start, top, extent, small)
+
+            endpoints = [tick_label(low)] if high == low else [tick_label(low), tick_label(high)]
+            occupied = []
+            for label, area in endpoints + [tick_label(value) for value in ticks[1:-1]]:
+                if any(area.adjusted(-3, 0, 3, 0).intersects(other) for other in occupied):
+                    continue
+                text(label, area, self._small, colors["secondary"], Qt.AlignmentFlag.AlignHCenter)
+                occupied.append(area)
+            top += small
             line(f"Observed: {low:g}–{high:g}" if low != high else f"Observed: {low:g}",
                  small, self._small, colors["secondary"])
             text(f"F {f}", QRectF(left, top, width / 2, metric), self._metric, self._fidelity)
