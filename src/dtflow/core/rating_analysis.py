@@ -34,24 +34,24 @@ class Record:
     terms: frozenset[str]
     # (lora identifier, phrase, state, explicit weight): state is present, absent or unknown (phrase "")
     triggers: tuple[tuple[str, str, str, float | None], ...]
-    adherence: int  # 0 = unrated, else 1..5
+    fidelity: int  # 0 = unrated, else 1..5
     quality: int
 
 
 class Tally:
     """Outputs and the two independent rating distributions of one group."""
 
-    __slots__ = ("n", "a", "q", "attempts")
+    __slots__ = ("n", "f", "q", "attempts")
 
     def __init__(self, track_attempts: bool = False):
         self.n = 0
-        self.a = [0] * 6
+        self.f = [0] * 6
         self.q = [0] * 6
         self.attempts = set() if track_attempts else None
 
     def add(self, record: Record) -> None:
         self.n += 1
-        self.a[record.adherence] += 1
+        self.f[record.fidelity] += 1
         self.q[record.quality] += 1
         if self.attempts is not None:
             self.attempts.add(record.attempt)
@@ -59,18 +59,18 @@ class Tally:
     def merge(self, other: "Tally") -> None:
         self.n += other.n
         for index in range(6):
-            self.a[index] += other.a[index]
+            self.f[index] += other.f[index]
             self.q[index] += other.q[index]
 
     def minus(self, other: "Tally") -> "Tally":
         result = Tally()
         result.n = self.n - other.n
-        result.a = [x - y for x, y in zip(self.a, other.a, strict=True)]
+        result.f = [x - y for x, y in zip(self.f, other.f, strict=True)]
         result.q = [x - y for x, y in zip(self.q, other.q, strict=True)]
         return result
 
     def frozen(self) -> "Group":
-        return Group(self.n, len(self.attempts) if self.attempts is not None else 0, tuple(self.a), tuple(self.q))
+        return Group(self.n, len(self.attempts) if self.attempts is not None else 0, tuple(self.f), tuple(self.q))
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +79,7 @@ class Group:
 
     n: int = 0
     attempts: int = 0
-    a: Dist = (0,) * 6
+    f: Dist = (0,) * 6
     q: Dist = (0,) * 6
 
     def rated(self, dimension: str) -> int:
@@ -87,7 +87,7 @@ class Group:
         return sum(self.counts(dimension)[1:])
 
     def counts(self, dimension: str) -> Dist:
-        return self.a if dimension == "adherence" else self.q
+        return self.f if dimension == "fidelity" else self.q
 
 
 def rated(counts: Dist) -> int:
@@ -160,7 +160,7 @@ def parse_record(
     identity: str,
     attempt: str,
     request_json: str,
-    adherence,
+    fidelity,
     quality,
     trigger_words: dict[tuple[str, int], str],
 ) -> Record | None:
@@ -206,7 +206,7 @@ def parse_record(
         tuple(parsed),
         tokenize(prompt) if isinstance(prompt, str) else frozenset(),
         tuple(triggers),
-        adherence if type(adherence) is int and 1 <= adherence <= 5 else 0,
+        fidelity if type(fidelity) is int and 1 <= fidelity <= 5 else 0,
         quality if type(quality) is int and 1 <= quality <= 5 else 0,
     )
 
@@ -227,14 +227,14 @@ class View:
     bin_width: float = 0.25
     min_samples: int = 10
     sort: str = "poor"
-    metric: str = "adherence"
+    metric: str = "fidelity"
     phrase: str = ""  # trigger whose emphasis matrix is shown
 
 
 @dataclass(frozen=True, slots=True)
 class Summary:
     analyzed: int
-    rated_a: int
+    rated_f: int
     rated_q: int
     unrated_a: int
     unrated_q: int
@@ -279,15 +279,15 @@ class Comparison:
     without: Group
     used: int  # strata that qualify in at least one dimension
     strata: int  # strata containing the term or trigger
-    ok_a: bool  # adherence comparable: some stratum has the minimum rated adherence on both sides
+    ok_f: bool  # fidelity comparable: some stratum has the minimum rated fidelity on both sides
     ok_q: bool
 
     @property
     def comparable(self) -> bool:
-        return self.ok_a or self.ok_q
+        return self.ok_f or self.ok_q
 
     def ok(self, dimension: str) -> bool:
-        return self.ok_a if dimension == "adherence" else self.ok_q
+        return self.ok_f if dimension == "fidelity" else self.ok_q
 
     def delta(self, dimension: str) -> float | None:
         first, second = mean(self.with_.counts(dimension)), mean(self.without.counts(dimension))
@@ -325,7 +325,7 @@ class TriggerResult:
 
 
 def summarize(records: list[Record], unreadable: int) -> Summary:
-    ra = sum(1 for r in records if r.adherence)
+    ra = sum(1 for r in records if r.fidelity)
     rq = sum(1 for r in records if r.quality)
     return Summary(
         len(records), ra, rq, len(records) - ra, len(records) - rq, len({r.attempt for r in records}), unreadable
@@ -357,13 +357,13 @@ def _ranked(tallies: dict, kind: str, view: View) -> tuple[Entry, ...]:
 
     def sparse(entry):
         group = entry.group
-        return group.rated("adherence") < view.min_samples and group.rated("quality") < view.min_samples
+        return group.rated("fidelity") < view.min_samples and group.rated("quality") < view.min_samples
 
     def share(group):
         # A dimension below the minimum rated sample does not decide the order.
         values = [
             poor_share(counts) or 0
-            for dim, counts in (("adherence", group.a), ("quality", group.q))
+            for dim, counts in (("fidelity", group.f), ("quality", group.q))
             if group.rated(dim) >= view.min_samples
         ]
         return max(values, default=0)
@@ -373,7 +373,7 @@ def _ranked(tallies: dict, kind: str, view: View) -> tuple[Entry, ...]:
         if view.sort == "n":
             value = -group.n
         elif view.sort == "mean_a":
-            value = mean(group.a) if mean(group.a) is not None else 9
+            value = mean(group.f) if mean(group.f) is not None else 9
         elif view.sort == "mean_q":
             value = mean(group.q) if mean(group.q) is not None else 9
         else:  # highest poor share of either dimension first
@@ -411,8 +411,8 @@ def weight_curve(records: list[Record], view: View) -> WeightResult:
 
 
 def _rated_counter(metric: str) -> Callable[[Record], bool]:
-    if metric == "adherence":
-        return lambda record: record.adherence > 0
+    if metric == "fidelity":
+        return lambda record: record.fidelity > 0
     return lambda record: record.quality > 0
 
 
@@ -463,8 +463,8 @@ def _compare(strata: dict, key: tuple, minimum: int) -> tuple[Comparison, set]:
     counts (qualifying strata per comparable dimension, every stratum otherwise): drill-down selects from it.
     """
     pools = {}
-    for dimension in ("adherence", "quality"):
-        slot = "a" if dimension == "adherence" else "q"
+    for dimension in ("fidelity", "quality"):
+        slot = "f" if dimension == "fidelity" else "q"
         with_, without, raw_with, raw_without, used = [0] * 6, [0] * 6, [0] * 6, [0] * 6, set()
         counts = {"with": 0, "without": 0, "raw_with": 0, "raw_without": 0}
         for name, (w, total) in strata.items():
@@ -489,17 +489,17 @@ def _compare(strata: dict, key: tuple, minimum: int) -> tuple[Comparison, set]:
             counts["with"] if ok else counts["raw_with"],
             counts["without"] if ok else counts["raw_without"],
         )
-    ok_a, used_a, wa, oa, nwa, nowa = pools["a"]
+    ok_f, used_f, wa, oa, nwa, nowa = pools["f"]
     ok_q, used_q, wq, oq, nwq, nowq = pools["q"]
     everything = set(strata)
-    chosen = (used_a if ok_a else everything) | (used_q if ok_q else everything)
+    chosen = (used_f if ok_f else everything) | (used_q if ok_q else everything)
     comparison = Comparison(
         key,
         Group(max(nwa, nwq), 0, wa, wq),
         Group(max(nowa, nowq), 0, oa, oq),
-        len(used_a | used_q),
+        len(used_f | used_q),
         len(strata),
-        ok_a,
+        ok_f,
         ok_q,
     )
     return comparison, chosen
@@ -535,7 +535,7 @@ def _strata_of_term(records: list[Record], term: str) -> dict:
 
 def _sorted_terms(rows: list[Comparison], view: View) -> list[Comparison]:
     def drop(row):
-        values = [d for d in (row.delta("adherence"), row.delta("quality")) if d is not None]
+        values = [d for d in (row.delta("fidelity"), row.delta("quality")) if d is not None]
         return sum(values) / len(values) if values else 0.0
 
     def order(row):

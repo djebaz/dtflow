@@ -11,70 +11,70 @@
    <property name="horizontalSpacing"><number>2</number></property>
    <property name="verticalSpacing"><number>1</number></property>
    <item row="0" column="0">
-    <widget class="QLabel" name="adherenceLabel">
-     <property name="text"><string>Adherence</string></property>
-     <property name="accessibleName"><string>Instruction adherence</string></property>
+    <widget class="QLabel" name="fidelityLabel">
+     <property name="text"><string>Fidelity</string></property>
+     <property name="accessibleName"><string>Instruction fidelity</string></property>
      <property name="toolTip"><string>How closely the image follows the prompt and any source image, mask or ControlNet input. For inpainting, include areas intended to stay unchanged.</string></property>
      <property name="textRole" stdset="0"><string>caption</string></property>
     </widget>
    </item>
    <item row="0" column="1">
-    <widget class="QToolButton" name="adherence1Button">
+    <widget class="QToolButton" name="fidelity1Button">
      <property name="ratingLevel" stdset="0"><string>1</string></property>
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
-     <property name="accessibleName"><string>Instruction adherence, 1/5, Very poor</string></property>
+     <property name="accessibleName"><string>Instruction fidelity, 1/5, Very poor</string></property>
      <property name="toolTip"><string>Very poor (1/5, key 1). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="2">
-    <widget class="QToolButton" name="adherence2Button">
+    <widget class="QToolButton" name="fidelity2Button">
      <property name="ratingLevel" stdset="0"><string>2</string></property>
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
-     <property name="accessibleName"><string>Instruction adherence, 2/5, Poor</string></property>
+     <property name="accessibleName"><string>Instruction fidelity, 2/5, Poor</string></property>
      <property name="toolTip"><string>Poor (2/5, key 2). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="3">
-    <widget class="QToolButton" name="adherence3Button">
+    <widget class="QToolButton" name="fidelity3Button">
      <property name="ratingLevel" stdset="0"><string>3</string></property>
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
-     <property name="accessibleName"><string>Instruction adherence, 3/5, Acceptable</string></property>
+     <property name="accessibleName"><string>Instruction fidelity, 3/5, Acceptable</string></property>
      <property name="toolTip"><string>Acceptable (3/5, key 3). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="4">
-    <widget class="QToolButton" name="adherence4Button">
+    <widget class="QToolButton" name="fidelity4Button">
      <property name="ratingLevel" stdset="0"><string>4</string></property>
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
-     <property name="accessibleName"><string>Instruction adherence, 4/5, Good</string></property>
+     <property name="accessibleName"><string>Instruction fidelity, 4/5, Good</string></property>
      <property name="toolTip"><string>Good (4/5, key 4). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="5">
-    <widget class="QToolButton" name="adherence5Button">
+    <widget class="QToolButton" name="fidelity5Button">
      <property name="ratingLevel" stdset="0"><string>5</string></property>
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
-     <property name="accessibleName"><string>Instruction adherence, 5/5, Very good</string></property>
+     <property name="accessibleName"><string>Instruction fidelity, 5/5, Very good</string></property>
      <property name="toolTip"><string>Very good (5/5, key 5). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="6">
-    <widget class="QLabel" name="adherenceStatus">
+    <widget class="QLabel" name="fidelityStatus">
      <property name="role" stdset="0"><string>ratingStatus</string></property>
      <property name="alignment"><set>Qt::AlignCenter</set></property>
     </widget>

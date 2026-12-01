@@ -51,7 +51,7 @@ ALL_LORAS = "All LoRAs"
 SORTS = {
     "loras": (
         ("Poor share (high → low)", "poor"),
-        ("Mean adherence (low → high)", "mean_a"),
+        ("Mean fidelity (low → high)", "mean_a"),
         ("Mean quality (low → high)", "mean_q"),
         ("Rated outputs (high → low)", "n"),
     ),
@@ -82,15 +82,15 @@ def _tip(title: str, group) -> str:
     lines = [
         title,
         f"Matching outputs {group.n:,}" + (f" · distinct attempts {group.attempts:,}" if group.attempts else ""),
-        f"Rated: adherence {group.rated('adherence'):,} · quality {group.rated('quality'):,}",
-        _counts("Adherence", group.a),
+        f"Rated: fidelity {group.rated('fidelity'):,} · quality {group.rated('quality'):,}",
+        _counts("Fidelity", group.f),
         _counts("Quality", group.q),
     ]
     return "\n".join(lines)
 
 
 def _rated_text(group) -> str:
-    return f"rated {group.rated('adherence'):,} A / {group.rated('quality'):,} Q"
+    return f"rated {group.rated('fidelity'):,} F / {group.rated('quality'):,} Q"
 
 
 class _FitScroll(QScrollArea):
@@ -406,19 +406,17 @@ class RatingExplorer(QObject):
     def _page_loras(self):
         self.rank_sort = self._combo(SORTS["loras"], self._reproject)
         self.rank = self._chart(BarTable())
-        self.rank.configure(("LoRA (rated n)", "Adherence (A) / Quality (Q)", "Poor 1–2★", "Mean"), (3, 6, 3, 3))
+        self.rank.configure(("LoRA (rated n)", "Fidelity (F) / Quality (Q)", "Poor 1–2★", "Mean"), (3, 6, 3, 3))
         side = self._card(
             "Rating distribution (per bar)",
             Legend(),
-            note="A = Adherence, Q = Quality. Bars show the share of rated outputs at each level. Poor = 1–2★ of "
+            note="F = Fidelity, Q = Quality. Bars show the share of rated outputs at each level. Poor = 1–2★ of "
             "rated outputs. Dark grey bars: fewer rated outputs than the minimum, so not comparable. "
             "LoRA groups overlap: an output using two LoRAs appears in both.",
         )
         side.setMaximumWidth(300)
         self.models = self._chart(BarTable())
-        self.models.configure(
-            ("Checkpoint (rated n)", "Adherence (A) / Quality (Q)", "Poor 1–2★", "Mean"), (3, 6, 3, 3)
-        )
+        self.models.configure(("Checkpoint (rated n)", "Fidelity (F) / Quality (Q)", "Poor 1–2★", "Mean"), (3, 6, 3, 3))
         column = QVBoxLayout()
         column.addWidget(self._card("LoRA ranking", self.rank))
         column.addWidget(self._card("Checkpoint ranking", self.models))
@@ -432,7 +430,7 @@ class RatingExplorer(QObject):
         self.bin_width.setCurrentIndex(2)
         self.plot = self._chart(WeightPlot())
         self.weight_total = BarTable()
-        self.weight_total.configure(("Rated outputs of this LoRA", "A / Q"), (2, 5))
+        self.weight_total.configure(("Rated outputs of this LoRA", "F / Q"), (2, 5))
         self.weight_legend = Legend()
         side = self._card(
             "Weight distribution (rated)",
@@ -450,10 +448,10 @@ class RatingExplorer(QObject):
         return self._scroll(self._toolbar(("Bin width", self.bin_width)), body)
 
     def _page_combinations(self):
-        self.metric = self._combo((("Adherence (mean)", "adherence"), ("Quality (mean)", "quality")), self._reproject)
+        self.metric = self._combo((("Fidelity (mean)", "fidelity"), ("Quality (mean)", "quality")), self._reproject)
         self.pairs = self._chart(Heatmap())
         self.combos = self._chart(BarTable())
-        self.combos.configure(("Combination (weights)", "Adherence (A) / Quality (Q)", "Mean A / Q"), (5, 5, 3))
+        self.combos.configure(("Combination (weights)", "Fidelity (F) / Quality (Q)", "Mean F / Q"), (5, 5, 3))
         left = self._card(
             "LoRA pair matrix",
             self._h_scroll(self.pairs),
@@ -470,11 +468,11 @@ class RatingExplorer(QObject):
     def _page_terms(self):
         self.term_sort = self._combo(SORTS["terms"], self._reproject)
         self.term_metric = self._combo(
-            (("Adherence (mean)", "adherence"), ("Quality (mean)", "quality")), self._reproject
+            (("Fidelity (mean)", "fidelity"), ("Quality (mean)", "quality")), self._reproject
         )
         self.term_table = self._chart(BarTable())
         self.term_table.configure(
-            ("Term (type)", "Without term (A / Q)", "With term (A / Q)", "Δ mean (with − without)"), (3, 4, 4, 3)
+            ("Term (type)", "Without term (F / Q)", "With term (F / Q)", "Δ mean (with − without)"), (3, 4, 4, 3)
         )
         self.term_matrix = self._chart(Heatmap())
         left = self._card(
@@ -498,13 +496,13 @@ class RatingExplorer(QObject):
 
     def _page_triggers(self):
         self.trigger_metric = self._combo(
-            (("Adherence (mean)", "adherence"), ("Quality (mean)", "quality")), self._reproject
+            (("Fidelity (mean)", "fidelity"), ("Quality (mean)", "quality")), self._reproject
         )
         self.trigger_table = self._chart(BarTable())
-        self.trigger_table.configure(("Trigger", "State", "Adherence (A) / Quality (Q)", "Mean A / Q"), (3, 3, 6, 3))
+        self.trigger_table.configure(("Trigger", "State", "Fidelity (F) / Quality (Q)", "Mean F / Q"), (3, 3, 6, 3))
         self.emphasis_table = self._chart(BarTable())
         self.emphasis_table.configure(
-            ("Trigger", "Explicit weight", "Adherence (A) / Quality (Q)", "Mean A / Q"), (3, 3, 6, 3)
+            ("Trigger", "Explicit weight", "Fidelity (F) / Quality (Q)", "Mean F / Q"), (3, 3, 6, 3)
         )
         self.emphasis_matrix = self._chart(Heatmap())
         left = self._card(
@@ -788,11 +786,11 @@ class RatingExplorer(QObject):
         parts = [
             f"Scope: {self.scope_text}" + (f" · {self.lora.currentText()}" if view.lora else ""),
             f"Analyzed {summary.analyzed:,} rated outputs",
-            f"Rated (A) {summary.rated_a:,}",
+            f"Rated (F) {summary.rated_f:,}",
             f"Rated (Q) {summary.rated_q:,}",
         ]
         if not view.lora:  # counted in the database, never read; a LoRA filter has no such count
-            parts.append(f"Not read (unrated): {scan.total - scan.rated_a:,} A / {scan.total - scan.rated_q:,} Q")
+            parts.append(f"Not read (unrated): {scan.total - scan.rated_f:,} F / {scan.total - scan.rated_q:,} Q")
         parts += [
             f"{summary.attempts:,} attempts",
             f"As of {self.as_of}",
@@ -868,28 +866,28 @@ class RatingExplorer(QObject):
 
     def _bar_cell(self, group, view, ok=(True, True)) -> Cell:
         return Cell(
-            a=group.a,
+            f=group.f,
             q=group.q,
-            grey=self._low(group, "adherence", view) or not ok[0],
+            grey=self._low(group, "fidelity", view) or not ok[0],
             grey_q=self._low(group, "quality", view) or not ok[1],
         )
 
     def _means(self, group, view, ok=(True, True)) -> str:
         values = []
-        for letter, dimension, allowed in (("A", "adherence", ok[0]), ("Q", "quality", ok[1])):
+        for letter, dimension, allowed in (("F", "fidelity", ok[0]), ("Q", "quality", ok[1])):
             low = self._low(group, dimension, view) or not allowed
             values.append(f"{letter} {'—' if low else _mean(mean(group.counts(dimension)))}")
         return " · ".join(values)
 
     def _poor(self, group, view) -> str:
         values = []
-        for letter, dimension in (("A", "adherence"), ("Q", "quality")):
+        for letter, dimension in (("F", "fidelity"), ("Q", "quality")):
             low = self._low(group, dimension, view)
             values.append(f"{letter} {'—' if low else _pct(poor_share(group.counts(dimension)))}")
         return " · ".join(values)
 
     def _all_low(self, group, view) -> bool:
-        return self._low(group, "adherence", view) and self._low(group, "quality", view)
+        return self._low(group, "fidelity", view) and self._low(group, "quality", view)
 
     def _render_loras(self, result, view) -> None:
         self.models.set_rows(
@@ -949,7 +947,7 @@ class RatingExplorer(QObject):
             self.weight_title.setText("")
             self.weight_total.set_rows(())
             return
-        series = [Series("Adherence (A)", self.colors["accent"]), Series("Quality (Q)", self.colors["runStart"])]
+        series = [Series("Fidelity (F)", self.colors["accent"]), Series("Quality (Q)", self.colors["runStart"])]
         xs, labels = [], []
         for item in result.bins:
             x = (item.low + item.high) / 2
@@ -957,7 +955,7 @@ class RatingExplorer(QObject):
             labels.append(f"{item.low:g}–{item.high:g}")  # the weight range of the bin, never its midpoint
             key = ("weight", view.lora, item.low, item.high)
             title = f"{display_label(view.lora)} weight [{item.low:g}, {item.high:g})"
-            for entry, dimension in zip(series, ("adherence", "quality"), strict=True):
+            for entry, dimension in zip(series, ("fidelity", "quality"), strict=True):
                 counts = item.group.counts(dimension)
                 gap = rated(counts) < view.min_samples  # each series breaks on its own rated count
                 note = f"\nFewer than {view.min_samples} rated {dimension} outputs: no point drawn." if gap else ""
@@ -1039,11 +1037,11 @@ class RatingExplorer(QObject):
         self.caps.setText("; ".join(notes) + "." if notes else "")
 
     def _comparison_row(self, comparison, title: str, view, label_cells) -> Row:
-        ok = (comparison.ok_a, comparison.ok_q)
+        ok = (comparison.ok_f, comparison.ok_q)
         delta = (
             "no comparison"
             if not comparison.comparable
-            else f"A {_signed(comparison.delta('adherence'))} · Q {_signed(comparison.delta('quality'))}"
+            else f"F {_signed(comparison.delta('fidelity'))} · Q {_signed(comparison.delta('quality'))}"
         )
         cells = (
             *label_cells,
@@ -1055,7 +1053,7 @@ class RatingExplorer(QObject):
             f"{title}\nSets compared (same checkpoint and selected LoRA, both sides at least {view.min_samples} rated): "
             f"{comparison.used} of {comparison.strata}.\n"
             f"With term: {_rated_text(comparison.with_)} · Without: {_rated_text(comparison.without)}"
-            + ("\nAdherence has no set with enough rated outputs on both sides." if not comparison.ok_a else "")
+            + ("\nFidelity has no set with enough rated outputs on both sides." if not comparison.ok_f else "")
             + ("\nQuality has no set with enough rated outputs on both sides." if not comparison.ok_q else "")
         )
         return Row(comparison.key + ("with",), cells, tip)
@@ -1100,7 +1098,7 @@ class RatingExplorer(QObject):
         for item in result.rows:
             comparison = item.comparison
             name = item.phrase if view.lora else f"{item.phrase} ({display_label(item.lora)})"
-            ok = (comparison.ok_a, comparison.ok_q)
+            ok = (comparison.ok_f, comparison.ok_q)
             states = (
                 ("present", "Present", comparison.with_, ok),
                 ("absent", "Absent", comparison.without, ok),

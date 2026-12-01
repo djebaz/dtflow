@@ -12,7 +12,7 @@ from dtflow.ui.inline_feedback import InlineNotice
 
 log = logging.getLogger(__name__)
 
-_DIMENSIONS = ("adherence", "quality")
+_DIMENSIONS = ("fidelity", "quality")
 _LABELS = ("Very poor", "Poor", "Acceptable", "Good", "Very good")
 _NUMBER_ROW = (1, 2, 3, 4, 5, 6, 7, 8, 9, 0)
 # Cocoa uses the NSEvent virtual codes for the physical number row.

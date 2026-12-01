@@ -246,7 +246,7 @@ def add_gallery_commands(commands) -> None:
         child.add_argument("-o", "--sort", choices=SORTS, default="newest")
         child.add_argument("-k", "--limit", type=int, default=100, help=f"Page size in 1..{MAX_GALLERY_LIMIT}.")
         child.add_argument("-f", "--offset", type=int, default=0)
-        for short, dimension in (("-a", "adherence"), ("-q", "quality")):
+        for short, dimension in (("-i", "fidelity"), ("-q", "quality")):
             child.add_argument(
                 short,
                 f"--{dimension}",

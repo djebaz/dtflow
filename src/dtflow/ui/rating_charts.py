@@ -37,7 +37,7 @@ SPLIT_WIDTH = 2.0  # px of the line between poor (1-2★) and the other ratings
 
 
 def shades(kind: str) -> tuple[QColor, ...]:
-    """1★ … 5★ shades of a rating dimension from the theme tokens: ``Adherence`` (blue) or ``Quality`` (purple)."""
+    """1★ … 5★ shades of a rating dimension from the theme tokens: ``Fidelity`` (blue) or ``Quality`` (purple)."""
     tokens = load_tokens()
     return tuple(QColor(tokens[f"color.rating{kind}{level}"]) for level in range(1, 6))
 
@@ -60,7 +60,7 @@ def _text_on(color: QColor) -> QColor:
     return QColor(tokens["color.onAccent"]) if color.lightness() < 170 else QColor(tokens["color.background"])
 
 
-def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, kind: str = "Adherence") -> None:
+def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, kind: str = "Fidelity") -> None:
     """Normalized five-level stacked bar of rated outputs; neutral grey when the sample is insufficient."""
     total = sum(counts[1:])
     painter.setPen(Qt.PenStyle.NoPen)
@@ -91,10 +91,10 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One table cell: text, or a pair of adherence/quality distribution bars."""
+    """One table cell: text, or a pair of fidelity/quality distribution bars."""
 
     text: str = ""
-    a: tuple | None = None
+    f: tuple | None = None
     q: tuple | None = None
     grey: bool = False
     grey_q: bool = False  # the quality bar is judged on its own rated count
@@ -270,7 +270,7 @@ class BarTable(_Hit):
                 painter.drawRoundedRect(QRectF(2, top + 1, self.width() - 4, self.ROW - 2), 4, 4)
             for (x, width), cell in zip(columns, row.cells, strict=False):
                 area = QRectF(x, top, width - 8, self.ROW)
-                if cell.a is not None or cell.q is not None:
+                if cell.f is not None or cell.q is not None:
                     self._bars(painter, area, cell)
                     continue
                 flags = Qt.AlignmentFlag.AlignVCenter | (
@@ -288,7 +288,7 @@ class BarTable(_Hit):
     def _bars(self, painter, area, cell) -> None:
         painter.setPen(self.colors["secondary"])
         for offset, letter, counts, grey, kind in (
-            (9, "A", cell.a, cell.grey, "Adherence"),
+            (9, "F", cell.f, cell.grey, "Fidelity"),
             (25, "Q", cell.q, cell.grey_q, "Quality"),
         ):
             painter.setPen(shades(kind)[4].lighter(150))  # the dimension's own colour, lightened to read on dark
@@ -412,7 +412,7 @@ class WeightPlot(_Hit):
     """Straight lines join the observed points: solid between neighbouring bins, dashed across bins that are missing
     or below the minimum sample (ticks on the axis mark them). Nothing is extrapolated beyond the observed bins."""
 
-    TOP = 48  # legend row and the adherence count labels above the highest point
+    TOP = 48  # legend row and the fidelity count labels above the highest point
     BOTTOM = 76  # quality count labels, axis labels and the axis title below the lowest point
     SIDE = 40
 
@@ -522,7 +522,7 @@ class WeightPlot(_Hit):
                 painter.setPen(QPen(colors["text"] if key is not None and key == self.current else series.color, 2))
                 painter.setBrush(series.color)
                 painter.drawEllipse(point, 4, 4)
-        # Rated counts per series: adherence above its points, quality below, kept inside the widget.
+        # Rated counts per series: fidelity above its points, quality below, kept inside the widget.
         for index, series in enumerate(self.series):
             for x, mean, n, gap, _key, _tip in series.points:
                 if not gap and mean is not None:
@@ -536,7 +536,7 @@ class WeightPlot(_Hit):
 
 
 class Legend(QWidget):
-    """The rating key: A (blue) and Q (purple) swatches for 5★ (highest) down to 1★ (lowest)."""
+    """The rating key: F (blue) and Q (purple) swatches for 5★ (highest) down to 1★ (lowest)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -545,15 +545,15 @@ class Legend(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        adherence, quality = shades("Adherence"), shades("Quality")
-        for x, letter, tint in ((2, "A", adherence[4]), (20, "Q", quality[4])):
+        fidelity, quality = shades("Fidelity"), shades("Quality")
+        for x, letter, tint in ((2, "F", fidelity[4]), (20, "Q", quality[4])):
             painter.setPen(tint.lighter(150))
             painter.drawText(QRectF(x, 0, 16, 14), Qt.AlignmentFlag.AlignCenter, letter)
         labels = {5: "5★ (highest)", 4: "4★", 3: "3★", 2: "2★", 1: "1★ (lowest)"}
         for index, level in enumerate((5, 4, 3, 2, 1)):
             y = 20 + index * 18
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(adherence[level - 1])
+            painter.setBrush(fidelity[level - 1])
             painter.drawRoundedRect(QRectF(2, y + 2, 14, 10), 2, 2)
             painter.setBrush(quality[level - 1])
             painter.drawRoundedRect(QRectF(20, y + 2, 14, 10), 2, 2)

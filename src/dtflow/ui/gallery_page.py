@@ -676,12 +676,12 @@ class GalleryPage(QObject):
         self.dimensions = self._widget("galleryDimensionsFilter", QComboBox)
         self.ratio = self._widget("galleryRatioFilter", QComboBox)
         self.sort = self._widget("gallerySortFilter", QComboBox)
-        self.adherence = self._widget("galleryAdherenceFilter", QComboBox)
+        self.fidelity = self._widget("galleryFidelityFilter", QComboBox)
         self.quality = self._widget("galleryQualityFilter", QComboBox)
-        for dimension in ("adherence", "quality"):
+        for dimension in ("fidelity", "quality"):
             combo = getattr(self, dimension)
             for value in RATING_FILTERS:
-                letter = "A" if dimension == "adherence" else "Q"  # short labels keep the filter bar from squeezing
+                letter = "F" if dimension == "fidelity" else "Q"  # short labels keep the filter bar from squeezing
                 label = (
                     f"Any {letter}"
                     if not value
@@ -1412,7 +1412,7 @@ class GalleryPage(QObject):
         self.dimensions.setCurrentText(str(dimensions or "Any size"))
         self.ratio.setCurrentText(str(filters.get("ratio", stored_query.ratio or "Any ratio")))
         self.sort.setCurrentText(str(filters.get("sort", SORT_NAMES.get(stored_query.sort, "Newest first"))))
-        self.adherence.setCurrentIndex(max(0, self.adherence.findData(stored_query.adherence)))
+        self.fidelity.setCurrentIndex(max(0, self.fidelity.findData(stored_query.fidelity)))
         self.quality.setCurrentIndex(max(0, self.quality.findData(stored_query.quality)))
         analysis = document.get("analysis")
         self._analysis_document = analysis if isinstance(analysis, dict) else {}
@@ -1798,7 +1798,7 @@ class GalleryPage(QObject):
             sort=sort,
             offset=self.offset if offset is None else offset,
             limit=_read_limit(),
-            adherence=self.adherence.currentData() or "",
+            fidelity=self.fidelity.currentData() or "",
             quality=self.quality.currentData() or "",
         )
 
@@ -1937,7 +1937,7 @@ class GalleryPage(QObject):
             try:
                 return await work()
             except PersistenceError as live_error:
-                if query.adherence or query.quality:
+                if query.fidelity or query.quality:
                     raise PersistenceError(
                         "Live rating filters are unavailable. Clear both rating filters to browse a snapshot, "
                         "or retry live refresh."
@@ -4002,7 +4002,7 @@ class GalleryPage(QObject):
             (self.date_filter, "All time"),
             (self.dimensions, "Any size"),
             (self.ratio, "Any ratio"),
-            (self.adherence, "Any A"),
+            (self.fidelity, "Any F"),
             (self.quality, "Any Q"),
         )
         for widget, value in defaults:

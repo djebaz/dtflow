@@ -31,7 +31,7 @@ class Scan:
     unreadable: int  # rated outputs whose recorded request could not be read
     total: int  # every saved still image of the scope, counted without reading it
     trigger_metadata_unavailable: bool
-    rated_a: int = 0  # COUNTs over the whole scope, for the unrated figures
+    rated_f: int = 0  # COUNTs over the whole scope, for the unrated figures
     rated_q: int = 0
 
 
@@ -49,7 +49,7 @@ def _scan(state, query: GalleryQuery, cancelled: Event, progress: Callable[[int,
     with gallery.reader(state, read_budget_seconds=READ_BUDGET_SECONDS) as db:
         if db is None:
             return Scan((), 0, 0, False)
-        every, rated_a, rated_q = gallery.rating_counts(db, query)
+        every, rated_f, rated_q = gallery.rating_counts(db, query)
         total = gallery.rating_total(db, query)  # rated outputs: the only ones read
         progress(0, total)
         if cancelled.is_set():
@@ -74,7 +74,7 @@ def _scan(state, query: GalleryQuery, cancelled: Event, progress: Callable[[int,
             if scanned % PROGRESS_STEP == 0:
                 progress(scanned, total)
         progress(total, total)
-    return Scan(tuple(records), unreadable, every, unavailable, rated_a, rated_q)
+    return Scan(tuple(records), unreadable, every, unavailable, rated_f, rated_q)
 
 
 async def project_ratings(records: tuple[Record, ...], view: View):

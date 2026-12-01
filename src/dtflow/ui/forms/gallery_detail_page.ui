@@ -671,9 +671,9 @@
            </widget>
           </item>
           <item>
-           <widget class="QComboBox" name="galleryAdherenceFilter">
-            <property name="accessibleName"><string>Filter instruction adherence ratings</string></property>
-            <property name="toolTip"><string>Independent adherence filter; unrated is not a negative rating. Requires live state.</string></property>
+           <widget class="QComboBox" name="galleryFidelityFilter">
+            <property name="accessibleName"><string>Filter instruction fidelity ratings</string></property>
+            <property name="toolTip"><string>Independent fidelity filter; unrated is not a negative rating. Requires live state.</string></property>
            </widget>
           </item>
           <item>
