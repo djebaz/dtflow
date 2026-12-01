@@ -68,10 +68,6 @@ class Tally:
         result.q = [x - y for x, y in zip(self.q, other.q, strict=True)]
         return result
 
-    def sample(self) -> int:
-        """Rated samples: the smaller of the two independently rated counts (one minimum for both dimensions)."""
-        return min(sum(self.a[1:]), sum(self.q[1:]))
-
     def frozen(self) -> "Group":
         return Group(self.n, len(self.attempts) if self.attempts is not None else 0, tuple(self.a), tuple(self.q))
 
@@ -85,9 +81,9 @@ class Group:
     a: Dist = (0,) * 6
     q: Dist = (0,) * 6
 
-    @property
-    def sample(self) -> int:
-        return min(sum(self.a[1:]), sum(self.q[1:]))
+    def rated(self, dimension: str) -> int:
+        """Outputs rated in this dimension: the only sample size that supports its mean or distribution."""
+        return sum(self.counts(dimension)[1:])
 
     def counts(self, dimension: str) -> Dist:
         return self.a if dimension == "adherence" else self.q
@@ -278,13 +274,21 @@ class Comparison:
     key: tuple
     with_: Group
     without: Group
-    used: int  # strata with at least the minimum rated samples on both sides
+    used: int  # strata that qualify in at least one dimension
     strata: int  # strata containing the term or trigger
-    comparable: bool
+    ok_a: bool  # adherence comparable: some stratum has the minimum rated adherence on both sides
+    ok_q: bool
+
+    @property
+    def comparable(self) -> bool:
+        return self.ok_a or self.ok_q
+
+    def ok(self, dimension: str) -> bool:
+        return self.ok_a if dimension == "adherence" else self.ok_q
 
     def delta(self, dimension: str) -> float | None:
         first, second = mean(self.with_.counts(dimension)), mean(self.without.counts(dimension))
-        return None if not self.comparable or first is None or second is None else first - second
+        return None if not self.ok(dimension) or first is None or second is None else first - second
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,7 +349,8 @@ def rank_loras(records: list[Record], view: View) -> tuple[Entry, ...]:
     entries = [Entry(("lora", name), _group(t)) for name, t in tallies.items()]
 
     def sparse(entry):
-        return entry.group.sample < view.min_samples
+        group = entry.group
+        return group.rated("adherence") < view.min_samples and group.rated("quality") < view.min_samples
 
     def order(entry):
         group = entry.group
@@ -411,23 +416,52 @@ def stratum(record: Record) -> tuple[str, tuple[str, ...]]:
 
 
 def _compare(strata: dict, key: tuple, minimum: int) -> tuple[Comparison, set]:
-    """``strata`` maps stratum -> (with tally, all tally); pool only strata that have the minimum on both sides.
+    """``strata`` maps stratum -> (with tally, all tally).
 
-    When no stratum qualifies the raw totals are returned unpooled and ``comparable`` is False (shown grey).
+    Each rating dimension is pooled independently over the strata that have the minimum rated outputs of that
+    dimension on both sides. A dimension with no such stratum shows its raw totals and is not comparable (shown dark).
+    The returned set is the union of qualifying strata, used to select the outputs behind the counts.
     """
-    with_, without, used = Tally(), Tally(), set()
-    raw_with, raw_without = Tally(), Tally()
-    for name, (w, total) in strata.items():
-        other = total.minus(w)
-        raw_with.merge(w)
-        raw_without.merge(other)
-        if w.sample() >= minimum and other.sample() >= minimum:
-            with_.merge(w)
-            without.merge(other)
-            used.add(name)
-    comparable = bool(used)
-    shown_with, shown_without = (with_, without) if comparable else (raw_with, raw_without)
-    return Comparison(key, _group(shown_with), _group(shown_without), len(used), len(strata), comparable), used
+    pools = {}
+    for dimension in ("adherence", "quality"):
+        slot = "a" if dimension == "adherence" else "q"
+        with_, without, raw_with, raw_without, used = [0] * 6, [0] * 6, [0] * 6, [0] * 6, set()
+        counts = {"with": 0, "without": 0, "raw_with": 0, "raw_without": 0}
+        for name, (w, total) in strata.items():
+            other = total.minus(w)
+            w_dist, o_dist = getattr(w, slot), getattr(other, slot)
+            raw_with = [x + y for x, y in zip(raw_with, w_dist, strict=True)]
+            raw_without = [x + y for x, y in zip(raw_without, o_dist, strict=True)]
+            counts["raw_with"] += w.n
+            counts["raw_without"] += other.n
+            if sum(w_dist[1:]) >= minimum and sum(o_dist[1:]) >= minimum:
+                with_ = [x + y for x, y in zip(with_, w_dist, strict=True)]
+                without = [x + y for x, y in zip(without, o_dist, strict=True)]
+                counts["with"] += w.n
+                counts["without"] += other.n
+                used.add(name)
+        ok = bool(used)
+        pools[slot] = (
+            ok,
+            used,
+            tuple(with_ if ok else raw_with),
+            tuple(without if ok else raw_without),
+            counts["with"] if ok else counts["raw_with"],
+            counts["without"] if ok else counts["raw_without"],
+        )
+    ok_a, used_a, wa, oa, nwa, nowa = pools["a"]
+    ok_q, used_q, wq, oq, nwq, nowq = pools["q"]
+    union = used_a | used_q
+    comparison = Comparison(
+        key,
+        Group(max(nwa, nwq), 0, wa, wq),
+        Group(max(nowa, nowq), 0, oa, oq),
+        len(union),
+        len(strata),
+        ok_a,
+        ok_q,
+    )
+    return comparison, union
 
 
 def _term_strata(records: list[Record], minimum: int) -> dict[str, dict]:

@@ -78,6 +78,7 @@ class Cell:
     a: tuple | None = None
     q: tuple | None = None
     grey: bool = False
+    grey_q: bool = False  # the quality bar is judged on its own rated count
     align: str = "left"
     strong: bool = False
 
@@ -214,13 +215,13 @@ class BarTable(_Hit):
 
     def _bars(self, painter, area, cell) -> None:
         painter.setPen(self.colors["secondary"])
-        for offset, letter, counts in ((9, "A", cell.a), (25, "Q", cell.q)):
+        for offset, letter, counts, grey in ((9, "A", cell.a, cell.grey), (25, "Q", cell.q, cell.grey_q)):
             painter.setPen(self.colors["secondary"])
             painter.drawText(
                 QRectF(area.left(), area.top() + offset - 3, 12, 14), Qt.AlignmentFlag.AlignVCenter, letter
             )
             bar = QRectF(area.left() + 14, area.top() + offset, max(10.0, area.width() - 14), 10)
-            paint_distribution(painter, bar, counts or (0,) * 6, self.colors, grey=cell.grey)
+            paint_distribution(painter, bar, counts or (0,) * 6, self.colors, grey=grey)
 
 
 class Heatmap(_Hit):
@@ -400,13 +401,14 @@ class WeightPlot(_Hit):
                 painter.setPen(QPen(colors["text"] if key is not None and key == self.current else series.color, 2))
                 painter.setBrush(series.color)
                 painter.drawEllipse(point, 4, 4)
-        # Counts of the first series above its points; the second series' counts are in the tooltips.
+        # Rated counts per series: adherence above its points, quality below.
         painter.setPen(colors["secondary"])
-        for x, mean, n, gap, _key, _tip in self.series[0].points if self.series else ():
-            if not gap and mean is not None:
-                painter.drawText(
-                    QRectF(self._x(x) - 30, self._y(mean) - 24, 60, 14), Qt.AlignmentFlag.AlignCenter, f"n={n:,}"
-                )
+        for index, series in enumerate(self.series):
+            for x, mean, n, gap, _key, _tip in series.points:
+                if not gap and mean is not None:
+                    top = self._y(mean) - 24 if index == 0 else self._y(mean) + 10
+                    painter.setPen(series.color.lighter(150))
+                    painter.drawText(QRectF(self._x(x) - 30, top, 60, 14), Qt.AlignmentFlag.AlignCenter, f"n={n:,}")
         painter.setPen(colors["secondary"])
         painter.drawText(
             QRectF(area.left(), self.height() - 20, area.width(), 16), Qt.AlignmentFlag.AlignCenter, "LoRA weight"

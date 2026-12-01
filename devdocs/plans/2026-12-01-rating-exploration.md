@@ -21,7 +21,7 @@ Decisions made while implementing:
 
 - Recorded trigger prefixes and the per-parameter grouping of the first version are gone with the comparison table; effective-configuration parameters would need sidecar reads and are not part of this view.
 - Trigger metadata: no record for the exact LoRA content is "unknown"; a record with an empty trigger list has nothing to observe. Trigger classification uses current LoRA metadata, so re-preparing a LoRA later changes past results.
-- One minimum rated-sample rule: a group's sample is the smaller of its rated adherence and rated quality counts.
+- One minimum rated-sample control, applied to each dimension on its own rated count: a cell, bar or point for adherence is judged on rated adherence outputs and one for quality on rated quality outputs. Displayed `n` is that rated count, never the matching-output total (tooltips give both). Term and trigger comparisons pool strata per dimension.
 - Model family: the catalogue's family of the recorded checkpoint file; checkpoints it does not classify (for example custom ones) appear as Other / unclassified. No separate list was invented.
 - Results are no longer cleared when the page is hidden; they are marked stale when the scope changes or a rating is saved.
 

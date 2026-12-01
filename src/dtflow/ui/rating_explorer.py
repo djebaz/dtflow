@@ -78,9 +78,18 @@ def _counts(label: str, counts) -> str:
 
 
 def _tip(title: str, group) -> str:
-    lines = [title, f"Outputs {group.n:,}" + (f" · distinct attempts {group.attempts:,}" if group.attempts else "")]
-    lines += [_counts("Adherence", group.a), _counts("Quality", group.q)]
+    lines = [
+        title,
+        f"Matching outputs {group.n:,}" + (f" · distinct attempts {group.attempts:,}" if group.attempts else ""),
+        f"Rated: adherence {group.rated('adherence'):,} · quality {group.rated('quality'):,}",
+        _counts("Adherence", group.a),
+        _counts("Quality", group.q),
+    ]
     return "\n".join(lines)
+
+
+def _rated_text(group) -> str:
+    return f"rated {group.rated('adherence'):,} A / {group.rated('quality'):,} Q"
 
 
 class RatingExplorer(QObject):
@@ -624,29 +633,53 @@ class RatingExplorer(QObject):
 
     # ----------------------------------------------------------------------------------------- rendering
 
-    def _bar_cell(self, group, view, grey=None) -> Cell:
-        sparse = group.sample < view.min_samples if grey is None else grey
-        return Cell(a=group.a, q=group.q, grey=sparse)
+    @staticmethod
+    def _low(group, dimension: str, view) -> bool:
+        """Insufficient rated outputs in this one dimension (each dimension is judged on its own count)."""
+        return group.rated(dimension) < view.min_samples
 
-    def _means(self, group) -> str:
-        return f"A {_mean(mean(group.a))} · Q {_mean(mean(group.q))}"
+    def _bar_cell(self, group, view, ok=(True, True)) -> Cell:
+        return Cell(
+            a=group.a,
+            q=group.q,
+            grey=self._low(group, "adherence", view) or not ok[0],
+            grey_q=self._low(group, "quality", view) or not ok[1],
+        )
+
+    def _means(self, group, view, ok=(True, True)) -> str:
+        values = []
+        for letter, dimension, allowed in (("A", "adherence", ok[0]), ("Q", "quality", ok[1])):
+            low = self._low(group, dimension, view) or not allowed
+            values.append(f"{letter} {'—' if low else _mean(mean(group.counts(dimension)))}")
+        return " · ".join(values)
+
+    def _poor(self, group, view) -> str:
+        values = []
+        for letter, dimension in (("A", "adherence"), ("Q", "quality")):
+            low = self._low(group, dimension, view)
+            values.append(f"{letter} {'—' if low else _pct(poor_share(group.counts(dimension)))}")
+        return " · ".join(values)
+
+    def _all_low(self, group, view) -> bool:
+        return self._low(group, "adherence", view) and self._low(group, "quality", view)
 
     def _render_loras(self, entries, view) -> None:
         rows = []
         for entry in entries:
             group, name = entry.group, entry.key[1] or "No LoRA"
-            sparse = group.sample < view.min_samples
+            sparse = self._all_low(group, view)
             rows.append(
                 Row(
                     entry.key,
                     (
-                        Cell(f"{name} (n={group.sample:,})", grey=sparse, strong=not sparse),
+                        Cell(f"{name} ({_rated_text(group)})", grey=sparse, strong=not sparse),
                         self._bar_cell(group, view),
-                        Cell(f"A {_pct(poor_share(group.a))} · Q {_pct(poor_share(group.q))}", grey=sparse),
-                        Cell(self._means(group), grey=sparse),
+                        Cell(self._poor(group, view), grey=sparse),
+                        Cell(self._means(group, view), grey=sparse),
                     ),
                     _tip(
-                        name + (f"\nFewer than {view.min_samples} rated outputs: not comparable." if sparse else ""),
+                        name
+                        + f"\nA dimension with fewer than {view.min_samples} rated outputs is dark and has no mean.",
                         group,
                     ),
                 )
@@ -665,13 +698,12 @@ class RatingExplorer(QObject):
             x = (item.low + item.high) / 2
             xs.append(x)
             key = ("weight", view.lora, item.low, item.high)
-            gap = item.group.sample < view.min_samples
-            title = f"{view.lora} weight [{item.low:g}, {item.high:g})" + (
-                f"\nFewer than {view.min_samples} rated outputs: no point drawn." if gap else ""
-            )
+            title = f"{view.lora} weight [{item.low:g}, {item.high:g})"
             for entry, dimension in zip(series, ("adherence", "quality"), strict=True):
                 counts = item.group.counts(dimension)
-                entry.points.append((x, mean(counts), rated(counts), gap, key, _tip(title, item.group)))
+                gap = rated(counts) < view.min_samples  # each series breaks on its own rated count
+                note = f"\nFewer than {view.min_samples} rated {dimension} outputs: no point drawn." if gap else ""
+                entry.points.append((x, mean(counts), rated(counts), gap, key, _tip(title + note, item.group)))
         self.weight_title.setText(f"{view.lora} — bin width {result.width:g}; observed bins only")
         self.plot.set_data(series, xs, "No saved outputs use this LoRA in this scope.")
         total = result.total
@@ -679,11 +711,8 @@ class RatingExplorer(QObject):
             (
                 Row(
                     None,
-                    (
-                        Cell(f"n={total.sample:,} rated"),
-                        Cell(a=total.a, q=total.q, grey=total.sample < view.min_samples),
-                    ),
-                    "",
+                    (Cell(_rated_text(total)), self._bar_cell(total, view)),
+                    _tip(f"{view.lora}, all weights", total),
                 ),
             )
         )
@@ -694,11 +723,11 @@ class RatingExplorer(QObject):
         for (i, j), group in result.cells.items():
             diagonal = i == j
             key = ("single", result.names[i]) if diagonal else ("pair", result.names[i], result.names[j])
-            counts = group.counts(dimension)
-            grey = group.sample < view.min_samples
+            count = group.rated(dimension)
+            grey = count < view.min_samples
             cells[i, j] = (
-                mean(counts),
-                group.n,
+                None if grey else mean(group.counts(dimension)),
+                count,
                 grey,
                 key,
                 _tip(
@@ -707,7 +736,7 @@ class RatingExplorer(QObject):
                         if diagonal
                         else f"{result.names[i]} + {result.names[j]} (any other LoRAs too)"
                     )
-                    + (f"\nFewer than {view.min_samples} rated outputs." if grey else ""),
+                    + (f"\nFewer than {view.min_samples} rated {dimension} outputs." if grey else ""),
                     group,
                 ),
                 "Single" if diagonal else "",
@@ -722,13 +751,14 @@ class RatingExplorer(QObject):
         for entry in result.combinations:
             group = entry.group
             text = " + ".join(f"{name} {weight:g}" for name, weight in entry.key[1]) or "No LoRA"
+            sparse = self._all_low(group, view)
             rows.append(
                 Row(
                     entry.key,
                     (
-                        Cell(f"{text} (n={group.sample:,})", grey=group.sample < view.min_samples),
+                        Cell(f"{text} ({_rated_text(group)})", grey=sparse),
                         self._bar_cell(group, view),
-                        Cell(self._means(group), grey=group.sample < view.min_samples),
+                        Cell(self._means(group, view), grey=sparse),
                     ),
                     _tip(text, group),
                 )
@@ -740,24 +770,24 @@ class RatingExplorer(QObject):
             )
 
     def _comparison_row(self, comparison, title: str, view, label_cells) -> Row:
-        grey = not comparison.comparable
+        ok = (comparison.ok_a, comparison.ok_q)
+        delta = (
+            "no comparison"
+            if not comparison.comparable
+            else f"A {_signed(comparison.delta('adherence'))} · Q {_signed(comparison.delta('quality'))}"
+        )
         cells = (
             *label_cells,
-            Cell(a=comparison.without.a, q=comparison.without.q, grey=True)
-            if grey
-            else self._bar_cell(comparison.without, view, False),
-            self._bar_cell(comparison.with_, view, grey),
-            Cell(
-                "no comparison"
-                if grey
-                else f"A {_signed(comparison.delta('adherence'))} · Q {_signed(comparison.delta('quality'))}",
-                grey=grey,
-            ),
+            self._bar_cell(comparison.without, view, ok),
+            self._bar_cell(comparison.with_, view, ok),
+            Cell(delta, grey=not comparison.comparable),
         )
         tip = (
-            f"{title}\nSets compared: {comparison.used} of {comparison.strata} (same checkpoint and LoRA set, both sides "
-            f"at least {view.min_samples} rated).\nWith: n={comparison.with_.n:,}  Without: n={comparison.without.n:,}"
-            + ("\nNo set has both sides above the minimum, so counts shown are not compared." if grey else "")
+            f"{title}\nSets compared (same checkpoint and LoRA set, both sides at least {view.min_samples} rated): "
+            f"{comparison.used} of {comparison.strata}.\n"
+            f"With term: {_rated_text(comparison.with_)} · Without: {_rated_text(comparison.without)}"
+            + ("\nAdherence has no set with enough rated outputs on both sides." if not comparison.ok_a else "")
+            + ("\nQuality has no set with enough rated outputs on both sides." if not comparison.ok_q else "")
         )
         return Row(comparison.key + ("with",), cells, tip)
 
@@ -768,7 +798,10 @@ class RatingExplorer(QObject):
             kind = "phrase" if " " in term else "word"
             rows.append(
                 self._comparison_row(
-                    comparison, term, view, (Cell(f"{term} ({kind})", strong=True, grey=not comparison.comparable),)
+                    comparison,
+                    term,
+                    view,
+                    (Cell(f"{term} ({kind})", strong=True, grey=not comparison.comparable),),
                 )
             )
         self.term_table.set_rows(tuple(rows), "No term reaches the minimum rated outputs in this scope.")
@@ -779,11 +812,11 @@ class RatingExplorer(QObject):
         dimension = view.metric
         for (term, column), group in result.matrix.items():
             low, high = result.columns[column]
-            grey = group.sample < view.min_samples
-            row = result.matrix_terms.index(term)
-            cells[row, column] = (
-                mean(group.counts(dimension)),
-                group.n,
+            count = group.rated(dimension)
+            grey = count < view.min_samples
+            cells[result.matrix_terms.index(term), column] = (
+                None if grey else mean(group.counts(dimension)),
+                count,
                 grey,
                 ("termweight", term, "with", low, high),
                 _tip(f"{term} · {view.lora} weight [{low:g}, {high:g})", group),
@@ -797,28 +830,28 @@ class RatingExplorer(QObject):
         for item in result.rows:
             comparison = item.comparison
             name = item.phrase if view.lora else f"{item.phrase} ({item.lora})"
-            grey = not comparison.comparable
+            ok = (comparison.ok_a, comparison.ok_q)
             states = (
-                ("present", "Present", comparison.with_),
-                ("absent", "Absent", comparison.without),
-                ("unknown", "Unknown metadata", item.unknown),
+                ("present", "Present", comparison.with_, ok),
+                ("absent", "Absent", comparison.without, ok),
+                ("unknown", "Unknown metadata", item.unknown, (True, True)),
             )
-            for index, (state, label, group) in enumerate(states):
+            for index, (state, label, group, allowed) in enumerate(states):
                 if state == "unknown" and group.n == 0:
                     continue
-                dark = grey and state != "unknown"
+                dark = not comparison.comparable and state != "unknown"
                 rows.append(
                     Row(
                         ("trigger", item.lora, item.phrase, state),
                         (
                             Cell(name if index == 0 else "", strong=True),
-                            Cell(f"{label} (n={group.sample:,})", grey=dark),
-                            self._bar_cell(group, view, dark or group.sample < view.min_samples),
-                            Cell(self._means(group), grey=dark),
+                            Cell(f"{label} ({_rated_text(group)})", grey=dark),
+                            self._bar_cell(group, view, allowed),
+                            Cell(self._means(group, view, allowed), grey=dark),
                         ),
                         _tip(
                             f"{name} · {label}"
-                            + ("\nNo comparison: no set has both sides above the minimum." if dark else ""),
+                            + ("\nNo comparison: no set has enough rated outputs on both sides." if dark else ""),
                             group,
                         ),
                     )
@@ -833,15 +866,15 @@ class RatingExplorer(QObject):
         for entry in result.emphasis:
             _kind, lora, phrase, weight = entry.key
             group = entry.group
-            sparse = group.sample < view.min_samples
+            sparse = self._all_low(group, view)
             emphasis.append(
                 Row(
                     entry.key,
                     (
                         Cell(phrase, strong=True),
-                        Cell(f"w = {weight:.2f} (n={group.sample:,})", grey=sparse),
+                        Cell(f"w = {weight:.2f} ({_rated_text(group)})", grey=sparse),
                         self._bar_cell(group, view),
-                        Cell(self._means(group), grey=sparse),
+                        Cell(self._means(group, view), grey=sparse),
                     ),
                     _tip(f"{phrase} explicit weight {weight:.2f}", group),
                 )
@@ -854,10 +887,11 @@ class RatingExplorer(QObject):
         for (row, column), group in result.matrix.items():
             low, high = result.columns[column]
             weight = result.matrix_rows[row][0]
-            grey = group.sample < view.min_samples
+            count = group.rated(view.metric)
+            grey = count < view.min_samples
             cells[row, column] = (
-                mean(group.counts(view.metric)),
-                group.n,
+                None if grey else mean(group.counts(view.metric)),
+                count,
                 grey,
                 ("emphweight", view.lora, result.phrase, weight, low, high),
                 _tip(f"{result.phrase} {result.matrix_rows[row][1]} · {view.lora} weight [{low:g}, {high:g})", group),
