@@ -608,6 +608,7 @@ class RatingExplorer(QObject):
         if index >= 0:
             self._pending.pop("family", None)
         self.family.setCurrentIndex(index if index >= 0 else 0)
+        self._widen(self.family)
         self._setting = False
         self._fill_checkpoints()
         if self._pending.get("checkpoint") and self.family.count():
@@ -630,6 +631,7 @@ class RatingExplorer(QObject):
             self.checkpoint.addItem(model, model)
         index = self.checkpoint.findData(keep)
         self.checkpoint.setCurrentIndex(index if index >= 0 else 0)
+        self._widen(self.checkpoint)
         self._setting = False
 
     def _family_changed(self, *_args) -> None:
@@ -748,6 +750,15 @@ class RatingExplorer(QObject):
         self.bar.setFormat(f"{done:,} of {total:,}")
         self.info.setText(f"Reading saved configurations and ratings… {done:,} of {total:,} outputs")
 
+    @staticmethod
+    def _widen(combo: QComboBox) -> None:
+        """The popup shows every item in full: wide enough for the longest one, never elided."""
+        metrics = combo.fontMetrics()
+        widest = max((metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())), default=0)
+        view = combo.view()
+        view.setTextElideMode(Qt.TextElideMode.ElideNone)
+        view.setMinimumWidth(widest + 48)  # item padding and the scroll bar
+
     def _fill_loras(self) -> None:
         keep = self.lora.currentData() or self._pending.pop("lora", "")
         self._setting = True
@@ -757,6 +768,7 @@ class RatingExplorer(QObject):
             self.lora.addItem(display_label(name), name)
         index = self.lora.findData(keep)
         self.lora.setCurrentIndex(index if index >= 0 else 0)
+        self._widen(self.lora)
         self._setting = False
 
     def _sync_info(self, prefix: str = "") -> None:
