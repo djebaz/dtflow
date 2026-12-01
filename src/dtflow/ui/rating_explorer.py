@@ -676,8 +676,9 @@ class RatingExplorer(QObject):
         self.overlay.raise_()
 
     def _scope_key(self) -> tuple:
-        family = self.family.currentData()
-        return family, self.checkpoint.currentData(), self._family_models.get(family, ())
+        """The family and the checkpoints a scan would read: the one checkpoint, or the whole family."""
+        family, checkpoint = self.family.currentData(), self.checkpoint.currentData()
+        return family, (checkpoint,) if checkpoint else self._family_models.get(family, ())
 
     def mark_stale(self, reason: str) -> None:
         self._changes += 1
