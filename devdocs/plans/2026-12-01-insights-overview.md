@@ -53,3 +53,15 @@ Added a shared observed-domain weight interval ranking above the detailed LoRA p
 ### Production dashboard binding
 
 The approved Designer dashboard now replaces the previous Overview form in the live controller. It binds the existing worker result and selection keys, without an extra scan or provider calls. Full-context outside-range counts, supported duration bounds and independent best means are computed before display compaction. Fixed/near-fixed settings retain numeric evidence without artificial rating curves. The illustrative preview remains separate. Native runtime and Windows acceptance remain pending; no tests or renders were run by the implementation agent.
+
+## Dataviz review revision
+
+Applied the independent dataviz review of the dashboard (project review of head aaa68e6):
+
+- Uncertainty: points below the minimum rated sample are hollow with dashed joins, rated counts sit under each x value, and the legend names the 0.10★ best-range tolerance (`TOLERANCE`). Headlines read "Best observed … (within 0.10★ of the best)".
+- Encodings: range bands use a neutral tint; Fidelity circles / Quality diamonds, smaller dots; keys for distribution bars (once per table, tick = end of 1–2★), weight rows and combination weights; all rating axes are 1–5.
+- Guidance: one table with the F/Q distribution as a column replaces the table plus list; the constant call-time column is gone (call time stays with sampling). Duplicate metric cards in Sampling and Guidance were removed in favour of the headline.
+- Resolution: grouped by nearest common ratio (3% tolerance, else exact ratio) and size band (under 0.7 MP, 0.7–1.4 MP, above 1.4 MP); constants live in `core/rating_insights.py`. Inspect matches exactly the group (ratio within tolerance and band). Exact sizes are in the hover text and the selected row's accessible description; no separate size table.
+- Scope line: images, rated Fidelity and rated Quality counts.
+- Not changed: the 1★–3★ shade tokens are shared with the rest of Analysis; bars are framed instead so their extent stays visible.
+
