@@ -50,8 +50,7 @@ def _records():
 RECORDS = _records()
 
 
-@pytest.fixture
-def analysis(qtbot, tmp_path, monkeypatch):
+def _build(qtbot, tmp_path, monkeypatch, *, restored_analysis=False):
     async def read(_state, _query):
         return GalleryResults((), 0, 0, 100)
 
@@ -69,9 +68,25 @@ def analysis(qtbot, tmp_path, monkeypatch):
     gallery = GalleryPage(form, runner=runner, state_dir=Path(tmp_path))
     form.resize(1200, 800)
     form.show()
+    if restored_analysis:
+        gallery.show_view("Analysis", persist=False)  # the saved view: Analysis, before the page is on screen
+        qtbot.wait(100)
+        assert scans.started == 0
+        gallery.set_active(True)  # the app opens straight on Images, never passing through Grid
+        return gallery, gallery.explorer, scans
     gallery.set_active(True)
     qtbot.waitUntil(lambda: gallery.explorer is not None and bool(gallery._facet_models), timeout=10000)
     return gallery, gallery.explorer, scans
+
+
+@pytest.fixture
+def analysis(qtbot, tmp_path, monkeypatch):
+    return _build(qtbot, tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def restored(qtbot, tmp_path, monkeypatch):
+    return _build(qtbot, tmp_path, monkeypatch, restored_analysis=True)
 
 
 def _open(gallery, qtbot, explorer, scans, expected_scans):
@@ -189,3 +204,9 @@ def test_cold_start_waits_for_the_catalogue_then_scans(analysis, qtbot):
     explorer.page_shown()
     qtbot.waitUntil(lambda: scans.started == 1 and not explorer._scanning, timeout=10000)
     assert explorer.scan is not None and not explorer._auto_pending
+
+
+def test_app_restored_on_analysis_scans_when_the_catalogue_loads(restored, qtbot):
+    _gallery, explorer, scans = restored
+    qtbot.waitUntil(lambda: scans.started == 1 and not explorer._scanning, timeout=10000)
+    assert explorer.scan is not None and not explorer.stale
