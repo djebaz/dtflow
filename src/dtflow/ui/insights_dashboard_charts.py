@@ -7,7 +7,7 @@ detached presentation data only and use the existing rating palette.
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from dtflow.core.rating_analysis import mean, rated
@@ -160,31 +160,44 @@ class RatingHistogram(QWidget):
 
 
 class WeightRangeComparison(_Hit):
-    """Ranked observed weight intervals on one shared scale, with rating evidence."""
+    """Readable ranked LoRA recommendations with secondary context and a shared weight axis."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows = ()
-        self._gutter = int(load_tokens()["size.workspaceGutter"].removesuffix("px"))
-        self.setAccessibleName("Ranked observed LoRA weight ranges")
+        tokens = load_tokens()
+        self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
+        self._heading = QFont(self.font())
+        self._heading.setPointSizeF(float(tokens["type.analyticsHeading"].removesuffix("pt")))
+        self._heading.setWeight(QFont.Weight(int(tokens["type.weightStrong"])))
+        self._metric = QFont(self.font())
+        self._metric.setPointSizeF(float(tokens["type.analyticsMetric"].removesuffix("pt")))
+        self._metric.setWeight(QFont.Weight(int(tokens["type.weightEmphasis"])))
+        self._small = QFont(self.font())
+        self._small.setPointSizeF(float(tokens["type.small"].removesuffix("pt")))
+        self._fidelity = QColor(tokens["color.ratingFidelitySplit"])
+        self._quality = QColor(tokens["color.ratingQualitySplit"])
+        self.setAccessibleName("Top performing LoRAs")
 
     def set_rows(self, rows):
-        # (key, name, low, high, evidence label, tooltip)
+        # (key, name, context, low, high, F, Q, ranking evidence, tooltip)
         self.rows = tuple(rows)
-        self.setMinimumHeight((len(self.rows) * 2 + 3) * self.fontMetrics().height() + self._gutter)
+        self.setMinimumHeight(self._header_height() + max(1, len(self.rows)) * self._row_height())
         self.updateGeometry()
         self.update()
 
     def keys(self):
         return [row[0] for row in self.rows]
 
+    def _header_height(self):
+        return QFontMetrics(self._small).height() + self._gutter
+
     def _row_height(self):
-        return 2 * self.fontMetrics().height()
+        return QFontMetrics(self._heading).height() + 2 * QFontMetrics(self._small).height() + 3 * self._gutter
 
     def _rects(self):
-        top = 2 * self.fontMetrics().height() + self._gutter
         for i, row in enumerate(self.rows):
-            yield QRectF(0, top + i * self._row_height(), self.width(), self._row_height()), row
+            yield QRectF(0, self._header_height() + i * self._row_height(), self.width(), self._row_height()), row
 
     def rect_of(self, key):
         return next((rect for rect, row in self._rects() if row[0] == key), None)
@@ -196,54 +209,61 @@ class WeightRangeComparison(_Hit):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         colors, g = self.colors, self._gutter
-        line = self.fontMetrics().height()
         if not self.rows:
             painter.setPen(colors["secondary"])
             painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "No supported weight observations")
             return
-        low = min(row[2] for row in self.rows)
-        high = max(row[3] for row in self.rows)
-        left, right = self.width() * 0.29, self.width() * 0.65
-        left += g
-        right -= g
+        low = min(row[3] for row in self.rows)
+        high = max(row[4] for row in self.rows)
+        small = QFontMetrics(self._small).height()
+        heading = QFontMetrics(self._heading).height()
+        # The name owns the largest column; exact values remain visible without interpreting the scale.
+        name_end = self.width() * 0.39
+        weight_end = self.width() * 0.59
+        axis_left, axis_right = weight_end + g, self.width() * 0.79 - g
+        score_left = self.width() * 0.79 + g
 
         def x(value):
-            return left + (right - left) * ((value - low) / (high - low) if high != low else 0.5)
+            return axis_left + (axis_right - axis_left) * ((value - low) / (high - low) if high != low else 0.5)
 
-        painter.setPen(colors["secondary"])
-        painter.drawText(QRectF(g, 0, left - 2 * g, line), Qt.AlignmentFlag.AlignVCenter, "LoRA / observed weight")
-        painter.drawText(
-            QRectF(right + 2 * g, 0, self.width() - right - 3 * g, line),
-            Qt.AlignmentFlag.AlignVCenter,
-            "Rating evidence",
-        )
-        ticks = [low + (high - low) * i / 4 for i in range(5)] if high != low else [low]
-        for value in ticks:
-            painter.drawText(
-                QRectF(x(value) - 30, line, 60, line), Qt.AlignmentFlag.AlignCenter, f"{value:.2f}"
-            )
-        for rect, (key, name, lo, hi, evidence, _tip) in self._rects():
+        def text(value, rect, font, color, align=Qt.AlignmentFlag.AlignLeft):
+            painter.setFont(font)
+            painter.setPen(color)
+            label = QFontMetrics(font).elidedText(str(value), Qt.TextElideMode.ElideRight, max(0, int(rect.width())))
+            painter.drawText(rect, align | Qt.AlignmentFlag.AlignVCenter, label)
+
+        text("LoRA", QRectF(g, 0, name_end - 2 * g, small), self._small, colors["secondary"])
+        text("Observed weight", QRectF(name_end, 0, weight_end - name_end, small), self._small, colors["secondary"])
+        text("Ratings", QRectF(score_left, 0, self.width() - score_left - g, small), self._small, colors["secondary"])
+        for value in (low, high) if high != low else (low,):
+            text(f"{value:g}", QRectF(x(value) - 25, 0, 50, small), self._small, colors["secondary"],
+                 Qt.AlignmentFlag.AlignHCenter)
+        for i, (rect, (key, name, context, lo, hi, f, q, evidence, _tip)) in enumerate(self._rects(), 1):
             if key is not None and key == self.current:
                 painter.fillRect(rect.adjusted(1, 0, -1, 0), colors["selection"])
             painter.setPen(QPen(colors["border"], 1))
             painter.drawLine(rect.bottomLeft(), rect.bottomRight())
-            painter.setPen(colors["text"])
-            name_rect = QRectF(g, rect.top(), left - 2 * g, rect.height())
-            label = QFontMetrics(painter.font()).elidedText(name, Qt.TextElideMode.ElideRight, int(name_rect.width()))
-            painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter, label)
-            y = rect.center().y()
-            painter.setPen(QPen(colors["borderStrong"], 1))
-            painter.drawLine(QPointF(left, y), QPointF(right, y))
+            top = rect.top() + g
+            text(f"{i}. {name}", QRectF(g, top, name_end - 2 * g, heading), self._heading, colors["text"])
+            text(context, QRectF(g, top + heading, name_end - 2 * g, small), self._small, colors["secondary"])
+            weight = f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}"
+            text(weight, QRectF(name_end, top, weight_end - name_end - g, heading), self._metric, colors["text"])
+            text("Single observed value" if lo == hi else "Supported range",
+                 QRectF(name_end, top + heading, weight_end - name_end - g, small), self._small, colors["secondary"])
+            y = top + heading / 2
+            painter.setPen(QPen(colors["borderStrong"], 2))
+            painter.drawLine(QPointF(axis_left, y), QPointF(axis_right, y))
             painter.setPen(QPen(colors["accent"], 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawLine(QPointF(x(lo), y), QPointF(x(hi), y))
             painter.setBrush(colors["accent"])
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(x(lo), y), 3, 3)
             painter.drawEllipse(QPointF(x(hi), y), 3, 3)
-            painter.setPen(colors["text"])
-            area = QRectF(right + 2 * g, rect.top(), self.width() - right - 3 * g, rect.height())
-            text = QFontMetrics(painter.font()).elidedText(evidence, Qt.TextElideMode.ElideRight, int(area.width()))
-            painter.drawText(area, Qt.AlignmentFlag.AlignVCenter, text)
+            score_width = (self.width() - score_left - g) / 2
+            text(f"F {f}", QRectF(score_left, top, score_width, heading), self._metric, self._fidelity)
+            text(f"Q {q}", QRectF(score_left + score_width, top, score_width, heading), self._metric, self._quality)
+            text(evidence, QRectF(score_left, top + heading, 2 * score_width, 2 * small),
+                 self._small, colors["secondary"])
 
 
 class MeanRatingComparison(BarTable):

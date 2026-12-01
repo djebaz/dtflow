@@ -168,21 +168,17 @@ def populate(root):
     )
     ranges = _mount(root, "weightRangeComparisonHost", WeightRangeComparison())
     range_rows = (
-        ("CharacterPro", 0.65, 0.85, "F 4.44 · Q 4.50 · n=300 / 300"),
-        ("DetailBoost", 0.50, 0.70, "F 4.42 · Q 4.50 · n=98 / 94"),
-        ("LightFX", 0.75, 1.00, "F 4.31 · Q 4.39 · n=82 / 80"),
-        ("StyleAnimeXL", 0.60, 0.60, "F 4.24 · Q 4.30 · n=76 / 75"),
+        ("CharacterPro", 0.65, 0.85, "4.44", "4.50", "300 / 300"),
+        ("DetailBoost", 0.50, 0.70, "4.42", "4.50", "98 / 94"),
+        ("LightFX", 0.75, 1.00, "4.31", "4.39", "82 / 80"),
+        ("StyleAnimeXL", 0.60, 0.60, "4.24", "4.30", "76 / 75"),
     )
     ranges.set_rows(
         (
-            ("preview", "weight", name),
-            f"{i}. {name} · {lo:g}–{hi:g}" if lo != hi else f"{i}. {name} · {lo:g}",
-            lo,
-            hi,
-            evidence,
-            f"{name} · {evidence}",
+            ("preview", "weight", name), name, "Example checkpoint · txt2img · DT+",
+            lo, hi, f, q, f"Rated F / Q {counts}", f"{name} · {lo:g}–{hi:g} · F {f} · Q {q}",
         )
-        for i, (name, lo, hi, evidence) in enumerate(range_rows, 1)
+        for name, lo, hi, f, q, counts in range_rows
     )
     ranges.select(("preview", "weight", "CharacterPro"))
     combos = _table(

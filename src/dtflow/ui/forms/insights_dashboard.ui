@@ -141,7 +141,7 @@
 <item>
 <widget class="QGroupBox" name="weightRecommendationsPanel">
 <property name="accessibleName">
-<string>LoRA weight recommendations</string>
+<string>Top performing LoRAs</string>
 </property>
 <property name="role" stdset="0">
 <string>analyticsCard</string>
@@ -256,7 +256,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Ranked observed weight settings across LoRAs.</string>
+<string>Best supported observed weights, ranked by the selected rating criterion. Select a LoRA for details.</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
