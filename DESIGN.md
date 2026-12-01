@@ -120,6 +120,12 @@ typography:
   section:
     fontFamily: "Segoe UI, sans-serif"
     fontSize: "11pt"
+  analytics-heading:
+    fontFamily: "Segoe UI, sans-serif"
+    fontSize: "13pt"
+  analytics-metric:
+    fontFamily: "Segoe UI, sans-serif"
+    fontSize: "12pt"
 font-weights:
   body: "400"
   label: "500"
@@ -236,6 +242,20 @@ Gallery model names and model identifiers are separate labels to preserve their
 hierarchy without inline HTML styles. Gallery Additional-detail values use regular
 body weight and subtle bottom separators as a scoped exception to `value`.
 Windows font metrics and resulting line wraps still need target-machine review.
+
+## Analytical dashboards
+
+Use opt-in shared analytical roles for descriptive dashboards, not ordinary forms or Gallery lists. The existing charcoal palette, blue Fidelity and purple Quality rating scales remain unchanged.
+
+| Element | Designer role / token contract |
+| --- | --- |
+| Card and header | `analyticsCard`, `analyticsHeader`; existing section surfaces and stronger shared border |
+| Heading | `textRole=analyticsHeading`, 13pt strong; a tracked section icon beside the title |
+| Recommendation or metric | `analyticsSummary` frame, `textRole=analyticsMetric` (12pt emphasis); supporting evidence uses ordinary caption/supporting roles |
+| Chart host | `analyticsChart`; native painted child consumes shared tokens |
+| Evidence table | `analyticsTable`; compact padding, shared selection/hover, no decorative grid |
+
+Charts are primary; tables support their evidence. Explicitly label supported ranges, preserve sample counts in tooltips/tables and use a common rating scale when comparing dimensions. Categorical alternatives must not imply a continuous trend. Keep unknown/sparse states compact and neutral. Never invent optima or hide negative ratings. Table sizing follows native font and content. Use existing rating split tones for legible metric text, rather than adding new rating colors. Keep data-dependent paint geometry in Python, structure in Designer, and styling in shared QSS/tokens. The Insights dashboard candidate is the first consumer; its native preview is design evidence only until real data binding is complete.
 
 ## Layout
 

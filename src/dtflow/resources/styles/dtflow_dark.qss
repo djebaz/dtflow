@@ -3000,3 +3000,69 @@ QFrame#ImageRatings QLabel[ratingState="error"],
 QWidget#GalleryDetailPage QFrame#ImageRatings QLabel[ratingState="error"] {
   color: ${color.error};
 }
+
+/* Opt-in analytical dashboard roles; existing workspace styles are unchanged. */
+QGroupBox[role="analyticsCard"] {
+  background: ${color.surface};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.panelRadius};
+  margin-top: 0;
+  padding: 0;
+}
+QGroupBox[role="analyticsCard"]::title { padding: 0; }
+QFrame[role="analyticsHeader"] {
+  background: ${color.sectionHeader};
+  border: 0;
+  border-bottom: 1px solid ${color.borderStrong};
+  border-top-left-radius: ${size.radius};
+  border-top-right-radius: ${size.radius};
+}
+QLabel[textRole="analyticsHeading"] {
+  color: ${color.title};
+  font-size: ${type.analyticsHeading};
+  font-weight: ${type.weightStrong};
+}
+QLabel[textRole="analyticsMetric"] {
+  color: ${color.title};
+  font-size: ${type.analyticsMetric};
+  font-weight: ${type.weightEmphasis};
+}
+QFrame[role="analyticsSummary"] {
+  background: ${color.itemSurface};
+  border: 1px solid ${color.sectionBorder};
+  border-radius: ${size.radiusSm};
+}
+QWidget[role="analyticsChart"] {
+  background: ${color.input};
+  border: 1px solid ${color.sectionBorder};
+  border-radius: ${size.radiusSm};
+}
+QTableWidget[role="analyticsTable"] {
+  background: ${color.input};
+  border: 1px solid ${color.sectionBorder};
+  border-radius: ${size.radiusSm};
+  alternate-background-color: ${color.itemSurface};
+  padding: 0;
+}
+QTableWidget[role="analyticsTable"] QHeaderView::section {
+  background: ${color.sectionHeader};
+  color: ${color.secondary};
+  font-size: ${type.small};
+  font-weight: ${type.weightEmphasis};
+  padding: 4px 6px;
+  border: 0;
+  border-bottom: 1px solid ${color.borderStrong};
+}
+QTableWidget[role="analyticsTable"]::item {
+  padding: 3px 6px;
+  border-bottom: 1px solid ${color.sectionBorder};
+}
+QTableWidget[role="analyticsTable"]::item:hover {
+  background: ${color.buttonHover};
+}
+QTableWidget[role="analyticsTable"]::item:selected {
+  background: ${color.selection};
+  color: ${color.selectionText};
+}
+QLabel[textRole="analyticsHeading"]:disabled,
+QLabel[textRole="analyticsMetric"]:disabled { color: ${color.disabled}; }
