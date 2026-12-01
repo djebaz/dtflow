@@ -14,6 +14,7 @@ GROUPS = {
     "LoRA combination / exact weights": "combination",
     "LoRA weight range (0.25)": "weight",
     "Trigger use (current metadata)": "trigger",
+    "Recorded trigger prefixes": "prefix",
     "Mode (request)": "request.operation",
     "Sampler (request)": "request.sampler_id",
     "Steps (request)": "request.steps",
@@ -46,7 +47,7 @@ class RatingReport:
 
 def group_path(text: str) -> str:
     value = GROUPS.get(text.strip(), text.strip())
-    if value in ("lora", "combination", "weight", "trigger"):
+    if value in ("lora", "combination", "weight", "trigger", "prefix"):
         return value
     if len(value) > 160 or not re.fullmatch(r"(?:request|effective|output)(?:\.[A-Za-z_][A-Za-z_0-9]*)+", value):
         raise ValidationError("Choose a comparison or enter a scalar path such as request.advanced.shift.")
@@ -72,7 +73,7 @@ def trigger_use(prompt: str | None, words: str | None) -> str:
     """Conservative literal phrase matching; explicit (phrase:number) is the only weighted grammar here."""
     if not words or not words.strip():
         return "Unknown trigger metadata"
-    if prompt is None:
+    if not isinstance(prompt, str):
         return "Unknown prompt"
     phrases = tuple(word.strip() for word in words.split(",") if word.strip())
     if not phrases:
@@ -94,6 +95,18 @@ def trigger_use(prompt: str | None, words: str | None) -> str:
 
 
 def comparison_keys(request: dict, effective: dict, output: dict, mode: str, triggers: dict) -> tuple[str, ...]:
+    if mode == "prefix":
+        evidence = request.get("resolution_evidence")
+        if not isinstance(evidence, list):
+            return ("Unknown recorded prefixes",)
+        prefixes = [
+            x[1]
+            for x in evidence
+            if isinstance(x, list) and len(x) == 2 and x[0] == "trigger_prefixes" and isinstance(x[1], str)
+        ]
+        if not prefixes:
+            return ("Unknown recorded prefixes",)
+        return tuple(_label("Recorded prefix · " + trigger_use(request.get("prompt"), p)) for p in prefixes)
     if mode.startswith(("request.", "effective.", "output.")):
         value = {"request": request, "effective": effective, "output": output}
         for part in mode.split("."):
@@ -104,12 +117,19 @@ def comparison_keys(request: dict, effective: dict, output: dict, mode: str, tri
             return ("Non-scalar (choose a nested field)",)
         return (_value(value),)
     loras = request.get("loras")
-    if not isinstance(loras, list):
+    if not isinstance(loras, list) or len(loras) > 64:
         return (UNKNOWN,)
     if not loras:
         return ("No LoRAs (recorded)",)
     if mode == "combination":
-        if any(not isinstance(x, dict) or not isinstance(x.get("identifier"), str) or "weight" not in x for x in loras):
+        if any(
+            not isinstance(x, dict)
+            or not isinstance(x.get("identifier"), str)
+            or type(x.get("weight")) not in (int, float)
+            or not math.isfinite(x["weight"])
+            or abs(x["weight"]) > 1000
+            for x in loras
+        ):
             return (UNKNOWN,)
         return (_value(sorted((x["identifier"], x["weight"]) for x in loras)),)
     result = []
@@ -119,7 +139,7 @@ def comparison_keys(request: dict, effective: dict, output: dict, mode: str, tri
             continue
         name, weight = selection["identifier"], selection.get("weight")
         if mode == "lora":
-            result.append(name)
+            result.append("LoRA · " + name)
         elif mode == "weight":
             if type(weight) not in (int, float) or not math.isfinite(weight) or abs(weight) > 1000:
                 result.append(f"{name} · Unknown weight")
@@ -127,10 +147,15 @@ def comparison_keys(request: dict, effective: dict, output: dict, mode: str, tri
                 low = math.floor(weight * 4) / 4
                 result.append(f"{name} · [{low:g}, {low + 0.25:g})")
         else:
+            assets = request.get("prepared_assets")
             bound = [
-                x for x in request.get("prepared_assets", []) if isinstance(x, dict) and x.get("identifier") == name
+                x
+                for x in (assets if isinstance(assets, list) else [])
+                if isinstance(x, dict) and x.get("identifier") == name
             ]
-            words = triggers.get((bound[0].get("sha256"), bound[0].get("size"))) if len(bound) == 1 else None
+            words = None
+            if len(bound) == 1 and isinstance(bound[0].get("sha256"), str) and type(bound[0].get("size")) is int:
+                words = triggers.get((bound[0]["sha256"], bound[0]["size"]))
             result.append(f"{name} · {trigger_use(request.get('prompt'), words)}")
     return tuple(dict.fromkeys(_label(value) for value in result))
 

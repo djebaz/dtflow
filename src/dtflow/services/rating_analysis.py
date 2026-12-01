@@ -19,6 +19,10 @@ MAX_METADATA_BYTES = 16 * 1024 * 1024
 SECONDS = 15
 
 
+class AnalysisCancelled(Exception):
+    """Cooperative worker cancellation, delivered through the ordinary runner callback."""
+
+
 async def analyze_ratings(state, query, grouping: str, cancelled: Event) -> RatingReport:
     mode = group_path(grouping)
     return await asyncio.to_thread(_analyze, state, query, mode, cancelled)
@@ -31,7 +35,7 @@ def _analyze(state, query, mode, cancelled):
         if db is not None:
             for row in gallery.rating_records(db, query, MAX_OUTPUTS):
                 if cancelled.is_set():
-                    raise asyncio.CancelledError
+                    raise AnalysisCancelled
                 if len(records) == MAX_OUTPUTS:
                     partial = f"Output limit ({MAX_OUTPUTS:,}); remaining matches were not analyzed."
                     break
@@ -57,7 +61,7 @@ def _analyze(state, query, mode, cancelled):
     groups, metadata_bytes, scanned, missing = {}, 0, 0, 0
     for row in records:
         if cancelled.is_set():
-            raise asyncio.CancelledError
+            raise AnalysisCancelled
         if monotonic() > deadline:
             partial = "Time limit; remaining matches were not analyzed."
             break
@@ -74,6 +78,7 @@ def _analyze(state, query, mode, cancelled):
         effective = metadata.get("effective_configuration")
         effective = effective if isinstance(effective, dict) else {}
         artifacts = metadata.get("artifacts", [])
+        artifacts = artifacts if isinstance(artifacts, list) else []
         output = next(
             (x.get("metadata", {}) for x in artifacts if isinstance(x, dict) and x.get("path") == row["path"]), {}
         )
