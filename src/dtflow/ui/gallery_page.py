@@ -4105,6 +4105,7 @@ class GalleryPage(QObject):
             "galleryThumbnailSizeValue",
         ):
             self._widget(name).setVisible(not analysis)
+        self._widget("galleryHeaderSpacer").setVisible(analysis)  # keeps Live and the buttons on the right
         if analysis:
             self.explorer.page_shown()
             self.canvas_loading.ensure_front()

@@ -78,7 +78,7 @@
          <property name="role" stdset="0">
           <string>galleryScrollContents</string>
          </property>
-         <layout class="QHBoxLayout" name="galleryHeaderLayout" stretch="0,0,0,0,0,1,0,0,0,0">
+         <layout class="QHBoxLayout" name="galleryHeaderLayout" stretch="0,0,0,0,0,1,0,1,0,0,0">
           <item>
            <widget class="QPushButton" name="galleryGridButton">
             <property name="accessibleName">
@@ -289,6 +289,11 @@
             <property name="textRole" stdset="0">
              <string>value</string>
             </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="galleryHeaderSpacer">
+            <property name="visible"><bool>false</bool></property>
            </widget>
           </item>
           <item>

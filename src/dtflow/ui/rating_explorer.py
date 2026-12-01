@@ -178,14 +178,16 @@ class RatingExplorer(QObject):
             button.setIconSize(QSize(18, 18))
             button.setCheckable(True)
             button.setProperty("role", "galleryMode")
-            button.setFixedHeight(34)
+            button.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
             button.setMinimumWidth(112)
             self.tab_group.addButton(button)
             self.tab_buttons[key] = button
             tabs.addWidget(button)
             button.clicked.connect(lambda _=False, name=key: self._tab(name))
         tabs.addStretch(1)
-        layout.addWidget(self._row(tabs))
+        tab_row = self._row(tabs)
+        tab_row.setFixedHeight(34)  # the stylesheet's min-height would override a fixed button height
+        layout.addWidget(tab_row)
         self.tab_buttons["loras"].setChecked(True)
         self.tab = "loras"
 

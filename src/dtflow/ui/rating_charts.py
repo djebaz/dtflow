@@ -333,7 +333,7 @@ class WeightPlot(_Hit):
         self.update()
 
     def _area(self) -> QRectF:
-        return QRectF(48, 14, max(10, self.width() - 66), max(10, self.height() - 52))
+        return QRectF(48, 14, max(10, self.width() - 66), max(10, self.height() - 64))
 
     def _x(self, value: float) -> float:
         area = self._area()
