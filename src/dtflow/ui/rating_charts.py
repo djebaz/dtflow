@@ -657,7 +657,7 @@ class InsightComparison(_Hit):
         # A readable minimum based on the actual font; the enclosing Designer scroll area
         # can scroll horizontally on narrow windows rather than overlapping text.
         metrics = self.fontMetrics()
-        self.setMinimumWidth(metrics.horizontalAdvance("F 5.00 · n=999 · 100% poor") * 4)
+        self.setMinimumWidth(metrics.horizontalAdvance("F 5.00 · n=999 · 100.0% poor") * 4)
         self.setMinimumHeight(self._header + (sum(self._height(row[0]) for row in self.items) or self._line * 2))
         self.updateGeometry()
         self.update()
@@ -730,7 +730,7 @@ class InsightComparison(_Hit):
         group = setting.evidence.group
         readout_width = min(
             area.width() * 0.64,
-            self.fontMetrics().horizontalAdvance("F 5.00 · n=999 · 100% poor") + self._gutter,
+            self.fontMetrics().horizontalAdvance("F 5.00 · n=999 · 100.0% poor") + self._gutter,
         )
         for i, (letter, counts, kind) in enumerate(
             (("F", group.f, "Fidelity"), ("Q", group.q, "Quality"))
@@ -739,7 +739,7 @@ class InsightComparison(_Hit):
             y = area.center().y() + (i - 1) * self._line
             sufficient = n >= self.minimum and n > 0
             text = (
-                f"{letter} {mean(counts):.2f} · n={n} · {100 * poor_share(counts):.0f}% poor"
+                f"{letter} {mean(counts):.2f} · n={n} · {100 * poor_share(counts):.1f}% poor"
                 if sufficient
                 else f"{letter} — · n={n} (sparse)"
             )
@@ -900,11 +900,12 @@ class OverviewLegend(QWidget):
 
 
 class CallTimePlot(_Hit):
-    """Recorded duration bars at actual step values, independent of the F/Q rating axes."""
+    """Provider-call time at observed step values, on its own seconds axis."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.points = ()
+        self._gutter = int(_tokens()["size.workspaceGutter"].removesuffix("px"))
         self.setMinimumHeight(190)
 
     def set_points(self, points):
@@ -912,13 +913,32 @@ class CallTimePlot(_Hit):
         self.setVisible(bool(self.points))
         self.update()
 
+    def _area(self):
+        line = self.fontMetrics().height()
+        left = self.fontMetrics().horizontalAdvance("000.0 s") + self._gutter
+        top = 2 * line + self._gutter
+        bottom = 3 * line + self._gutter
+        return QRectF(left, top, max(1, self.width() - left - 2 * self._gutter), max(1, self.height() - top - bottom))
+
+    def _maximum(self):
+        return max((p.evidence.duration for p in self.points), default=0)
+
     def _bars(self):
-        high = max((p.evidence.duration for p in self.points), default=1) or 1
-        count = len(self.points)
-        for i, point in enumerate(self.points):
-            width = max(1, (self.width() - 40) / max(1, count))
-            height = 120 * point.evidence.duration / high
-            yield QRectF(20 + i * width + 2, 145 - height, max(1, width - 4), max(1, height)), point
+        if not self.points:
+            return
+        area = self._area()
+        high = self._maximum() or 1
+        xs = [p.values[0] for p in self.points]
+        low, last = min(xs), max(xs)
+        line = self.fontMetrics().height()
+        margin = min(line, area.width() / 4)
+        left, right = area.left() + margin, area.right() - margin
+        positions = [_axis_position(x, left, right, low, last) for x in xs]
+        gaps = [b - a for a, b in zip(positions, positions[1:], strict=False) if b > a]
+        width = max(1, min(2 * margin, min(gaps, default=2 * margin) * 0.65))
+        for x, point in zip(positions, self.points, strict=True):
+            height = area.height() * point.evidence.duration / high
+            yield QRectF(x - width / 2, area.bottom() - height, width, max(1, height)), point
 
     def keys(self):
         return [point.key for point in self.points]
@@ -934,28 +954,52 @@ class CallTimePlot(_Hit):
                     f"Steps {point.values[0]:g}: {point.evidence.duration:.2f} seconds; {point.evidence.timed_attempts} distinct attempts",
                 )
                 for rect, point in self._bars()
-                if rect.adjusted(0, -8, 0, 20).contains(position)
+                if rect.adjusted(0, -self._gutter, 0, self.fontMetrics().height()).contains(position)
             ),
             None,
         )
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.setPen(self.colors["secondary"])
-        painter.drawText(8, 17, "Recorded backend-call seconds versus observed steps (once per attempt)")
-        for rect, point in self._bars():
-            painter.fillRect(rect, self.colors["focus"] if self.current == point.key else self.colors["secondary"])
-            painter.setPen(self.colors["text"])
-            painter.drawText(
-                QRectF(rect.left() - 8, 150, rect.width() + 16, 18),
-                Qt.AlignmentFlag.AlignCenter,
-                f"{point.values[0]:g}",
-            )
-        painter.setPen(self.colors["secondary"])
+        colors, area = self.colors, self._area()
+        line = self.fontMetrics().height()
+        painter.setPen(colors["text"])
         painter.drawText(
-            8,
-            184,
-            "Missing timings are omitted, not zero. Compare rating gains with observed time, not causal returns.",
+            QRectF(self._gutter, 0, self.width() - 2 * self._gutter, line * 2),
+            Qt.AlignmentFlag.AlignVCenter,
+            "Backend call time (seconds)",
+        )
+        maximum = self._maximum()
+        for fraction in (0, 0.5, 1):
+            y = area.bottom() - area.height() * fraction
+            painter.setPen(QPen(colors["border"], 1))
+            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
+            painter.setPen(colors["secondary"])
+            painter.drawText(
+                QRectF(0, y - line / 2, area.left() - self._gutter, line),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                f"{maximum * fraction:g}",
+            )
+        previous_right = -1.0
+        for rect, point in self._bars():
+            painter.fillRect(rect, colors["focus"] if self.current == point.key else colors["secondary"])
+            label = f"{point.values[0]:g}"
+            width = painter.fontMetrics().horizontalAdvance(label) + self._gutter
+            label_rect = QRectF(rect.center().x() - width / 2, area.bottom() + 2, width, line)
+            if label_rect.left() > previous_right:
+                painter.setPen(colors["text"])
+                painter.drawText(label_rect, Qt.AlignmentFlag.AlignCenter, label)
+                previous_right = label_rect.right()
+        painter.setPen(colors["secondary"])
+        painter.drawText(
+            QRectF(area.left(), area.bottom() + line, area.width(), line),
+            Qt.AlignmentFlag.AlignCenter,
+            "Observed steps",
+        )
+        painter.drawText(
+            QRectF(self._gutter, self.height() - line, self.width() - 2 * self._gutter, line),
+            Qt.AlignmentFlag.AlignCenter,
+            "Once per attempt · missing timings omitted",
         )
 
 
