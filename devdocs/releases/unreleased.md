@@ -12,6 +12,8 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 ## Fixed
 
+- F6 Rate mode rechecks completed ratings when they finish saving during its initial lookup, preserving automatic advancement.
+
 ## Upgrade and compatibility
 
 - The first rating edit adds an optional table to the existing execution database. Existing outputs start unrated and keep their original files and metadata. Ratings from the earlier three-level PR build retain their labels at 2, 3 and 4 stars.

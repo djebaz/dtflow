@@ -115,6 +115,7 @@ controller. Gallery mounts it in the bottom-right canvas overlay and moves that 
 when a committed output is selected or its rating panel is shown again. The
 controller serializes requests across both surfaces and shows pending changes
 separately for each rating. Successful writes confirm the stored values.
+If the initial Rate lookup returns the current image after its ratings have finished saving, it rechecks the next incomplete image once the lookup settles so completion signals received during the lookup are not lost.
 Failed writes return the row to its last confirmed value. Callbacks for other
 selections cannot change the visible ratings. The UI leaves generation,
 navigation and metadata loading independent

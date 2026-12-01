@@ -712,8 +712,13 @@ class GallerySlideshow(QObject):
                 self.stop()
                 return
             current = next((i for i, item in enumerate(gallery.items) if item.identity == identity), -1)
-            if position != gallery.offset + current:
-                self._show_number(position + 1)
+            if position == gallery.offset + current:
+                # The initial read can predate writes whose saved signals were
+                # ignored while this lookup was busy. Recheck after it settles.
+                if include_current and gallery._ratings.complete():
+                    self._find_unrated()
+                return
+            self._show_number(position + 1)
 
         gallery.runner.submit(
             next_unrated_position(gallery.state_dir, gallery._query(), identity, include_current=include_current), done
