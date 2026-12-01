@@ -264,6 +264,15 @@ class InsightsOverview(QObject):
         f, q = ev.group.f, ev.group.q
         return Cell(f=f, q=q, grey=rated(f) < self.result.minimum, grey_q=rated(q) < self.result.minimum)
 
+    @staticmethod
+    def _combination_cell(index, setting):
+        """LoRAs and weights first, the checkpoint context on a second line, so a narrow column keeps the names."""
+        loras = " + ".join(
+            f"{name} {lo:g}" if lo == hi else f"{name} {lo:g}–{hi:g}" for name, lo, hi in combination_weights(setting)
+        )
+        checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+        return f"{index}. {loras}\n{checkpoint} · {setting.context[2]}"
+
     def _dist_row(self, setting, label, ev=None, key=None):
         ev = ev or setting.evidence
         return Row(
@@ -313,7 +322,7 @@ class InsightsOverview(QObject):
                     (
                         s,
                         (
-                            f"{i}. {setting_label(s)}",
+                            self._combination_cell(i, s),
                             self._mean(s.evidence.group.f),
                             self._mean(s.evidence.group.q),
                             self._counts(s.evidence),
