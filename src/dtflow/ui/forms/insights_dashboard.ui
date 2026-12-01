@@ -1056,7 +1056,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Rating distribution</string>
+<string>Combination details</string>
 </property>
 <property name="textRole" stdset="0">
 <string>analyticsHeading</string>
@@ -1075,7 +1075,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Selected combination</string>
+<string>Weights and ratings</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -1095,7 +1095,7 @@
 <property name="role" stdset="0">
 <string>sectionContents</string>
 </property>
-<layout class="QVBoxLayout" name="combinationDistributionCardBodyLayout" stretch="1,0">
+<layout class="QVBoxLayout" name="combinationDistributionCardBodyLayout" stretch="0,0,1,0">
 <property name="leftMargin">
 <number>12</number>
 </property>
@@ -1111,6 +1111,31 @@
 <property name="spacing">
 <number>8</number>
 </property>
+<item>
+<widget class="QLabel" name="combinationWeightsTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy>
+</property>
+<property name="text"><string>Selected combination</string></property>
+<property name="textRole" stdset="0"><string>analyticsMetric</string></property>
+<property name="textFormat"><enum>Qt::PlainText</enum></property>
+</widget>
+</item>
+<item>
+<widget class="QWidget" name="combinationWeightsHost">
+<property name="role" stdset="0"><string>analyticsChart</string></property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy>
+</property>
+<layout class="QVBoxLayout" name="combinationWeightsHostLayout">
+<property name="leftMargin"><number>0</number></property>
+<property name="rightMargin"><number>0</number></property>
+<property name="topMargin"><number>0</number></property>
+<property name="bottomMargin"><number>0</number></property>
+<property name="spacing"><number>0</number></property>
+</layout>
+</widget>
+</item>
 <item>
 <layout class="QHBoxLayout" name="combinationHistograms" stretch="1,1">
 <property name="leftMargin">

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QHeaderView, QLabel, QTab
 from dtflow.core.rating_analysis import mean, poor_share, rated
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
+    CombinationWeights,
     MeanRatingComparison,
     RangeTrend,
     RatingHistogram,
@@ -190,6 +191,7 @@ def populate(root):
         "combinationRankingTable",
         [(name, _number(f), _number(q), _counts(f, q)) for name, f, q in COMBINATIONS],
     )
+    joint_weights = _mount(root, "combinationWeightsHost", CombinationWeights())
     fidelity = _mount(root, "combinationFidelityHost", RatingHistogram("Fidelity"))
     quality = _mount(root, "combinationQualityHost", RatingHistogram("Quality"))
 
@@ -199,7 +201,17 @@ def populate(root):
             maximum = RatingHistogram.common_maximum(f, q)
             fidelity.set_distribution(f, maximum)
             quality.set_distribution(q, maximum)
-            _label(root, "combinationEvidenceSummary", f"{name} · rated F / Q {_counts(f, q)}")
+            joint_weights.set_rows(
+                (
+                    (part.rsplit(" ", 1)[0], *(
+                        (float(bounds[0]), float(bounds[-1]))
+                        if (bounds := part.rsplit(" ", 1)[1].split("–")) else (0.0, 0.0)
+                    ))
+                    for part in name.split(" + ")
+                )
+            )
+            _label(root, "combinationWeightsTitle", f"Combination #{row + 1} · F {_number(f)} · Q {_number(q)}")
+            _label(root, "combinationEvidenceSummary", f"Example checkpoint · Ratings F / Q {_counts(f, q)}")
 
     combos.currentCellChanged.connect(select_combination)
     select_combination(0, 0, -1, -1)

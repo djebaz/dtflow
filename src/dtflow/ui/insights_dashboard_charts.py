@@ -361,6 +361,89 @@ class WeightRangeComparison(_Hit):
                  small, self._small, self._poor if poor_text else colors["secondary"])
 
 
+class CombinationWeights(QWidget):
+    """Show every constituent of the same selected joint weight run."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows = ()
+        self.colors = palette()
+        tokens = load_tokens()
+        self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
+        self._radius = int(tokens["size.radiusSm"].removesuffix("px"))
+        self._metric = QFont(self.font())
+        self._metric.setPointSizeF(float(tokens["type.analyticsMetric"].removesuffix("pt")))
+        self._metric.setWeight(QFont.Weight(int(tokens["type.weightEmphasis"])))
+        self.setAccessibleName("Weights for selected LoRA combination")
+
+    def set_rows(self, rows):
+        self.rows = tuple(rows)
+        self.setMinimumHeight(
+            self._gutter * 2 + self.fontMetrics().height() + len(self.rows) * self._row_height()
+        )
+        self.setVisible(bool(self.rows))
+        self.setToolTip("\n".join(f"{name}: {lo:g}" if lo == hi else f"{name}: {lo:g}–{hi:g}"
+                                  for name, lo, hi in self.rows))
+        self.updateGeometry()
+        self.update()
+
+    def _row_height(self):
+        return max(self.fontMetrics().height(), QFontMetrics(self._metric).height()) + self._gutter
+
+    def paintEvent(self, _event):
+        if not self.rows:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        colors, g = self.colors, self._gutter
+        low = min(0.0, math.floor(min(row[1] for row in self.rows) * 4) / 4)
+        high = max(1.5, math.ceil(max(row[2] for row in self.rows) * 4) / 4)
+        metric_width = max(
+            QFontMetrics(self._metric).horizontalAdvance(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}")
+            for _, lo, hi in self.rows
+        ) + 2 * g
+        right = self.width() - g
+        axis_width = max(0, min(self.width() * 0.32, self.width() - metric_width - 12 * g))
+        axis_left = right - axis_width
+        value_left = axis_left - metric_width - g
+        row_height = self._row_height()
+
+        def x(value):
+            return axis_left + g + max(1, axis_width - 2 * g) * (value - low) / (high - low)
+
+        painter.setPen(colors["secondary"])
+        painter.drawText(QRectF(g, 0, max(0, value_left - g), self.fontMetrics().height()),
+                         Qt.AlignmentFlag.AlignVCenter, "LoRA")
+        painter.drawText(QRectF(value_left, 0, metric_width, self.fontMetrics().height()),
+                         Qt.AlignmentFlag.AlignCenter, "Weight")
+        if axis_width >= 6 * g:
+            painter.drawText(QRectF(axis_left, 0, axis_width, self.fontMetrics().height()),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{low:g}")
+            painter.drawText(QRectF(axis_left, 0, axis_width, self.fontMetrics().height()),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{high:g}")
+        for i, (name, lo, hi) in enumerate(self.rows):
+            top = g + self.fontMetrics().height() + i * row_height
+            y = top + row_height / 2
+            painter.setFont(self.font())
+            painter.setPen(colors["text"])
+            name_rect = QRectF(g, top, max(0, value_left - 2 * g), row_height)
+            label = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, int(name_rect.width()))
+            painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter, label)
+            painter.setFont(self._metric)
+            painter.drawText(QRectF(value_left, top, metric_width, row_height),
+                             Qt.AlignmentFlag.AlignCenter, f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}")
+            if axis_width >= 6 * g:
+                painter.setPen(QPen(colors["borderStrong"], 1))
+                painter.drawLine(QPointF(x(low), y), QPointF(x(high), y))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(colors["accent"])
+                extent = max(2 * g, x(hi) - x(lo))
+                start = max(axis_left, min((x(lo) + x(hi) - extent) / 2, right - extent))
+                painter.drawRoundedRect(QRectF(start, y - 4, extent, 8), self._radius, self._radius)
+            painter.setPen(QPen(colors["border"], 1))
+            painter.drawLine(QPointF(g, top + row_height), QPointF(right, top + row_height))
+
+
 class MeanRatingComparison(BarTable):
     """Paired mean-rating bars on a common zero-to-five scale."""
 

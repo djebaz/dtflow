@@ -12,6 +12,7 @@ from dtflow.core.rating_analysis import mean, poor_share, rated
 from dtflow.services.lora_naming import display_label
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
+    CombinationWeights,
     MeanRatingComparison,
     RangeTrend,
     RatingHistogram,
@@ -39,14 +40,22 @@ def _range(values):
     )
 
 
+def combination_weights(setting):
+    """Use only the endpoints of the jointly observed run, never individual LoRA optima."""
+    return tuple(
+        (display_label(name), min(vector[i] for vector in setting.values), max(vector[i] for vector in setting.values))
+        for i, name in enumerate(setting.context[-1])
+    )
+
+
 def setting_label(setting):
     feature, values = setting.feature, setting.values
     if feature == "weight":
         value = f"{display_label(setting.name)} · {_range(values)}"
     elif feature == "combination":
         value = " + ".join(
-            f"{display_label(name)} {_range(tuple(vector[i] for vector in values))}"
-            for i, name in enumerate(setting.context[-1])
+            f"{name} {lo:g}" if lo == hi else f"{name} {lo:g}–{hi:g}"
+            for name, lo, hi in combination_weights(setting)
         )
     elif feature == "resolution":
         width, height = values[0]
@@ -57,7 +66,7 @@ def setting_label(setting):
     else:
         value = f"{feature.capitalize()} {_range(values)}"
     checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
-    if feature == "weight":
+    if feature in ("weight", "combination"):
         return f"{value} · {checkpoint} · {setting.context[2]}"
     return f"{checkpoint} · {setting.context[2]} · {value}"
 
@@ -96,6 +105,7 @@ class InsightsOverview(QObject):
         self.guidance_f = self._mount("guidanceFidelityHost", RangeTrend())
         self.guidance_q = self._mount("guidanceQualityHost", RangeTrend())
         self.timing = self._mount("stepTimeHost", CallTimeTrend())
+        self.combination_weights = self._mount("combinationWeightsHost", CombinationWeights(), False)
         self.hist_f = self._mount("combinationFidelityHost", RatingHistogram("Fidelity"), False)
         self.hist_q = self._mount("combinationQualityHost", RatingHistogram("Quality"), False)
         self.res_means = self._mount("resolutionMeanHost", MeanRatingComparison())
@@ -266,6 +276,11 @@ class InsightsOverview(QObject):
                 for i, s in enumerate(result.combinations, 1)
             ])
             self._combination_detail(result.combinations[0] if result.combinations else None)
+            if result.combinations:
+                table = self.tables["combinationRankingTable"]
+                blocked = table.blockSignals(True)
+                table.setCurrentCell(0, 0)
+                table.blockSignals(blocked)
             resolution_rows = []
             distributions = []
             for s in result.resolutions:
@@ -317,7 +332,25 @@ class InsightsOverview(QObject):
         maximum = RatingHistogram.common_maximum(f, q)
         self.hist_f.set_distribution(f, maximum, self.result.minimum)
         self.hist_q.set_distribution(q, maximum, self.result.minimum)
-        self._label("combinationEvidenceSummary", setting_label(setting) if setting else "Not enough ratings")
+        self.combination_weights.set_rows(combination_weights(setting) if setting else ())
+        self.widget.findChild(QWidget, "combinationWeightsHost").setVisible(setting is not None)
+        if setting is None:
+            self._label("combinationWeightsTitle", "Not enough ratings")
+            self._label("combinationEvidenceSummary", "")
+            return
+        index = next(i for i, row in enumerate(self.result.combinations, 1) if row.key == setting.key)
+        ev = setting.evidence
+        self._label(
+            "combinationWeightsTitle",
+            f"Combination #{index} · F {self._mean(f)} · Q {self._mean(q)}",
+            self._tip(setting),
+        )
+        checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+        self._label(
+            "combinationEvidenceSummary",
+            f"{checkpoint} · {setting.context[2]} · {setting.context[1]} · Ratings F / Q {self._counts(ev)}",
+            self._tip(setting),
+        )
 
     def _selected_weight(self, key):
         index = self.lora.findData(key)
