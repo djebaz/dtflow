@@ -10,6 +10,8 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 - Images has two independent rating filters, Fidelity and Quality, and `dtflow gallery list` accepts `-i/--fidelity` and `-q/--quality`. Images also has an Analysis view next to Grid, List and Detail, with LoRAs, Weights, Combinations, Prompt Terms and Triggers tabs. It shows how fidelity and quality ratings are distributed per LoRA, weight, LoRA combination, prompt term and trigger word, and lets you open the matching saved images in the Gallery. Only rated outputs are read. Results are descriptive observations from your own images, not recommendations. ([#654](https://github.com/djebaz/dtflow/issues/654))
 
+- `dtflow gallery clear-ratings` permanently resets all image ratings, including legacy adherence ratings, after explicit interactive confirmation; images and generation metadata are retained.
+
 ## Changed
 
 - Ratings use compact five-segment blue-to-purple gauges and small visual save indicators instead of stars and a written status column. Shortcuts, stored values and click-again-to-clear behavior are unchanged.
@@ -20,7 +22,7 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 ## Upgrade and compatibility
 
-- The first rating edit adds an optional table to the existing execution database. Existing outputs start unrated and keep their original files and metadata. Ratings from the earlier three-level PR build retain their labels at 2, 3 and 4 stars.
+- The first rating edit adds an optional table to the existing execution database. Existing outputs start unrated and keep their original files and metadata. Legacy adherence-named rating tables are read as unrated and replaced on the next rating edit; the cleanup command can also empty them explicitly.
 
 ## Validations checklist
 

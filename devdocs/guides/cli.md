@@ -88,7 +88,7 @@ the dispatch ownership lock.
 `-m/--model`, `-l/--lora`, `-s/--since`, `-u/--until`,
 `-r/--ratio`, `-w/--width`, `-y/--height`, `-i/--fidelity`,
 `-q/--quality`, `-o/--sort`, `-k/--limit` (1–1000) and `-f/--offset`.
-`-a` and `-q` filter the two independent ratings by `any`, `unrated`, `rated` or
+`-i` and `-q` filter the two independent ratings by `any`, `unrated`, `rated` or
 `1`–`5`. Prompt matching is a
 case-insensitive literal substring; model and LoRA matching use exact recorded
 identifiers. Filters compose with AND. `since` is inclusive and `until` is
@@ -102,6 +102,17 @@ LoRAs use their canonical identifier/weight sequence.
 Credential-like values are redacted and unavailable recorded fields stay
 unknown rather than being reconstructed. Missing/corrupt artifacts are reported
 as issues; browsing does not repair, modify or delete originals.
+
+For an intentional reset of test ratings, close DTFlow and run
+`uv run dtflow gallery clear-ratings` from the repository root (or specify
+`-d/--state PATH` for another state directory). The command displays the target
+execution database and requires an interactive `y` confirmation; any other
+answer cancels. It permanently removes all fidelity, quality and legacy
+adherence rating records, including ratings of unavailable images, without
+changing images or generation metadata. It reports the number of rating records
+removed as JSON. Repeating the command on an empty rating table returns zero.
+No database is created or migrated. Restart the desktop to refresh Gallery and
+Analysis.
 
 ## Configuration
 

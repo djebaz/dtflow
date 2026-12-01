@@ -120,7 +120,12 @@ Failed writes return the row to its last confirmed value. Callbacks for other
 selections cannot change the visible ratings. The UI leaves generation,
 navigation and metadata loading independent
 of these operations. The snapshot remains a browsing-only projection and omits
-ratings. Cache cleanup and image removal leave rating records intact.
+ratings. Cache cleanup and image removal leave rating records intact. The
+explicit `gallery clear-ratings` CLI maintenance action clears all rows from
+the known current or legacy rating table in a single transaction on the
+existing execution database. It does not initialize or migrate the store or
+change other records. Run with the desktop closed; there is no cross-process
+notification to invalidate an open Analysis result.
 
 ## User-selected image exports
 

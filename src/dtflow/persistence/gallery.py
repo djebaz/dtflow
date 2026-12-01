@@ -343,6 +343,28 @@ def write_output_rating(state: Path, identity: str, dimension: str, value: int |
         raise PersistenceError("Image rating could not be saved.") from exc
 
 
+def clear_output_ratings(state: Path) -> int:
+    """Delete current or legacy rating records, without initializing or migrating execution state."""
+    path = Path(state).resolve() / "attempts.sqlite3"
+    if not patched_sqlite(sqlite3.sqlite_version):
+        raise PersistenceError("SQLite needs an official WAL-reset fix (3.51.3+ or a supported backport).")
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] not in range(1, SCHEMA_VERSION + 1):
+                    raise PersistenceError("Unsupported execution-state schema; ratings were not changed.")
+                schema = _rating_schema(db)
+                if schema is None:
+                    return 0
+                if schema != _STAR_RATINGS and schema not in _LEGACY_RATINGS:
+                    raise PersistenceError("Unsupported image-rating table; ratings were not changed.")
+                return db.execute("DELETE FROM output_ratings").rowcount
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise PersistenceError("Image ratings could not be cleared.") from exc
+
+
 def recorded_video_identities(state: Path, identities: tuple[str, ...]) -> frozenset[str]:
     """Find selected video requests in bounded SQLite batches, without loading image pixels."""
     result = set()

@@ -19,6 +19,8 @@ Implementation status: Gallery rating filters (`GalleryQuery.fidelity/quality`, 
 
 Decisions made while implementing:
 
+- Owner-requested test-data maintenance: `gallery clear-ratings` requires an interactive confirmation and deletes all current or legacy rating records, without touching saved outputs or generation metadata. No UI action or new store. Close the desktop before running. Runtime acceptance remains pending.
+
 - Recorded trigger prefixes and the per-parameter grouping of the first version are gone with the comparison table; effective-configuration parameters would need sidecar reads and are not part of this view.
 - Trigger metadata: no record for the exact LoRA content is "unknown"; a record with an empty trigger list has nothing to observe. Trigger classification uses current LoRA metadata, so re-preparing a LoRA later changes past results.
 - One minimum rated-sample control, applied to each dimension on its own rated count: a cell, bar or point for fidelity is judged on rated fidelity outputs and one for quality on rated quality outputs. Displayed `n` is that rated count, never the matching-output total (tooltips give both). Term and trigger comparisons pool strata per dimension.

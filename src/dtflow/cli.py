@@ -34,7 +34,7 @@ from dtflow.persistence.settings import load_dtplus_concurrency
 from dtflow.persistence.store import PersistenceError, SQLiteAttempts
 from dtflow.services.artifacts import atomic_write
 from dtflow.services.config import export_config, load_config, resolve_request
-from dtflow.services.gallery import inspect_output, query_outputs
+from dtflow.services.gallery import clear_output_ratings, inspect_output, query_outputs
 from dtflow.services.planning import Plan, describe_plan, expand_plan, load_plan, with_rng_seed
 from dtflow.services.wildcards import bind_wildcards
 from dtflow.services.queue_session import create_queue, dispatch_queue, relaunch_queue
@@ -223,9 +223,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 def add_gallery_commands(commands) -> None:
-    """Read-only saved outputs through the same bounded query service as Images."""
-    gallery = commands.add_parser("gallery", help="Browse committed saved outputs offline; never generates.")
+    """Saved-output queries and explicit rating maintenance."""
+    gallery = commands.add_parser("gallery", help="Browse saved outputs and maintain ratings offline; never generates.")
     actions = gallery.add_subparsers(dest="gallery_command", required=True)
+    clear = actions.add_parser("clear-ratings", help="Permanently clear all image ratings after confirmation.")
+    clear.add_argument("-d", "--state", type=Path, default=Path(".dtflow"))
     for name in ("list", "show"):
         child = actions.add_parser(
             name, help="Query saved outputs." if name == "list" else "Inspect one output's safe metadata."
@@ -257,6 +259,25 @@ def add_gallery_commands(commands) -> None:
 
 
 async def run_gallery(args: argparse.Namespace) -> int:
+    if args.gallery_command == "clear-ratings":
+        state = args.state.resolve()
+        print(
+            f"Permanently delete all fidelity, quality and legacy adherence ratings in {state / 'attempts.sqlite3'}? "
+            "Images and generation metadata will be kept. Close DTFlow before continuing. [y/N] ",
+            file=sys.stderr,
+            end="",
+            flush=True,
+        )
+        try:
+            confirmed = sys.stdin.isatty() and input().strip().lower() == "y"
+        except (EOFError, KeyboardInterrupt):
+            confirmed = False
+        if not confirmed:
+            print("Rating cleanup cancelled.", file=sys.stderr)
+            return EXIT_INTERRUPTED
+        removed = await clear_output_ratings(state)
+        print(json.dumps({"rating_records_removed": removed}))
+        return EXIT_OK
     if args.gallery_command == "show":
         detail = await inspect_output(args.state, args.identity)
         print(
