@@ -38,6 +38,8 @@ from dtflow.services.rating_analysis import project_ratings, select_ratings, sca
 from dtflow.ui.gallery_detail_preview import ASSETS
 from dtflow.ui.rating_charts import BarTable, Cell, Heatmap, Legend, MeanScale, Row, Series, WeightPlot, palette
 
+REFRESH_DELAY_MS = 400  # quiet time after the last scope or rating change before it is analyzed again
+
 TABS = (
     ("loras", "LoRAs", "layers"),
     ("weights", "Weights", "sliders-horizontal"),
@@ -323,6 +325,10 @@ class RatingExplorer(QObject):
         self.timer.setSingleShot(True)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self._reproject)
+        self._refresh = QTimer(self)  # coalesces rapid scope and rating changes into one automatic scan
+        self._refresh.setSingleShot(True)
+        self._refresh.setInterval(REFRESH_DELAY_MS)
+        self._refresh.timeout.connect(self._auto_start)
         self.minimum.valueChanged.connect(lambda _=0: self.timer.start())
         QTimer.singleShot(0, self._sync_overlay)  # after the pages exist, so the cover is above them
 
@@ -628,7 +634,8 @@ class RatingExplorer(QObject):
                 self._setting = False
         after = self._scope_key()
         if before[0] is not None and before != after:  # the catalogue changed what the selection means
-            self.mark_stale("The scope changed after this analysis. Click Analyze to read it again.")
+            self.mark_stale("The scope changed after this analysis.")
+            self._request_refresh()
         if not order:
             self.info.setText("No saved still images have been recorded yet.")
         elif self.scan is None and not self._scanning:
@@ -653,23 +660,36 @@ class RatingExplorer(QObject):
         self._fill_checkpoints()
         self._scope_changed()
 
-    def _auto_start(self) -> None:
-        """Start the analysis the user asked for by opening Analysis, as soon as the checkpoint list is known."""
+    def _shown(self) -> bool:
         gallery = self.gallery
+        return gallery._active and gallery.mode == "Analysis" and gallery._inspect is None
+
+    def _request_refresh(self) -> None:
+        """A scope or rating change: analyze again once changes stop, if Analysis is on screen (else on next show)."""
+        if self._shown():
+            self._auto_pending = True
+            self._refresh.start()
+
+    def _auto_start(self) -> None:
+        """Run the analysis the user asked for, or a refresh after a change, as soon as the checkpoint list is known.
+
+        Never overlaps a running scan (``start`` is skipped; ``done`` schedules exactly one follow-up while the
+        result is still stale) and never repeats a fresh result."""
         if not self._auto_pending:
             return
-        if gallery.mode != "Analysis" or not gallery._active:  # left Analysis (or not on screen) before it could run
-            self._auto_pending = self._auto_pending and gallery.mode == "Analysis"
-            return
-        if self._scanning or (self.scan is not None and not self.stale):
-            self._auto_pending = False  # a scan is running or the result is fresh: nothing to do
-        elif self.family.count():
+        if not self._shown():  # left Analysis before it could run: the next entry decides again
             self._auto_pending = False
+            return
+        if self._scanning:
+            return
+        self._auto_pending = False
+        if (self.scan is None or self.stale) and self.family.count():
             self.start()
 
     def _scope_changed(self, *_args) -> None:
         if not self._setting:
-            self.mark_stale("The scope changed after this analysis. Click Analyze to read it again.")
+            self.mark_stale("The scope changed after this analysis.")
+            self._request_refresh()
 
     def _sync_overlay(self) -> None:
         self.overlay.setVisible(self.scan is None and not self._scanning)
@@ -691,9 +711,11 @@ class RatingExplorer(QObject):
 
     def _ratings_saved(self, *_args) -> None:
         self.mark_stale("Ratings changed after this analysis.")
+        self._request_refresh()
 
     def shutdown(self) -> None:
         self.timer.stop()
+        self._refresh.stop()
         self._cancel.set()
         self._scan_revision += 1
         self._view_revision += 1
@@ -745,15 +767,18 @@ class RatingExplorer(QObject):
             self.cancel.setVisible(False)
             self.bar.setVisible(False)
             self._sync_overlay()
-            if error is not None:  # the previous result, its scope and its stale mark stay as they were
+            if error is not None:  # the previous result, its scope and its stale mark stay; no automatic retry
+                self._auto_pending = False
                 if self.scan is None:
                     self.info.setText("Analysis unavailable. No complete result was produced; click Analyze to retry.")
                 else:
-                    self._sync_info("Refresh failed; showing the previous analysis. ")
+                    self._sync_info("Refresh failed; showing the previous analysis. Click Analyze to retry. ")
                 return
             # Only a completed scan commits its scope. A change made while it ran leaves it marked stale.
             self.scan, self.scan_models, self.scope_text = scan, models, scope_text
             self.stale = "" if changes == self._changes else self._last_reason
+            if self.stale:  # something changed while it ran: exactly one follow-up, after the usual quiet time
+                self._request_refresh()
             self._sync_overlay()
             self.as_of = datetime.now().astimezone().strftime("%H:%M")
             self._fill_loras()
@@ -766,6 +791,8 @@ class RatingExplorer(QObject):
 
     def cancel_scan(self) -> None:
         self._cancel.set()
+        self._auto_pending = False  # a cancelled scan is not retried by itself
+        self._refresh.stop()
         self._scan_revision += 1
         self._scanning = False
         self.analyze.setEnabled(True)
