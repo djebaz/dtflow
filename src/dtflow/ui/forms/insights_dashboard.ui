@@ -47,6 +47,12 @@
 </property>
 <item>
 <widget class="QLabel" name="criterionLabel">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Rank observed settings by</string>
 </property>
@@ -54,7 +60,7 @@
 <string>value</string>
 </property>
 <property name="wordWrap">
-<bool>true</bool>
+<bool>false</bool>
 </property>
 <property name="textFormat">
 <enum>Qt::PlainText</enum>
@@ -112,6 +118,12 @@
 </item>
 <item>
 <widget class="QLabel" name="overviewEvidence">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Observed ratings, not predictions · 1–2★ = poor · Select a row or point to inspect</string>
 </property>
@@ -169,6 +181,12 @@
 </property>
 <item>
 <widget class="QFrame" name="weightsHeader">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="role" stdset="0">
 <string>sectionHeader</string>
 </property>
@@ -190,6 +208,12 @@
 </property>
 <item>
 <widget class="QLabel" name="weightsTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>LoRA weights</string>
 </property>
@@ -206,6 +230,12 @@
 </item>
 <item>
 <widget class="QLabel" name="weightsSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Compare observed weights and inspect the supported range.</string>
 </property>
@@ -263,6 +293,12 @@
 </property>
 <item>
 <widget class="QLabel" name="loraLabel">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>LoRA</string>
 </property>
@@ -307,6 +343,12 @@
 </item>
 <item>
 <widget class="QLabel" name="weightRangeSummary">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Supported observed range —</string>
 </property>
@@ -350,6 +392,18 @@
 </item>
 <item>
 <widget class="QTableWidget" name="weightEvidenceTable">
+<property name="wordWrap">
+<bool>false</bool>
+</property>
+<property name="verticalScrollBarPolicy">
+<enum>Qt::ScrollBarAlwaysOff</enum>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="minimumSize">
 <size>
 <width>0</width>
@@ -398,72 +452,7 @@
 </column>
 </widget>
 </item>
-<item>
-<widget class="QLabel" name="weightRankingHeading">
-<property name="text">
-<string>Other LoRA recommendations</string>
-</property>
-<property name="textRole" stdset="0">
-<string>section</string>
-</property>
-<property name="wordWrap">
-<bool>true</bool>
-</property>
-<property name="textFormat">
-<enum>Qt::PlainText</enum>
-</property>
-</widget>
-</item>
-<item>
-<widget class="QTableWidget" name="weightRankingTable">
-<property name="minimumSize">
-<size>
-<width>0</width>
-<height>135</height>
-</size>
-</property>
-<property name="editTriggers">
-<set>QAbstractItemView::NoEditTriggers</set>
-</property>
-<property name="selectionMode">
-<enum>QAbstractItemView::SingleSelection</enum>
-</property>
-<property name="selectionBehavior">
-<enum>QAbstractItemView::SelectRows</enum>
-</property>
-<property name="showGrid">
-<bool>false</bool>
-</property>
-<attribute name="verticalHeaderVisible">
-<bool>false</bool>
-</attribute>
-<column>
-<property name="text">
-<string>LoRA</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Observed range</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Avg. F</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Avg. Q</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Rated F / Q</string>
-</property>
-</column>
-</widget>
-</item>
+
 </layout>
 </widget>
 </item>
@@ -471,14 +460,35 @@
 </widget>
 </item>
 <item>
-<widget class="QGroupBox" name="combinationsPanel">
+<widget class="QWidget" name="combinationsPanel">
+<property name="accessibleName">
+<string>LoRA combinations and rating distribution</string>
+</property>
+<layout class="QVBoxLayout" name="combinationsColumnLayout" stretch="0,1">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>8</number>
+</property>
+<item>
+<widget class="QGroupBox" name="combinationRankingCard">
 <property name="accessibleName">
 <string>LoRA combinations</string>
 </property>
 <property name="role" stdset="0">
 <string>sectionCard</string>
 </property>
-<layout class="QVBoxLayout" name="combinationsCardLayout">
+<layout class="QVBoxLayout" name="combinationRankingCardLayout" stretch="0,1">
 <property name="leftMargin">
 <number>0</number>
 </property>
@@ -495,11 +505,17 @@
 <number>0</number>
 </property>
 <item>
-<widget class="QFrame" name="combinationsHeader">
+<widget class="QFrame" name="combinationRankingCardHeader">
 <property name="role" stdset="0">
 <string>sectionHeader</string>
 </property>
-<layout class="QVBoxLayout" name="combinationsHeaderLayout">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<layout class="QVBoxLayout" name="combinationRankingCardHeaderLayout">
 <property name="leftMargin">
 <number>8</number>
 </property>
@@ -516,15 +532,18 @@
 <number>2</number>
 </property>
 <item>
-<widget class="QLabel" name="combinationsTitle">
+<widget class="QLabel" name="combinationRankingCardTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>LoRA combinations</string>
 </property>
 <property name="textRole" stdset="0">
 <string>section</string>
-</property>
-<property name="wordWrap">
-<bool>true</bool>
 </property>
 <property name="textFormat">
 <enum>Qt::PlainText</enum>
@@ -532,15 +551,18 @@
 </widget>
 </item>
 <item>
-<widget class="QLabel" name="combinationsSubtitle">
+<widget class="QLabel" name="combinationRankingCardSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
-<string>Compare jointly observed settings; select a combination to inspect its ratings.</string>
+<string>Compare jointly observed settings.</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
-</property>
-<property name="wordWrap">
-<bool>true</bool>
 </property>
 <property name="textFormat">
 <enum>Qt::PlainText</enum>
@@ -551,11 +573,11 @@
 </widget>
 </item>
 <item>
-<widget class="QWidget" name="combinationsBody">
+<widget class="QWidget" name="combinationRankingCardBody">
 <property name="role" stdset="0">
 <string>sectionContents</string>
 </property>
-<layout class="QVBoxLayout" name="combinationsBodyLayout">
+<layout class="QVBoxLayout" name="combinationRankingCardBodyLayout">
 <property name="leftMargin">
 <number>12</number>
 </property>
@@ -573,6 +595,18 @@
 </property>
 <item>
 <widget class="QTableWidget" name="combinationRankingTable">
+<property name="wordWrap">
+<bool>false</bool>
+</property>
+<property name="verticalScrollBarPolicy">
+<enum>Qt::ScrollBarAlwaysOff</enum>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="minimumSize">
 <size>
 <width>0</width>
@@ -616,22 +650,125 @@
 </column>
 </widget>
 </item>
+</layout>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
 <item>
-<widget class="QLabel" name="combinationDistributionHeading">
+<widget class="QGroupBox" name="combinationDistributionCard">
+<property name="accessibleName">
+<string>Rating distribution</string>
+</property>
+<property name="role" stdset="0">
+<string>sectionCard</string>
+</property>
+<layout class="QVBoxLayout" name="combinationDistributionCardLayout" stretch="0,1">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>0</number>
+</property>
+<item>
+<widget class="QFrame" name="combinationDistributionCardHeader">
+<property name="role" stdset="0">
+<string>sectionHeader</string>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<layout class="QVBoxLayout" name="combinationDistributionCardHeaderLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="combinationDistributionCardTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
-<string>Rating distribution — selected combination</string>
+<string>Rating distribution</string>
 </property>
 <property name="textRole" stdset="0">
 <string>section</string>
-</property>
-<property name="wordWrap">
-<bool>true</bool>
 </property>
 <property name="textFormat">
 <enum>Qt::PlainText</enum>
 </property>
 </widget>
 </item>
+<item>
+<widget class="QLabel" name="combinationDistributionCardSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="text">
+<string>Selected combination · separate Fidelity and Quality distributions.</string>
+</property>
+<property name="textRole" stdset="0">
+<string>supporting</string>
+</property>
+<property name="textFormat">
+<enum>Qt::PlainText</enum>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+<item>
+<widget class="QWidget" name="combinationDistributionCardBody">
+<property name="role" stdset="0">
+<string>sectionContents</string>
+</property>
+<layout class="QVBoxLayout" name="combinationDistributionCardBodyLayout" stretch="1,0">
+<property name="leftMargin">
+<number>12</number>
+</property>
+<property name="topMargin">
+<number>12</number>
+</property>
+<property name="rightMargin">
+<number>12</number>
+</property>
+<property name="bottomMargin">
+<number>12</number>
+</property>
+<property name="spacing">
+<number>8</number>
+</property>
 <item>
 <layout class="QHBoxLayout" name="combinationHistograms" stretch="1,1">
 <property name="leftMargin">
@@ -707,6 +844,12 @@
 </item>
 <item>
 <widget class="QLabel" name="combinationEvidenceSummary">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Joint evidence —</string>
 </property>
@@ -728,6 +871,190 @@
 </widget>
 </item>
 </layout>
+</widget>
+</item>
+</layout>
+</item>
+<item>
+<widget class="QGroupBox" name="weightRecommendationsPanel">
+<property name="accessibleName">
+<string>LoRA weight recommendations</string>
+</property>
+<property name="role" stdset="0">
+<string>sectionCard</string>
+</property>
+<layout class="QVBoxLayout" name="weightRecommendationsPanelLayout" stretch="0,1">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>0</number>
+</property>
+<item>
+<widget class="QFrame" name="weightRecommendationsPanelHeader">
+<property name="role" stdset="0">
+<string>sectionHeader</string>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<layout class="QVBoxLayout" name="weightRecommendationsPanelHeaderLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="weightRecommendationsPanelTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="text">
+<string>LoRA weight recommendations</string>
+</property>
+<property name="textRole" stdset="0">
+<string>section</string>
+</property>
+<property name="textFormat">
+<enum>Qt::PlainText</enum>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="weightRecommendationsPanelSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="text">
+<string>Ranked observed weight settings across LoRAs.</string>
+</property>
+<property name="textRole" stdset="0">
+<string>supporting</string>
+</property>
+<property name="textFormat">
+<enum>Qt::PlainText</enum>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+<item>
+<widget class="QWidget" name="weightRecommendationsPanelBody">
+<property name="role" stdset="0">
+<string>sectionContents</string>
+</property>
+<layout class="QVBoxLayout" name="weightRecommendationsPanelBodyLayout">
+<property name="leftMargin">
+<number>12</number>
+</property>
+<property name="topMargin">
+<number>12</number>
+</property>
+<property name="rightMargin">
+<number>12</number>
+</property>
+<property name="bottomMargin">
+<number>12</number>
+</property>
+<property name="spacing">
+<number>8</number>
+</property>
+<item>
+<widget class="QTableWidget" name="weightRankingTable">
+<property name="wordWrap">
+<bool>false</bool>
+</property>
+<property name="verticalScrollBarPolicy">
+<enum>Qt::ScrollBarAlwaysOff</enum>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="minimumSize">
+<size>
+<width>0</width>
+<height>135</height>
+</size>
+</property>
+<property name="editTriggers">
+<set>QAbstractItemView::NoEditTriggers</set>
+</property>
+<property name="selectionMode">
+<enum>QAbstractItemView::SingleSelection</enum>
+</property>
+<property name="selectionBehavior">
+<enum>QAbstractItemView::SelectRows</enum>
+</property>
+<property name="showGrid">
+<bool>false</bool>
+</property>
+<attribute name="verticalHeaderVisible">
+<bool>false</bool>
+</attribute>
+<column>
+<property name="text">
+<string>LoRA</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Observed range</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Avg. F</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Avg. Q</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Rated F / Q</string>
+</property>
+</column>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+</layout>
+</widget>
 </item>
 <item>
 <widget class="QGroupBox" name="resolutionPanel">
@@ -755,6 +1082,12 @@
 </property>
 <item>
 <widget class="QFrame" name="resolutionHeader">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="role" stdset="0">
 <string>sectionHeader</string>
 </property>
@@ -776,6 +1109,12 @@
 </property>
 <item>
 <widget class="QLabel" name="resolutionTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Resolution &amp; aspect ratio</string>
 </property>
@@ -792,6 +1131,12 @@
 </item>
 <item>
 <widget class="QLabel" name="resolutionSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Compare observed categorical alternatives for the selected checkpoint.</string>
 </property>
@@ -832,6 +1177,12 @@
 </property>
 <item>
 <widget class="QLabel" name="resolutionSummary">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Best observed resolution —</string>
 </property>
@@ -883,6 +1234,12 @@
 </property>
 <item>
 <widget class="QLabel" name="resolutionRankingHeading">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Observed resolutions</string>
 </property>
@@ -899,6 +1256,18 @@
 </item>
 <item>
 <widget class="QTableWidget" name="resolutionRankingTable">
+<property name="wordWrap">
+<bool>false</bool>
+</property>
+<property name="verticalScrollBarPolicy">
+<enum>Qt::ScrollBarAlwaysOff</enum>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="minimumSize">
 <size>
 <width>0</width>
@@ -975,6 +1344,12 @@
 </property>
 <item>
 <widget class="QLabel" name="resolutionDistributionHeading">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Rating distribution by resolution</string>
 </property>
@@ -1053,6 +1428,12 @@
 </property>
 <item>
 <widget class="QFrame" name="samplingHeader">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="role" stdset="0">
 <string>sectionHeader</string>
 </property>
@@ -1074,6 +1455,12 @@
 </property>
 <item>
 <widget class="QLabel" name="samplingTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Sampling</string>
 </property>
@@ -1090,6 +1477,12 @@
 </item>
 <item>
 <widget class="QLabel" name="samplingSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Compare up to three supported samplers and their observed generation costs.</string>
 </property>
@@ -1147,6 +1540,12 @@
 </property>
 <item>
 <widget class="QLabel" name="samplerLabel">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Sampler</string>
 </property>
@@ -1191,6 +1590,18 @@
 </item>
 <item>
 <widget class="QTableWidget" name="samplerRankingTable">
+<property name="wordWrap">
+<bool>false</bool>
+</property>
+<property name="verticalScrollBarPolicy">
+<enum>Qt::ScrollBarAlwaysOff</enum>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="minimumSize">
 <size>
 <width>0</width>
@@ -1251,6 +1662,12 @@
 </item>
 <item>
 <widget class="QLabel" name="stepsSummary">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Supported observed steps —</string>
 </property>
@@ -1340,6 +1757,12 @@
 </item>
 <item>
 <widget class="QLabel" name="samplingEvidenceSummary">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Recorded backend call duration, once per attempt.</string>
 </property>
@@ -1386,6 +1809,12 @@
 </property>
 <item>
 <widget class="QFrame" name="guidanceHeader">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="role" stdset="0">
 <string>sectionHeader</string>
 </property>
@@ -1407,6 +1836,12 @@
 </property>
 <item>
 <widget class="QLabel" name="guidanceTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Guidance (CFG)</string>
 </property>
@@ -1423,6 +1858,12 @@
 </item>
 <item>
 <widget class="QLabel" name="guidanceSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Compare Fidelity and Quality against observed guidance for the selected sampler.</string>
 </property>
@@ -1463,6 +1904,12 @@
 </property>
 <item>
 <widget class="QLabel" name="guidanceSummary">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Supported observed guidance —</string>
 </property>
@@ -1587,6 +2034,12 @@
 </property>
 <item>
 <widget class="QLabel" name="guidanceEvidenceHeading">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Observed guidance</string>
 </property>
@@ -1603,6 +2056,18 @@
 </item>
 <item>
 <widget class="QTableWidget" name="guidanceEvidenceTable">
+<property name="wordWrap">
+<bool>false</bool>
+</property>
+<property name="verticalScrollBarPolicy">
+<enum>Qt::ScrollBarAlwaysOff</enum>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="minimumSize">
 <size>
 <width>0</width>
@@ -1679,6 +2144,12 @@
 </property>
 <item>
 <widget class="QLabel" name="guidanceDistributionHeading">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="text">
 <string>Rating distribution by guidance</string>
 </property>
