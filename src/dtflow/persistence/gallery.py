@@ -608,3 +608,31 @@ def path_reference_count(state: Path, path: str, *, path_key: Callable[[str], st
             (path,),
         ).fetchone()
         return int(row[0])
+
+
+def next_unrated_position(
+    state: Path, query: GalleryQuery, identity: str, *, include_current: bool = False
+) -> int | None:
+    """Find the next incomplete still image in the current sort, wrapping once."""
+    where, values, order = clauses(query)
+    with reader(state) as db:
+        if db is None:
+            return None
+        scale = _rating_scale(db)
+        join = "LEFT JOIN output_ratings rating ON rating.identity=ranked.identity" if scale else ""
+        incomplete = "(rating.adherence IS NULL OR rating.quality IS NULL)" if scale else "1"
+        row = db.execute(
+            BASE
+            + f""", ranked AS (
+                SELECT identity, request_json, row_number() OVER (ORDER BY {order})-1 AS position
+                FROM records WHERE {where}
+            ), anchor AS (SELECT position AS current FROM ranked WHERE identity=?)
+            SELECT position FROM ranked {join}
+            WHERE {incomplete}
+              AND json_type(request_json, '$.num_frames') IS NOT 'integer'
+              AND (? OR ranked.identity != ?)
+            ORDER BY CASE WHEN position >= COALESCE((SELECT current FROM anchor), 0) + ?
+                          THEN 0 ELSE 1 END, position LIMIT 1""",
+            [*values, identity, include_current, identity, 0 if include_current else 1],
+        ).fetchone()
+        return row[0] if row else None

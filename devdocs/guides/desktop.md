@@ -385,9 +385,9 @@ Click a star or press the corresponding physical number-row key while reviewing 
 
 The stars update immediately and the row says **Saving…** until the write succeeds. **Saved** or **Cleared** confirms it completed. If the write fails, the last confirmed stars return and the row says **Not saved**. Ratings follow the individual image between Generate and Images and across restarts.
 
-In a Generate batch, click **Rate** on a saved image tile, or focus the grid and use **Left/Right** to select a saved image. Click the rest of the tile to open it in Images. If a single attempt returned several outputs, select the image in Generate Details. For Inpaint or ControlNet, use the canvas's **Result** view. In Images, use **Previous/Next**, the filmstrip or **Left/Right** to move through images in Detail. Rating keeps the current image selected. Automatic advancement is deferred so editing or assigning one dimension never moves the reviewer away from the other.
+In a Generate batch, click **Rate** on a saved image tile, or focus the grid and use **Left/Right** to select a saved image. Click the rest of the tile to open it in Images. If a single attempt returned several outputs, select the image in Generate Details. For Inpaint or ControlNet, use the canvas's **Result** view. In Images, use **Previous/Next**, the filmstrip or **Left/Right** to move through images in Detail. Rating keeps the current image selected. In F6, select **Rate** in the Forward / Backward / New / Rate cycle to advance after both ratings are saved. It moves forward through outputs with at least one rating missing, wraps once, and exits when none remain. Manual arrows can skip the current image.
 
-Both ratings are optional. Rating controls are available during manual review of saved images. Slideshow playback, video posters, interim previews and the read-only Gallery snapshot hide the controls. Ratings are kept locally in DTFlow's execution database.
+Both ratings are optional. Rating controls are available during manual review of saved images. During F6 playback the same rating controls appear at the top of the right-hand information panel. Video posters, interim previews and the read-only Gallery snapshot hide the controls. Ratings are kept locally in DTFlow's execution database.
 
 ### Video playback in Images Detail
 

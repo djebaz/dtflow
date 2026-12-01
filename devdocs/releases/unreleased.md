@@ -6,7 +6,7 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 ## Added
 
-- Rate each saved image for instruction adherence and image quality in Generate and Images Detail. Choose up to five stars independently in each row. Images Detail shows them in a bottom-right overlay, with number-row and keypad shortcuts that support French AZERTY. Ratings are saved with the individual output. ([#653](https://github.com/djebaz/dtflow/issues/653))
+- Rate each saved image for instruction adherence and image quality in Generate and Images Detail. Choose up to five stars independently in each row. Images Detail shows them in a bottom-right overlay, with number-row and keypad shortcuts that support French AZERTY. Ratings are saved with the individual output. F6 shows ratings in its right panel and offers Rate mode to advance through incomplete ratings. ([#653](https://github.com/djebaz/dtflow/issues/653))
 
 ## Changed
 

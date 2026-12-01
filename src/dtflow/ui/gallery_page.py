@@ -3608,7 +3608,7 @@ class GalleryPage(QObject):
 
     def _sync_ratings(self, item: GalleryItem, clip: tuple[str, str] | None) -> None:
         if self._ratings is not None:
-            eligible = not (clip or item.issue or self._snapshot_at or self.slideshow.active)
+            eligible = not (clip or item.issue or self._snapshot_at)
             ready = not self._image_pending and not self.surface_painter.pixmap.isNull()
             self._ratings.select(item.identity if eligible and (ready or self._image_pending) else None, ready=ready)
 

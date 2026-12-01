@@ -111,7 +111,7 @@ same runtime use SQLite's normal write serialization. Concurrent Windows and
 WSL access continues to follow the runtime's SQLite ownership limitations.
 
 Generate and Gallery Detail use one shared Designer form and a window-owned
-controller. Gallery mounts it in the bottom-right canvas overlay. State is read
+controller. Gallery mounts it in the bottom-right canvas overlay and moves that same form into the F6 information panel during playback. Rate mode queries the next incomplete still-image identity in the existing filtered sort after both values commit. State is read
 when a committed output is selected or its rating panel is shown again. The
 controller serializes requests across both surfaces and shows pending changes
 separately for each rating. Successful writes confirm the stored values.

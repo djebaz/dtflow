@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, Signal, Qt
 from PySide6.QtWidgets import QApplication, QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit, QWidget
 
 from dtflow.services.gallery import rate_output, read_output_ratings
@@ -107,6 +107,11 @@ class ImageRatings(QObject):
 class RatingPanel(QObject):
     """Display pending edits immediately and settle them against the captured output."""
 
+    saved = Signal(str)
+
+    def complete(self) -> bool:
+        return self._values is not None and all(value is not None for value in self._values) and not self._pending
+
     def __init__(self, owner, form):
         super().__init__(form)
         self.owner, self.form = owner, form
@@ -140,6 +145,7 @@ class RatingPanel(QObject):
         self._ready = ready and identity is not None
         self.form.setEnabled(self._ready)
         if identity == self._identity:
+            self.form.setVisible(identity is not None)
             return
         self._identity = identity
         self._selection += 1
@@ -177,6 +183,7 @@ class RatingPanel(QObject):
             if error is None:
                 self._values = values
             self._sync()
+            self.saved.emit(self._identity)
 
         self.owner.runner.submit(self.owner.read(self._identity), done)
 
@@ -224,6 +231,8 @@ class RatingPanel(QObject):
                     elif value is None:
                         self._feedback[dimension] = "Cleared"
                 self._sync()
+                if error is None:
+                    self.saved.emit(identity)
             if error is not None:
                 log.warning("Image rating save failed (%s).", type(error).__name__)
                 InlineNotice.warning(
