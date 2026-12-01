@@ -591,8 +591,11 @@ class RatingExplorer(QObject):
 
     # ----------------------------------------------------------------------------------------------- scope
 
-    def page_shown(self) -> None:
-        """Offer the recorded checkpoints, grouped by catalogue family; no analysis runs here."""
+    def page_shown(self, auto: bool = False) -> None:
+        """Offer the recorded checkpoints, grouped by catalogue family.
+
+        ``auto`` (the user just switched to Analysis) reads the data when there is none yet or when the last
+        analysis is stale; every other call only refreshes the lists."""
         models = tuple(getattr(self.gallery, "_facet_models", ()))
         groups: dict[str, list[str]] = {}
         for model in models:
@@ -623,6 +626,8 @@ class RatingExplorer(QObject):
             self.info.setText("No saved still images have been recorded yet.")
         elif self.scan is None and not self._scanning:
             self.info.setText(EMPTY)
+        if auto and order and (self.scan is None or self.stale) and not self._scanning:
+            self.start()
 
     def _fill_checkpoints(self) -> None:
         keep = self.checkpoint.currentData()

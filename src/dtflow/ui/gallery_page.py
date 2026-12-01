@@ -1477,7 +1477,7 @@ class GalleryPage(QObject):
         if returning and self.mode == "Detail" and self.video_player.autoplay and not self.video_player.playing:
             self._play_video()
         if active and self.mode == "Analysis" and self.explorer is not None:
-            self.explorer.page_shown()
+            self.explorer.page_shown(auto=returning and not first_activation)
         if active and self._pending_page_jump is not None:
             self._pending_jump_timer.start()
 
@@ -4084,7 +4084,7 @@ class GalleryPage(QObject):
             self._widget(name).setVisible(not analysis)
         self._widget("galleryHeaderSpacer").setVisible(analysis)  # keeps Live and the buttons on the right
         if analysis:
-            self.explorer.page_shown()
+            self.explorer.page_shown(auto=persist)  # a restored view (persist False) never starts a scan
             self.canvas_loading.ensure_front()
             if persist:
                 self._schedule_save()

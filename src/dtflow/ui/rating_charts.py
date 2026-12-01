@@ -56,7 +56,8 @@ def mean_color(colors: dict[str, QColor], value: float) -> QColor:
 
 
 def _text_on(color: QColor) -> QColor:
-    return QColor("#ffffff") if color.lightness() < 170 else QColor("#1f1f1f")
+    tokens = load_tokens()
+    return QColor(tokens["color.onAccent"]) if color.lightness() < 170 else QColor(tokens["color.background"])
 
 
 def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, kind: str = "Adherence") -> None:
