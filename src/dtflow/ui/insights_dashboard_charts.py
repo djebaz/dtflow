@@ -245,6 +245,19 @@ class WeightRangeComparison(_Hit):
             label = QFontMetrics(font).elidedText(str(value), Qt.TextElideMode.ElideRight, max(0, int(rect.width())))
             painter.drawText(rect, align | Qt.AlignmentFlag.AlignVCenter, label)
 
+        # All cards share a scale; extend it only to preserve actual out-of-range observations.
+        low = min(0.0, math.floor(min(row[5][0][0] for row in self.rows) * 4) / 4)
+        high = max(1.5, math.ceil(max(row[5][-1][0] for row in self.rows) * 4) / 4)
+        tick_step = 0.25
+        while (high - low) / tick_step > 12:
+            tick_step *= 2
+        ticks = [low]
+        ticks.extend(
+            k * tick_step for k in range(math.ceil(low / tick_step), math.floor(high / tick_step) + 1)
+            if low < k * tick_step < high
+        )
+        ticks.append(high)
+
         for i, (rect, row) in enumerate(self._rects(), 1):
             key, name, context, lo, hi, marks, poor_runs, supported, f, q, evidence, _tip = row
             selected = key is not None and key == self.current
@@ -275,7 +288,7 @@ class WeightRangeComparison(_Hit):
             line(label, small, self._small, self._poor if best_is_poor else colors["secondary"])
             line(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}", metric, self._metric,
                  self._poor if best_is_poor else colors["text"])
-            low, high = marks[0][0], marks[-1][0]
+            observed_low, observed_high = marks[0][0], marks[-1][0]
 
             def x(value):
                 return left + 4 + max(1, width - 8) * ((value - low) / (high - low) if high != low else 0.5)
@@ -296,19 +309,7 @@ class WeightRangeComparison(_Hit):
                 painter.setBrush(color)
                 painter.drawRoundedRect(zone_rect(first, last), 4, 4)
 
-            # Graduations describe the observed domain, not additional observations.
-            ticks = [low]
-            if high > low:
-                target = (high - low) / 4
-                magnitude = 10 ** math.floor(math.log10(target))
-                step = next(m * magnitude for m in (1, 2, 2.5, 5, 10) if m * magnitude >= target)
-                first_tick = math.ceil(low / step)
-                last_tick = math.floor(high / step)
-                ticks.extend(
-                    k * step for k in range(first_tick, last_tick + 1)
-                    if low < k * step < high
-                )
-                ticks.append(high)
+            # Graduations are scale references, not additional observations.
             for value in ticks:
                 painter.setPen(QPen(colors["borderStrong"], 1))
                 painter.drawLine(QPointF(x(value), y + 5), QPointF(x(value), y + 9))
@@ -345,8 +346,10 @@ class WeightRangeComparison(_Hit):
                 text(label, area, self._small, colors["secondary"], Qt.AlignmentFlag.AlignHCenter)
                 occupied.append(area)
             top += small
-            line(f"Observed: {low:g}–{high:g}" if low != high else f"Observed: {low:g}",
-                 small, self._small, colors["secondary"])
+            observed = (
+                f"{observed_low:g}–{observed_high:g}" if observed_low != observed_high else f"{observed_low:g}"
+            )
+            line(f"Observed: {observed}", small, self._small, colors["secondary"])
             text(f"F {f}", QRectF(left, top, width / 2, metric), self._metric, self._fidelity)
             text(f"Q {q}", QRectF(left + width / 2, top, width / 2, metric), self._metric, self._quality)
             top += metric
