@@ -94,13 +94,16 @@ def _table(root, name, rows, selected=0):
             table.setItem(i, j, cell)
     table.verticalHeader().hide()
     header = table.horizontalHeader()
-    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    if name in ("combinationRankingTable", "weightRankingTable"):
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    else:
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
     table.verticalHeader().setDefaultSectionSize(table.fontMetrics().height() + gutter)
     table.resizeRowsToContents()
-    height = header.sizeHint().height() + sum(table.rowHeight(i) for i in range(table.rowCount())) + gutter
-    table.setFixedHeight(max(table.minimumHeight(), height))
+    height = header.sizeHint().height() + sum(table.rowHeight(i) for i in range(table.rowCount())) + 2 * gutter
+    table.setFixedHeight(height)
     if rows:
         table.selectRow(selected)
     return table
@@ -240,6 +243,13 @@ def main():
     populate(root)
     root.resize(args.width, args.height)
     root.show()
+    app.processEvents()
+    # Resolve native header, frame and QSS padding after the real layout exists.
+    # Fit every illustrative table's actual rows, not a guessed viewport height.
+    for table in root.findChildren(QTableWidget):
+        table.resizeRowsToContents()
+        height = sum(table.rowHeight(i) for i in range(table.rowCount()))
+        table.setFixedHeight(height + table.height() - table.viewport().height())
     app.processEvents()
     args.out.mkdir(parents=True, exist_ok=True)
     captures = (
