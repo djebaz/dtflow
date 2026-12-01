@@ -149,6 +149,7 @@ class RatingExplorer(QObject):
         self.scan = None
         self.scan_models = ()
         self.stale = ""
+        self._last_reason = ""  # why the latest change made results stale
         self._changes = 0  # bumped by every scope or rating change; a scan started before one is stale when it ends
         self._auto_pending = False  # the user entered Analysis and no analysis has started for it yet
         self.as_of = ""
@@ -598,6 +599,7 @@ class RatingExplorer(QObject):
 
     def page_shown(self) -> None:
         """Offer the recorded checkpoints, grouped by catalogue family, then run a pending automatic analysis."""
+        before = self._scope_key()
         models = tuple(getattr(self.gallery, "_facet_models", ()))
         groups: dict[str, list[str]] = {}
         for model in models:
@@ -624,6 +626,9 @@ class RatingExplorer(QObject):
                 self._setting = True
                 self.checkpoint.setCurrentIndex(index)
                 self._setting = False
+        after = self._scope_key()
+        if before[0] is not None and before != after:  # the catalogue changed what the selection means
+            self.mark_stale("The scope changed after this analysis. Click Analyze to read it again.")
         if not order:
             self.info.setText("No saved still images have been recorded yet.")
         elif self.scan is None and not self._scanning:
@@ -670,8 +675,13 @@ class RatingExplorer(QObject):
         self.overlay.setVisible(self.scan is None and not self._scanning)
         self.overlay.raise_()
 
+    def _scope_key(self) -> tuple:
+        family = self.family.currentData()
+        return family, self.checkpoint.currentData(), self._family_models.get(family, ())
+
     def mark_stale(self, reason: str) -> None:
         self._changes += 1
+        self._last_reason = reason
         if self.scan is None and not self._scanning:
             return
         self.stale = reason
@@ -708,10 +718,9 @@ class RatingExplorer(QObject):
         self._scan_revision += 1
         revision = self._scan_revision
         changes = self._changes
-        self.stale = ""
         self._cancel = cancel = Event()
         self._scanning = True
-        self.scope_text = " · ".join(
+        scope_text = " · ".join(
             part
             for part in (
                 self.family.currentText(),
@@ -735,12 +744,15 @@ class RatingExplorer(QObject):
             self.cancel.setVisible(False)
             self.bar.setVisible(False)
             self._sync_overlay()
-            if error is not None:
-                self.info.setText("Analysis unavailable. No complete result was produced; click Analyze to retry.")
+            if error is not None:  # the previous result, its scope and its stale mark stay as they were
+                if self.scan is None:
+                    self.info.setText("Analysis unavailable. No complete result was produced; click Analyze to retry.")
+                else:
+                    self._sync_info("Refresh failed; showing the previous analysis. ")
                 return
-            self.scan, self.scan_models = scan, models
-            if changes == self._changes:
-                self.stale = ""  # otherwise the scope or ratings changed while it ran: keep the stale mark
+            # Only a completed scan commits its scope. A change made while it ran leaves it marked stale.
+            self.scan, self.scan_models, self.scope_text = scan, models, scope_text
+            self.stale = "" if changes == self._changes else self._last_reason
             self._sync_overlay()
             self.as_of = datetime.now().astimezone().strftime("%H:%M")
             self._fill_loras()
