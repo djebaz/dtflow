@@ -1477,7 +1477,10 @@ class GalleryPage(QObject):
         if returning and self.mode == "Detail" and self.video_player.autoplay and not self.video_player.playing:
             self._play_video()
         if active and self.mode == "Analysis" and self.explorer is not None:
-            self.explorer.page_shown(auto=returning and not first_activation)
+            if returning:
+                self.explorer.entered()
+            else:
+                self.explorer.page_shown()
         if active and self._pending_page_jump is not None:
             self._pending_jump_timer.start()
 
@@ -4055,8 +4058,10 @@ class GalleryPage(QObject):
             return
         self._submit_query(query, anchor=self._open_request, target_count=PAGE_SIZE, trigger="open-output")
 
-    def show_view(self, mode: str, *, persist: bool = True) -> None:
+    def show_view(self, mode: str, *, persist: bool = True, entering: bool = True) -> None:
+        """``entering`` False (Back from an inspection) shows Analysis without analyzing again."""
         entering_detail = mode == "Detail" and self.mode != "Detail"
+        was_analysis = self.mode == "Analysis"
         if mode != "Detail" and self.slideshow.active:
             self.slideshow.stop()
         if mode != "Detail" and self.video_player.playing:
@@ -4064,6 +4069,7 @@ class GalleryPage(QObject):
         if mode not in self.modes:
             return
         if mode == "Analysis" and self._inspect is not None:
+            entering = False
             self._inspect = None  # leaving an inspection by the mode button ends it; the analysis keeps its result
             self._sync_inspection()
             self.refresh(reset=True, preserve=False, trigger="filter")
@@ -4084,7 +4090,10 @@ class GalleryPage(QObject):
             self._widget(name).setVisible(not analysis)
         self._widget("galleryHeaderSpacer").setVisible(analysis)  # keeps Live and the buttons on the right
         if analysis:
-            self.explorer.page_shown(auto=persist)  # a restored view (persist False) never starts a scan
+            if entering and was_analysis is False:
+                self.explorer.entered()
+            else:
+                self.explorer.page_shown()
             self.canvas_loading.ensure_front()
             if persist:
                 self._schedule_save()
@@ -4134,7 +4143,7 @@ class GalleryPage(QObject):
         self._inspect = None
         self._sync_inspection()
         self.refresh(reset=True, preserve=False, trigger="filter")
-        self.show_view("Analysis", persist=False)
+        self.show_view("Analysis", persist=False, entering=False)
 
     def _sync_inspection(self) -> None:
         inspecting = self._inspect is not None
