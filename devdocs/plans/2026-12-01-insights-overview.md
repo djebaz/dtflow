@@ -49,3 +49,7 @@ The owner approved extending the design system before production binding. Added 
 ### Analytical content and duration presentation
 
 Added a shared observed-domain weight interval ranking above the detailed LoRA panels, paired mean-rating bars alongside resolution distributions, compact sampling and CFG metric summaries, and aggregated within/outside CFG range distributions. The preview uses a neutral observed duration line with points, readable seconds ticks and matching rating-supported interval shading, rather than a second full-width bar chart. It shares the rating plot's observed steps domain and breaks at missing timings. The time tradeoff is descriptive, not a predicted optimum. All numbers remain illustrative; the live Overview and core projections are not rebound yet. No palette changes or new inline styles.
+
+### Production dashboard binding
+
+The approved Designer dashboard now replaces the previous Overview form in the live controller. It binds the existing worker result and selection keys, without an extra scan or provider calls. Full-context outside-range counts, supported duration bounds and independent best means are computed before display compaction. Fixed/near-fixed settings retain numeric evidence without artificial rating curves. The illustrative preview remains separate. Native runtime and Windows acceptance remain pending; no tests or renders were run by the implementation agent.

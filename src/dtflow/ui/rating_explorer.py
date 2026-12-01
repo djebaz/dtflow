@@ -1390,6 +1390,8 @@ class RatingExplorer(QObject):
         if not keep_charts:
             for chart in self.charts:
                 chart.select(None)
+            if key is None:
+                self.overview._clear_table_selection()
         self.inspect.setEnabled(key is not None and self.scan is not None)
         self.selected_label.setText(
             "Click a bar, point, cell or row to select it." if key is None else self._describe(key)

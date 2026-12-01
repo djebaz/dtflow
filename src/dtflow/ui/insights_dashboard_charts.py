@@ -276,7 +276,7 @@ class CallTimeTrend(RangeTrend):
     break the line; no estimate is drawn for an unobserved step.
     """
 
-    def set_points(self, points, steps, band=None):
+    def set_points(self, points, steps, band=None, step=0):
         by_step = {point.values[0]: point for point in points}
         self.axis_title = "Sampling steps"
         self.set_band(band)
@@ -287,7 +287,7 @@ class CallTimeTrend(RangeTrend):
             n = point.evidence.timed_attempts if point is not None and duration is not None else 0
             tip = f"{x:g} steps · {duration:.2f} s/call · {n:,} timed attempts" if duration is not None else ""
             series.points.append((x, duration, n, duration is None, point.key if n else None, tip))
-        self.set_data([series], sorted(set(steps)), "No recorded call times")
+        self.set_data([series], sorted(set(steps)), "No recorded call times", step=step)
 
     def _maximum(self):
         highest = max(
@@ -353,6 +353,7 @@ class CallTimeTrend(RangeTrend):
                 f"{value:.3g}",
             )
         previous = None
+        previous_x = None
         value_right = -1.0
         tick_right = -1.0
         for x, value, _n, gap, key, _tip in self.series[0].points:
@@ -369,9 +370,9 @@ class CallTimeTrend(RangeTrend):
                 continue
             point = QPointF(px, self._y(value))
             painter.setPen(QPen(colors["secondary"], 2))
-            if previous is not None:
+            if previous is not None and not self._missing(previous_x, x):
                 painter.drawLine(previous, point)
-            previous = point
+            previous, previous_x = point, x
             painter.setPen(QPen(colors["text"] if key == self.current else colors["secondary"], 2))
             painter.setBrush(colors["secondary"])
             painter.drawEllipse(point, 4, 4)

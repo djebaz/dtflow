@@ -116,9 +116,16 @@ class InsightsOverview(QObject):
             table.currentCellChanged.connect(
                 lambda row, _col, _old_row, _old_col, name=name: self._table_selected(name, row)
             )
+            table.cellClicked.connect(lambda row, _col, name=name: self._table_selected(name, row))
         self.lora.currentIndexChanged.connect(self._lora_detail)
         self.sampler.currentIndexChanged.connect(self._sampler_detail)
         self.weights.selected.connect(self._selected_weight)
+        for chart in (self.weights, self.weight_plot, self.steps_plot, self.guidance_f, self.guidance_q,
+                      self.timing, self.res_means, self.res_dist, self.cfg_dist, self.cfg_range):
+            chart.selected.connect(self._clear_table_selection)
+        for name in ("weightTrendHost", "stepTrendHost", "stepTimeHost", "guidanceFidelityHost",
+                     "guidanceQualityHost", "guidanceRangeHeading", "guidanceRangeDistributionHost"):
+            self.widget.findChild(QWidget, name).hide()
         self._label("overviewEvidence", "Analyze rated images to see observed settings.")
 
     def _mount(self, name, chart, selectable=True):
@@ -190,10 +197,17 @@ class InsightsOverview(QObject):
         finally:
             table.blockSignals(blocked)
 
+    def _clear_table_selection(self, *_):
+        for table in self.tables.values():
+            table.clearSelection()
+
     def _table_selected(self, name, index):
         if self._setting or self.owner._projecting or not 0 <= index < len(self.table_keys[name]):
             return
         key = self.table_keys[name][index]
+        for other, table in self.tables.items():
+            if other != name:
+                table.clearSelection()
         self.owner._select(key)
         if name == "combinationRankingTable":
             self._combination_detail(self.result.combinations[index])
@@ -337,7 +351,7 @@ class InsightsOverview(QObject):
         ev = setting.evidence
         text = f"{setting_label(setting)} · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)}"
         if len(setting.values) == 1:
-            text += " · fixed observed value"
+            text += " · single best observed value; no supported range"
         if setting.point_total > len(setting.points):
             text += f" · {len(setting.points)}/{setting.point_total} points shown"
         return text
@@ -357,13 +371,19 @@ class InsightsOverview(QObject):
         steps, cfg = (item.steps, item.guidance) if item else (None, None)
         best = self.result.sampling[0].setting if self.result.sampling else None
         self._label("samplingBestSampler", setting_label(best) if best else "—")
+        self._label("samplingEvidenceSummary", "Shading marks the rating-supported steps, not a timing optimum. "
+                    "Mean backend call time is counted once per attempt; missing timings are omitted.")
         self._label("samplingSupportedSteps", _range(steps.values) if steps else "—")
         bounds = steps.duration_bounds if steps else ()
         self._label("samplingDurationRange", f"{_range(tuple(dict.fromkeys(bounds)))} s/call" if bounds else "Unknown")
         self._label("stepsSummary", self._summary(steps) + (f" · CFG {steps.context[-1]:g}" if steps else ""))
         self._curve(self.steps_plot, "stepTrendHost", steps, "Sampling steps")
         points = steps.points if steps else ()
-        self.timing.set_points(points, [p.values[0] for p in points], steps.values if steps and len(steps.values) == 2 else None)
+        self.timing.set_points(
+            points, [p.values[0] for p in points],
+            steps.values if steps and len(steps.values) == 2 else None,
+            step=steps.step if steps else 0,
+        )
         self.widget.findChild(QWidget, "stepTimeHost").setVisible(sum(p.evidence.duration is not None for p in points) > 1)
         endpoints = [p for p in points if p.values[0] in steps.values] if steps else []
         tradeoff = "Recorded call time is descriptive; no timing optimum is inferred."
@@ -386,10 +406,12 @@ class InsightsOverview(QObject):
         self.cfg_dist.set_rows(tuple(self._dist_row(p, _range(p.values)) for p in cfg.points) if cfg else (), "No guidance observations")
         range_rows = []
         if cfg and cfg.outside is not None:
-            range_rows.append(self._dist_row(cfg, f"Within · n={self._counts(cfg.evidence)}"))
+            ev = cfg.evidence
+            range_rows.append(self._dist_row(cfg, f"Within · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)} · n={self._counts(ev)}"))
             if cfg.outside.group.n:
                 outside_key = (*cfg.key[:-1], "outside")
-                range_rows.append(self._dist_row(cfg, f"Outside · n={self._counts(cfg.outside)}", cfg.outside, outside_key))
+                ev = cfg.outside
+                range_rows.append(self._dist_row(cfg, f"Outside · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)} · n={self._counts(ev)}", ev, outside_key))
         self.cfg_range.set_rows(tuple(range_rows))
         for name in ("guidanceRangeHeading", "guidanceRangeDistributionHost"):
             self.widget.findChild(QWidget, name).setVisible(bool(range_rows))
