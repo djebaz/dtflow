@@ -79,7 +79,7 @@ jobs:
           }
           "source_ref=$source" | Add-Content $env:GITHUB_OUTPUT -Encoding utf8
 
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.select.outputs.source_ref }}
           fetch-depth: 0
@@ -125,7 +125,7 @@ jobs:
 
       - name: Set up cached uv and managed Python
         id: uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "0.11.19"
           python-version: "3.13.13"
@@ -187,7 +187,7 @@ jobs:
           ) | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
       - name: Upload verified build to GitHub Actions artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dtflow-windows-x64-${{ steps.source.outputs.commit }}
           path: |
@@ -221,13 +221,13 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.build.outputs.commit }}
           persist-credentials: false
 
       - name: Download verified GitHub Actions artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dtflow-windows-x64-${{ needs.build.outputs.commit }}
           path: release-artifact

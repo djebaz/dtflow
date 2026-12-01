@@ -129,7 +129,7 @@ jobs:
           echo "pr=$pr_number" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.target.outputs.sha }}
           fetch-depth: 0
@@ -187,7 +187,7 @@ jobs:
 
       - name: Setup uv (cache enabled)
         if: steps.changes.outputs.run == 'true'
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
