@@ -87,6 +87,7 @@ class RatingHistogram(QWidget):
         self._shades = shades(dimension)
         self._gutter = int(load_tokens()["size.workspaceGutter"].removesuffix("px"))
         self._counts = (0,) * 6
+        self._minimum = 1
         self._maximum = 100
         self.setAccessibleName(f"{dimension} rating distribution")
 
@@ -98,7 +99,8 @@ class RatingHistogram(QWidget):
         )
         return max(10, min(100, 10 * math.ceil(highest / 10)))
 
-    def set_distribution(self, counts, maximum):
+    def set_distribution(self, counts, maximum, minimum=1):
+        self._minimum = minimum
         self._counts = counts
         self._maximum = maximum
         total = sum(counts[1:])
@@ -119,9 +121,9 @@ class RatingHistogram(QWidget):
             Qt.AlignmentFlag.AlignCenter,
             f"{self.dimension} · n={total:,}",
         )
-        if not total:
+        if total < self._minimum:
             painter.setPen(colors["secondary"])
-            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "No ratings")
+            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "Insufficient rated samples")
             return
         left = self.fontMetrics().horizontalAdvance("100%") + 2 * g
         top = 2 * line + g

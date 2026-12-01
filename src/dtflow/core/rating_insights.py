@@ -46,6 +46,10 @@ class Setting:
     domain: tuple = ()
     observed_values: int = 0
     step: float = 0.0
+    outside: Evidence | None = None
+    duration_bounds: tuple = ()
+    best_f: float | None = None
+    best_q: float | None = None
 
     @property
     def key(self) -> tuple:
@@ -187,6 +191,8 @@ def matching(record: Record, key: tuple) -> bool:
     value = value_of(record, feature, name)
     if value is None:
         return False
+    if mode == "outside":
+        return not values[0] <= value <= values[1]
     if mode == "span":
         return values[0] <= value <= values[1]
     if mode == "joint":
@@ -257,7 +263,26 @@ def _numeric(points: dict, feature: str, scoped: tuple, name: str, metric: str, 
     note = "Supported observed values only; no interpolation."
     if not enough or len(values) == 1:
         note = "Fixed observed setting; insufficient supported variation to infer an optimum."
-    return Setting(feature, scoped, name, values, evidence(selected), rows, note, tied)
+    outside = (
+        evidence([record for x, items in points.items() if not values[0] <= x <= values[-1] for record in items])
+        if feature == "guidance" and len(values) > 1
+        else None
+    )
+    durations = [row.evidence.duration for row in chosen if row.evidence.duration is not None]
+    best_means = tuple(
+        max(
+            (mean(row.evidence.group.counts(dimension)) for row in rows
+             if row.evidence.group.rated(dimension) >= minimum),
+            default=None,
+        )
+        for dimension in ("fidelity", "quality")
+    )
+    return Setting(
+        feature, scoped, name, values, evidence(selected), rows, note, tied,
+        outside=outside,
+        duration_bounds=(min(durations), max(durations)) if durations else (),
+        best_f=best_means[0], best_q=best_means[1],
+    )
 
 
 def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | None:
