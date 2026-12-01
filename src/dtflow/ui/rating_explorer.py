@@ -3,7 +3,8 @@
 from datetime import datetime
 from threading import Event
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QSize, QTimer, Qt, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -33,14 +34,15 @@ from dtflow.core.rating_analysis import (
 )
 from dtflow.services.catalogue import FAMILY_LABELS, FAMILY_ORDER, checkpoint_family
 from dtflow.services.rating_analysis import project_ratings, scan_ratings, scope_query
+from dtflow.ui.gallery_detail_preview import ASSETS
 from dtflow.ui.rating_charts import BarTable, Cell, Heatmap, Legend, Row, Series, WeightPlot, palette
 
 TABS = (
-    ("loras", "LoRAs"),
-    ("weights", "Weights"),
-    ("combinations", "Combinations"),
-    ("terms", "Prompt Terms"),
-    ("triggers", "Triggers"),
+    ("loras", "LoRAs", "layers"),
+    ("weights", "Weights", "sliders-horizontal"),
+    ("combinations", "Combinations", "waypoints"),
+    ("terms", "Prompt Terms", "type"),
+    ("triggers", "Triggers", "zap"),
 )
 UNCLASSIFIED = "__unclassified__"
 ALL_CHECKPOINTS = "All checkpoints"
@@ -170,11 +172,14 @@ class RatingExplorer(QObject):
         tabs.setContentsMargins(0, 0, 0, 0)
         self.tab_group = QButtonGroup(self)
         self.tab_buttons = {}
-        for key, text in TABS:
+        for key, text, icon in TABS:
             button = QPushButton(text)
+            button.setIcon(QIcon(str(ASSETS / f"{icon}.svg")))
+            button.setIconSize(QSize(18, 18))
             button.setCheckable(True)
             button.setProperty("role", "galleryMode")
-            button.setMinimumHeight(30)
+            button.setFixedHeight(34)
+            button.setMinimumWidth(112)
             self.tab_group.addButton(button)
             self.tab_buttons[key] = button
             tabs.addWidget(button)
@@ -187,7 +192,7 @@ class RatingExplorer(QObject):
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
         self.page = {}
-        for key, _text in TABS:
+        for key, _text, _icon in TABS:
             self.page[key] = getattr(self, f"_page_{key}")()
 
         foot = QHBoxLayout()
@@ -580,7 +585,7 @@ class RatingExplorer(QObject):
 
     def _tab(self, key: str) -> None:
         self.tab = key
-        self.pages.setCurrentIndex([k for k, _ in TABS].index(key))
+        self.pages.setCurrentIndex([k for k, _, _i in TABS].index(key))
         self._reproject()
 
     def _view(self) -> View:

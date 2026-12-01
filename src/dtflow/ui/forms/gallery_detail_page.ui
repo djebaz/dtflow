@@ -188,13 +188,13 @@
             </property>
             <property name="minimumSize">
              <size>
-              <width>96</width>
+              <width>112</width>
               <height>34</height>
              </size>
             </property>
             <property name="maximumSize">
              <size>
-              <width>96</width>
+              <width>112</width>
               <height>34</height>
              </size>
             </property>
