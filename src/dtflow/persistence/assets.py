@@ -19,6 +19,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -35,6 +36,34 @@ from dtflow.core.tasks import settle
 from dtflow.persistence import store
 from dtflow.persistence.asset_leases import AssetsBusyError, lock_file as _lock_file, wait_lock
 from dtflow.persistence.store import PersistenceError
+
+
+def read_lora_trigger_metadata(directory: Path, contents: tuple[tuple[str, int], ...]) -> dict:
+    """Bounded, truly read-only exact-content projection; no initialization, receipts or provider reads."""
+    if len(contents) > 1024:
+        raise ValidationError("Too many LoRA contents for one trigger metadata snapshot.")
+    path = Path(directory).resolve() / "assets.sqlite3"
+    if not contents or not path.is_file():
+        return {}
+    if not store.patched_sqlite(sqlite3.sqlite_version):
+        raise PersistenceError("A patched SQLite version is required to read asset metadata.")
+    result = {}
+    deadline = monotonic() + 2
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.set_progress_handler(lambda: int(monotonic() > deadline), 1000)
+        AssetRegistry(directory)._check_version(db, create=False)
+        db.execute("BEGIN")
+        for offset in range(0, len(contents), 128):
+            batch = contents[offset : offset + 128]
+            placeholders = ",".join("(?,?)" for _ in batch)
+            for digest, size, words in db.execute(
+                f"SELECT sha256,size,trigger_words FROM lora_records WHERE (sha256,size) IN ({placeholders})",
+                [value for pair in batch for value in pair],
+            ):
+                if isinstance(words, str) and len(words) <= 8192:
+                    result[digest, size] = words
+    return result
 
 if TYPE_CHECKING:
     from dtflow.services.lora_naming import LoraPrepareMetadata

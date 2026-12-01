@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from dtflow.core.models import ValidationError
 
 SORTS = ("newest", "oldest", "model", "size", "loras")
+RATING_FILTERS = ("", "unrated", "rated", "1", "2", "3", "4", "5")
 
 
 def utc_boundary(value: str | None) -> str | None:
@@ -43,8 +44,12 @@ class GalleryQuery:
     sort: str = "newest"
     offset: int = 0
     limit: int = 100
+    adherence: str = ""
+    quality: str = ""
 
     def __post_init__(self):
+        if self.adherence not in RATING_FILTERS or self.quality not in RATING_FILTERS:
+            raise ValidationError("Rating filters must be unrated, rated or a level from 1 to 5.")
         for field in ("prompt", "negative", "model", "lora", "ratio"):
             if not isinstance(getattr(self, field), str) or len(getattr(self, field)) > 4096:
                 raise ValidationError("Gallery filters must be text of at most 4096 characters.")

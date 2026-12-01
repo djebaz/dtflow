@@ -127,8 +127,26 @@ def reader(state: Path, *, include_recycle: bool = True, read_budget_seconds: fl
             connection.close()
 
 
-def clauses(query: GalleryQuery) -> tuple[str, list, str]:
+def clauses(query: GalleryQuery, db=None, *, snapshot: bool = False) -> tuple[str, list, str]:
     terms, values = [], []
+    if query.adherence or query.quality:
+        if snapshot:
+            raise PersistenceError("Rating filters require live state. Clear them to browse the snapshot.")
+        scale = _rating_scale(db) if db is not None else None
+        for dimension in ("adherence", "quality"):
+            choice = getattr(query, dimension)
+            if not choice:
+                continue
+            if scale is None:
+                if choice != "unrated":
+                    terms.append("0")
+                continue
+            score = f"(SELECT {dimension}{' + 1' if scale == 3 else ''} FROM output_ratings WHERE identity=records.identity)"
+            if choice in ("rated", "unrated"):
+                terms.append(f"{score} IS {'NOT ' if choice == 'rated' else ''}NULL")
+            else:
+                terms.append(f"{score}=?")
+                values.append(int(choice))
     for field, text in (("prompt", query.prompt), ("negative", query.negative)):
         if text:
             terms.append(f"instr(fold({field}), ?) > 0")
@@ -177,11 +195,11 @@ def clauses(query: GalleryQuery) -> tuple[str, list, str]:
 
 def query_records(state: Path, query: GalleryQuery, *, database=None) -> tuple[tuple[dict, ...], int]:
     """Count and return one bounded page from the same read snapshot."""
-    where, values, order = clauses(query)
     base = SNAPSHOT_BASE if database is not None else BASE
     with nullcontext(database) if database is not None else reader(state) as db:
         if db is None:
             return (), 0
+        where, values, order = clauses(query, db, snapshot=database is not None)
         total = db.execute(base + "SELECT count(*) FROM records WHERE " + where, values).fetchone()[0]
         rows = db.execute(
             base + f"SELECT * FROM records WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -192,11 +210,11 @@ def query_records(state: Path, query: GalleryQuery, *, database=None) -> tuple[t
 
 def locate_record(state: Path, query: GalleryQuery, identity: str, *, database=None) -> int | None:
     """Find an anchor's position in filtered results without materializing those results."""
-    where, values, order = clauses(query)
     base = SNAPSHOT_BASE if database is not None else BASE
     with nullcontext(database) if database is not None else reader(state) as db:
         if db is None:
             return None
+        where, values, order = clauses(query, db, snapshot=database is not None)
         row = db.execute(
             base
             + f", ranked AS (SELECT identity, row_number() OVER (ORDER BY {order})-1 AS position FROM records WHERE {where}) SELECT position FROM ranked WHERE identity=?",
@@ -421,10 +439,10 @@ def export_identities(state: Path, query: GalleryQuery, maximum: int) -> tuple[s
     A maximum+1 sentinel lets the export service reject over-budget selections without
     silently exporting a partial page. Query offset/limit do not restrict bulk export.
     """
-    where, values, order = clauses(query)
     with reader(state) as db:
         if db is None:
             return ()
+        where, values, order = clauses(query, db)
         rows = db.execute(
             BASE + f"SELECT identity FROM records WHERE {where} ORDER BY {order} LIMIT ?",
             [*values, maximum + 1],
@@ -446,7 +464,6 @@ def selection_candidates(
     IDs keep their place; additions follow the current deterministic query sort.
     This does not silently limit or replace existing selections.
     """
-    where, values, order = clauses(query)
     existing = set(checked)
     capacity = max(0, maximum - len(existing)) if add else 0
     additions: list[str] = []
@@ -455,6 +472,7 @@ def selection_candidates(
     with reader(state) as db:
         if db is None:
             return (), len(existing), 0, ()
+        where, values, order = clauses(query, db)
         rows = db.execute(BASE + f"SELECT identity FROM records WHERE {where} ORDER BY {order}", values)
         for row in rows:
             identity = row[0]
@@ -614,10 +632,10 @@ def next_unrated_position(
     state: Path, query: GalleryQuery, identity: str, *, include_current: bool = False
 ) -> int | None:
     """Find the next incomplete still image in the current sort, wrapping once."""
-    where, values, order = clauses(query)
     with reader(state) as db:
         if db is None:
             return None
+        where, values, order = clauses(query, db)
         scale = _rating_scale(db)
         join = "LEFT JOIN output_ratings rating ON rating.identity=ranked.identity" if scale else ""
         incomplete = "(rating.adherence IS NULL OR rating.quality IS NULL)" if scale else "1"
@@ -636,3 +654,19 @@ def next_unrated_position(
             [*values, identity, include_current, identity, 0 if include_current else 1],
         ).fetchone()
         return row[0] if row else None
+
+
+def rating_records(db: sqlite3.Connection, query: GalleryQuery, maximum: int):
+    """Stream a bounded live projection with ratings and the original request evidence."""
+    where, values, order = clauses(query, db)
+    scale = _rating_scale(db)
+    scores = ", ".join(
+        f"rating.{name}{' + 1' if scale == 3 else ''} AS {name}" if scale else f"NULL AS {name}"
+        for name in ("adherence", "quality")
+    )
+    join = "LEFT JOIN output_ratings rating ON rating.identity=records.identity" if scale else ""
+    return db.execute(
+        BASE + f"SELECT records.*, {scores} FROM records {join} WHERE {where} "
+        f"AND json_type(request_json, '$.num_frames') IS NOT 'integer' ORDER BY {order} LIMIT ?",
+        [*values, maximum + 1],
+    )
