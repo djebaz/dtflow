@@ -3,7 +3,7 @@
 from datetime import datetime
 from threading import Event
 
-from PySide6.QtCore import QObject, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -32,6 +32,7 @@ from dtflow.core.rating_analysis import (
     select,
     summarize,
 )
+from dtflow.services.lora_naming import display_label
 from dtflow.services.catalogue import FAMILY_LABELS, FAMILY_ORDER, checkpoint_family
 from dtflow.services.rating_analysis import project_ratings, scan_ratings, scope_query
 from dtflow.ui.gallery_detail_preview import ASSETS
@@ -90,6 +91,26 @@ def _tip(title: str, group) -> str:
 
 def _rated_text(group) -> str:
     return f"rated {group.rated('adherence'):,} A / {group.rated('quality'):,} Q"
+
+
+class _FitScroll(QScrollArea):
+    """Horizontal scroll area that is always as tall as its chart plus the scroll bar, so the bar is never cut off."""
+
+    def setWidget(self, widget) -> None:
+        super().setWidget(widget)
+        widget.installEventFilter(self)
+        self._fit()
+
+    def eventFilter(self, watched, event):
+        if watched is self.widget() and event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Resize):
+            self._fit()
+        return super().eventFilter(watched, event)
+
+    def _fit(self) -> None:
+        widget = self.widget()
+        if widget is not None:
+            bar = self.horizontalScrollBar().sizeHint().height()
+            self.setFixedHeight(max(widget.minimumSize().height(), widget.sizeHint().height(), 120) + bar + 2)
 
 
 class RatingExplorer(QObject):
@@ -272,6 +293,8 @@ class RatingExplorer(QObject):
             label.setWordWrap(True)
             label.setProperty("textRole", "supporting")
             inner.addWidget(label)
+        if any(isinstance(w, _FitScroll) for w in widgets):
+            inner.addStretch(1)
         return box
 
     def _scroll(self, *rows) -> QScrollArea:
@@ -427,12 +450,12 @@ class RatingExplorer(QObject):
         return self._scroll(self._toolbar(("Matrix metric", self.trigger_metric)), body)
 
     def _h_scroll(self, widget) -> QScrollArea:
-        area = QScrollArea()
+        area = _FitScroll()
         area.setWidgetResizable(False)
         area.setFrameShape(QScrollArea.Shape.NoFrame)
         area.setWidget(widget)
-        area.setMinimumHeight(240)
-        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         return area
 
     # ------------------------------------------------------------------------------------------ preferences
@@ -640,11 +663,8 @@ class RatingExplorer(QObject):
         self._setting = True
         self.lora.clear()
         self.lora.addItem(ALL_LORAS, NO_LORA)
-        label = getattr(self.gallery, "_lora_labels", None)
-        names = lora_names(list(self.scan.records))
-        shown = label(names) if callable(label) and names else names
-        for text, name in zip(shown, names, strict=False):
-            self.lora.addItem(text, name)
+        for name in lora_names(list(self.scan.records)):
+            self.lora.addItem(display_label(name), name)
         index = self.lora.findData(keep)
         self.lora.setCurrentIndex(index if index >= 0 else 0)
         self._setting = False
@@ -749,7 +769,7 @@ class RatingExplorer(QObject):
     def _render_loras(self, entries, view) -> None:
         rows = []
         for entry in entries:
-            group, name = entry.group, entry.key[1] or "No LoRA"
+            group, name = entry.group, display_label(entry.key[1]) if entry.key[1] else "No LoRA"
             sparse = self._all_low(group, view)
             rows.append(
                 Row(
@@ -781,13 +801,13 @@ class RatingExplorer(QObject):
             x = (item.low + item.high) / 2
             xs.append(x)
             key = ("weight", view.lora, item.low, item.high)
-            title = f"{view.lora} weight [{item.low:g}, {item.high:g})"
+            title = f"{display_label(view.lora)} weight [{item.low:g}, {item.high:g})"
             for entry, dimension in zip(series, ("adherence", "quality"), strict=True):
                 counts = item.group.counts(dimension)
                 gap = rated(counts) < view.min_samples  # each series breaks on its own rated count
                 note = f"\nFewer than {view.min_samples} rated {dimension} outputs: no point drawn." if gap else ""
                 entry.points.append((x, mean(counts), rated(counts), gap, key, _tip(title + note, item.group)))
-        self.weight_title.setText(f"{view.lora} — bin width {result.width:g}; observed bins only")
+        self.weight_title.setText(f"{display_label(view.lora)} — bin width {result.width:g}; observed bins only")
         self.plot.set_data(series, xs, "No saved outputs use this LoRA in this scope.")
         total = result.total
         self.weight_total.set_rows(
@@ -795,7 +815,7 @@ class RatingExplorer(QObject):
                 Row(
                     None,
                     (Cell(_rated_text(total)), self._bar_cell(total, view)),
-                    _tip(f"{view.lora}, all weights", total),
+                    _tip(f"{display_label(view.lora)}, all weights", total),
                 ),
             )
         )
@@ -815,16 +835,16 @@ class RatingExplorer(QObject):
                 key,
                 _tip(
                     (
-                        f"{result.names[i]} only"
+                        f"{display_label(result.names[i])} only"
                         if diagonal
-                        else f"{result.names[i]} + {result.names[j]} (any other LoRAs too)"
+                        else f"{display_label(result.names[i])} + {display_label(result.names[j])} (any other LoRAs too)"
                     )
                     + (f"\nFewer than {view.min_samples} rated {dimension} outputs." if grey else ""),
                     group,
                 ),
                 "Single" if diagonal else "",
             )
-        short = tuple(result.names)
+        short = tuple(display_label(n) for n in result.names)
         for i in range(len(short)):
             cells.setdefault(
                 (i, i), (None, 0, True, ("single", short[i]), f"{short[i]} only: no saved outputs.", "Single")
@@ -833,7 +853,7 @@ class RatingExplorer(QObject):
         rows = []
         for entry in result.combinations:
             group = entry.group
-            text = " + ".join(f"{name} {weight:g}" for name, weight in entry.key[1]) or "No LoRA"
+            text = " + ".join(f"{display_label(name)} {weight:g}" for name, weight in entry.key[1]) or "No LoRA"
             sparse = self._all_low(group, view)
             rows.append(
                 Row(
@@ -849,7 +869,8 @@ class RatingExplorer(QObject):
         self.combos.set_rows(tuple(rows), "No saved outputs in this scope.")
         if result.omitted:
             self.selected_label.setText(
-                f"The matrix shows the {len(result.names)} most used LoRAs; {result.omitted} more are not shown."
+                f"The matrix shows the {len(result.names)} LoRAs with the most rated {dimension} outputs; "
+                f"{result.omitted} more are not shown."
             )
 
     def _comparison_row(self, comparison, title: str, view, label_cells) -> Row:
@@ -902,7 +923,7 @@ class RatingExplorer(QObject):
                 count,
                 grey,
                 ("termweight", term, "with", low, high),
-                _tip(f"{term} · {view.lora} weight [{low:g}, {high:g})", group),
+                _tip(f"{term} · {display_label(view.lora)} weight [{low:g}, {high:g})", group),
                 "",
             )
         labels = tuple(f"{low:g}–{high:g}" for low, high in result.columns)
@@ -912,7 +933,7 @@ class RatingExplorer(QObject):
         rows = []
         for item in result.rows:
             comparison = item.comparison
-            name = item.phrase if view.lora else f"{item.phrase} ({item.lora})"
+            name = item.phrase if view.lora else f"{item.phrase} ({display_label(item.lora)})"
             ok = (comparison.ok_a, comparison.ok_q)
             states = (
                 ("present", "Present", comparison.with_, ok),
@@ -977,7 +998,10 @@ class RatingExplorer(QObject):
                 count,
                 grey,
                 ("emphweight", view.lora, result.phrase, weight, low, high),
-                _tip(f"{result.phrase} {result.matrix_rows[row][1]} · {view.lora} weight [{low:g}, {high:g})", group),
+                _tip(
+                    f"{result.phrase} {result.matrix_rows[row][1]} · {display_label(view.lora)} weight [{low:g}, {high:g})",
+                    group,
+                ),
                 "",
             )
         self.emphasis_matrix.set_data(
@@ -1015,15 +1039,15 @@ class RatingExplorer(QObject):
     def _describe(key) -> str:
         kind = key[0]
         if kind == "lora":
-            return f"Selected: {key[1] or 'No LoRA'}"
+            return f"Selected: {display_label(key[1]) if key[1] else 'No LoRA'}"
         if kind == "weight":
-            return f"Selected: {key[1]} weight [{key[2]:g}, {key[3]:g})"
+            return f"Selected: {display_label(key[1])} weight [{key[2]:g}, {key[3]:g})"
         if kind == "pair":
-            return f"Selected: outputs with both {key[1]} and {key[2]}"
+            return f"Selected: outputs with both {display_label(key[1])} and {display_label(key[2])}"
         if kind == "single":
-            return f"Selected: outputs with only {key[1]}"
+            return f"Selected: outputs with only {display_label(key[1])}"
         if kind == "combo":
-            return "Selected: " + " + ".join(f"{n} {w:g}" for n, w in key[1])
+            return "Selected: " + " + ".join(f"{display_label(n)} {w:g}" for n, w in key[1])
         if kind in ("term", "termweight"):
             return f"Selected: outputs with the term “{key[1]}”" + (
                 f" at weight [{key[3]:g}, {key[4]:g})" if kind == "termweight" else ""

@@ -9,6 +9,7 @@ import math
 import re
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 POOR = (1, 2)
@@ -263,7 +264,7 @@ class WeightResult:
 
 @dataclass(frozen=True, slots=True)
 class PairResult:
-    names: tuple[str, ...]  # most used LoRAs, at most MAX_PAIR_LORAS
+    names: tuple[str, ...]  # LoRAs with the most rated outputs of the selected metric, at most MAX_PAIR_LORAS
     cells: dict  # (row index, column index) -> Group; the diagonal counts outputs with exactly that one LoRA
     combinations: tuple[Entry, ...]  # key ("combo", ((name, weight), ...))
     omitted: int  # LoRAs not shown in the matrix
@@ -385,8 +386,17 @@ def weight_curve(records: list[Record], view: View) -> WeightResult:
     )
 
 
+def _rated_counter(metric: str) -> Callable[[Record], bool]:
+    if metric == "adherence":
+        return lambda record: record.adherence > 0
+    return lambda record: record.quality > 0
+
+
 def pairs(records: list[Record], view: View) -> PairResult:
-    ranked = lora_names(records)
+    rated = _rated_counter(view.metric)
+    totals = Counter(name for r in records for name in names(r))
+    counts = Counter(name for r in records if rated(r) for name in names(r))
+    ranked = tuple(sorted(totals, key=lambda name: (-counts[name], -totals[name], name.casefold())))
     shown = ranked[:MAX_PAIR_LORAS]
     index = {name: i for i, name in enumerate(shown)}
     cells: dict[tuple[int, int], Tally] = {}
@@ -401,7 +411,11 @@ def pairs(records: list[Record], view: View) -> PairResult:
             for j in shown_here:
                 if i != j:  # every output containing both LoRAs, including larger combinations
                     cells.setdefault((i, j), Tally()).add(record)
-    ordered = sorted(combos.items(), key=lambda pair: (-pair[1].n, pair[0]))[:MAX_COMBINATIONS]
+    combo_rated = Counter()
+    for record in records:
+        if rated(record):
+            combo_rated[record.loras] += 1
+    ordered = sorted(combos.items(), key=lambda pair: (-combo_rated[pair[0]], -pair[1].n, pair[0]))[:MAX_COMBINATIONS]
     return PairResult(
         shown,
         {key: _group(t) for key, t in cells.items()},
