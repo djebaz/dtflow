@@ -184,8 +184,7 @@ class InsightsOverview(QObject):
             ("resolution", result.resolutions),
         ):
             items = tuple(
-                (row, self._summary_title(row, i + 1), self._row(row).tooltip, "")
-                for i, row in enumerate(rows)
+                (row, self._summary_title(row, i + 1), self._row(row).tooltip, "") for i, row in enumerate(rows)
             )
             self.tables[name].set_items(items, result.minimum, empty)
             self._panel_context(name, rows)

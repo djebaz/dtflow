@@ -592,7 +592,9 @@ class ObservedRange(_Hit):
                     else f"{label} — · n={n}"
                 )
             painter.setPen(colors["text"])
-            painter.drawText(QRectF(self.rect()).adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, "   |   ".join(parts))
+            painter.drawText(
+                QRectF(self.rect()).adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, "   |   ".join(parts)
+            )
             return
         values = [point.values[0] for point in setting.points]
         if not values:
@@ -732,9 +734,7 @@ class InsightComparison(_Hit):
             area.width() * 0.64,
             self.fontMetrics().horizontalAdvance("F 5.00 · n=999 · 100.0% poor") + self._gutter,
         )
-        for i, (letter, counts, kind) in enumerate(
-            (("F", group.f, "Fidelity"), ("Q", group.q, "Quality"))
-        ):
+        for i, (letter, counts, kind) in enumerate((("F", group.f, "Fidelity"), ("Q", group.q, "Quality"))):
             n = sum(counts[1:])
             y = area.center().y() + (i - 1) * self._line
             sufficient = n >= self.minimum and n > 0
@@ -767,7 +767,9 @@ class InsightComparison(_Hit):
                 self._axis(
                     painter,
                     QRectF(area.left() + label_width, y, area.width() - label_width, self._line),
-                    low, high, domain,
+                    low,
+                    high,
+                    domain,
                 )
         elif self.kind == "resolution":
             w, h = setting.values[0]
@@ -775,9 +777,13 @@ class InsightComparison(_Hit):
             scale = min(box / w, box / h)
             painter.setBrush(self.colors["selection"])
             painter.setPen(QPen(self.colors["borderStrong"], 1))
-            painter.drawRect(QRectF(area.left() + (box - w * scale) / 2, area.center().y() - h * scale / 2, w * scale, h * scale))
+            painter.drawRect(
+                QRectF(area.left() + (box - w * scale) / 2, area.center().y() - h * scale / 2, w * scale, h * scale)
+            )
             left = area.left() + box + self._gutter
-            self._text(painter, QRectF(left, area.top(), area.right() - left, area.height() / 2), f"{w * h / 1e6:.2f} MP")
+            self._text(
+                painter, QRectF(left, area.top(), area.right() - left, area.height() / 2), f"{w * h / 1e6:.2f} MP"
+            )
             self._magnitude(painter, QRectF(left, area.center().y(), area.right() - left, self._line), w * h, maximum)
         else:
             self._text(painter, QRectF(area.left(), area.top(), area.width(), area.height() / 2), extra)
@@ -792,7 +798,8 @@ class InsightComparison(_Hit):
             self._magnitude(
                 painter,
                 QRectF(area.left() + label_width, area.center().y(), area.width() - label_width, self._line),
-                seconds, maximum,
+                seconds,
+                maximum,
             )
 
     def _magnitude(self, painter, area, value, maximum):
@@ -809,13 +816,19 @@ class InsightComparison(_Hit):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         colors = self.colors
         if not self.items:
-            self._text(painter, QRectF(self.rect()).adjusted(self._gutter, 0, -self._gutter, 0), self.empty, secondary=True)
+            self._text(
+                painter, QRectF(self.rect()).adjusted(self._gutter, 0, -self._gutter, 0), self.empty, secondary=True
+            )
             return
         domain = self._weight_domain()
-        maximum = max(
-            (item[0].values[0][0] * item[0].values[0][1] for item in self.items),
-            default=1,
-        ) if self.kind == "resolution" else max((item[0].evidence.duration or 0 for item in self.items), default=0)
+        maximum = (
+            max(
+                (item[0].values[0][0] * item[0].values[0][1] for item in self.items),
+                default=1,
+            )
+            if self.kind == "resolution"
+            else max((item[0].evidence.duration or 0 for item in self.items), default=0)
+        )
         heads = {
             "weights": ("LoRA / observed weight", "Shared weight scale"),
             "combinations": ("Combination", "Joint weights / shared scale"),
@@ -823,7 +836,9 @@ class InsightComparison(_Hit):
             "sampling": ("Sampler", "Steps · CFG · call time"),
         }[self.kind]
         columns = tuple(self._columns(QRectF(0, 0, self.width(), self._header)))
-        for area, heading in zip(columns, (*heads, "Fidelity / Quality · rating distribution", "Balanced"), strict=True):
+        for area, heading in zip(
+            columns, (*heads, "Fidelity / Quality · rating distribution", "Balanced"), strict=True
+        ):
             self._text(painter, QRectF(area.left(), area.top(), area.width(), self._line), heading, secondary=True)
         if self.kind in ("weights", "combinations"):
             area = columns[1]
@@ -832,9 +847,13 @@ class InsightComparison(_Hit):
             painter.setPen(colors["secondary"])
             low, high = domain
             for value, align in (
-                (low, Qt.AlignmentFlag.AlignLeft),
-                (high, Qt.AlignmentFlag.AlignRight),
-            ) if low != high else ((low, Qt.AlignmentFlag.AlignHCenter),):
+                (
+                    (low, Qt.AlignmentFlag.AlignLeft),
+                    (high, Qt.AlignmentFlag.AlignRight),
+                )
+                if low != high
+                else ((low, Qt.AlignmentFlag.AlignHCenter),)
+            ):
                 painter.drawText(
                     QRectF(area.left() + self._gutter, self._line, area.width() - 2 * self._gutter, self._line),
                     align | Qt.AlignmentFlag.AlignVCenter,
@@ -853,22 +872,38 @@ class InsightComparison(_Hit):
                 context = f"{model} · {setting.context[2]} · {setting.context[1]}"
             elif not self.common_context:
                 parts = setting.evidence.context_note.split(" · ")
-                context = " · ".join(part for part in parts if part.startswith(("Sampler ", "steps ", "CFG ", "resolution ")))
+                context = " · ".join(
+                    part for part in parts if part.startswith(("Sampler ", "steps ", "CFG ", "resolution "))
+                )
             else:
                 context = ""
             if context:
-                self._text(painter, QRectF(name.left(), rect.center().y() - self._line, name.width(), self._line), title, bold=True)
-                self._text(painter, QRectF(name.left(), rect.center().y(), name.width(), self._line), context, secondary=True)
+                self._text(
+                    painter,
+                    QRectF(name.left(), rect.center().y() - self._line, name.width(), self._line),
+                    title,
+                    bold=True,
+                )
+                self._text(
+                    painter, QRectF(name.left(), rect.center().y(), name.width(), self._line), context, secondary=True
+                )
             else:
                 self._text(painter, name, title, bold=True)
             self._feature(painter, feature, setting, domain, maximum, extra)
             self._ratings(painter, ratings, setting)
             ev = setting.evidence
             text = f"{ev.balanced:.2f}" if ev.balanced is not None and ev.paired >= self.minimum else "—"
-            self._text(painter, QRectF(score.left(), rect.center().y() - self._line, score.width(), self._line), text, bold=True)
             self._text(
-                painter, QRectF(score.left(), rect.center().y(), score.width(), self._line),
-                f"paired n={ev.paired}", secondary=True,
+                painter,
+                QRectF(score.left(), rect.center().y() - self._line, score.width(), self._line),
+                text,
+                bold=True,
+            )
+            self._text(
+                painter,
+                QRectF(score.left(), rect.center().y(), score.width(), self._line),
+                f"paired n={ev.paired}",
+                secondary=True,
             )
             painter.setPen(QPen(colors["border"], 1))
             painter.drawLine(QPointF(rect.left(), rect.bottom()), QPointF(rect.right(), rect.bottom()))
