@@ -1,0 +1,18 @@
+# Insights Overview (#661)
+
+## Scope and implementation decisions
+
+Build on merged #659 (`a3258333`), preserving its Analysis scope, automatic refresh, worker projections, last-successful-result lifecycle and Inspect/Back handoff. Add a vertically scrollable Overview sub-tab with five independent canonical Designer panels: LoRA weights, LoRA combinations, Resolution, Sampling and Guidance. Existing navigation and scope stay outside that scroll area. Owner-supplied reference images are illustrative, not data or validated layouts. No predictive modeling (#655), sidecar scan, inference, training, generation or new store.
+
+- Extend compact scan records with optional resolved-request settings (mode, resolution, sampler, steps, guidance and advanced-settings context) and recorded provider duration from successful queue settlement evidence where available. Missing or unsupported evidence remains unknown. Requested settings are not relabeled as independently verified provider overrides. No new sidecar reads or timestamp-subtracted duration estimates.
+- Keep checkpoint, backend, generation mode and advanced settings separate. Weight comparisons also hold sampler, steps, guidance, resolution and other LoRAs/weights constant. Resolution comparisons hold sampler, steps, guidance and exact LoRAs constant. Sampling holds resolution and exact LoRAs constant; step and CFG curves additionally hold the other parameter constant. Unknown context is not silently treated as a known configuration.
+- Select Fidelity, Quality or Balanced ranking. Fidelity/Quality means and minimum samples use their independent rated counts. Balanced is the arithmetic mean of F and Q only on outputs rated in both dimensions, with its own disclosed paired denominator. Negative ratings remain in every distribution. Rank by observed score first, sample count only as a tie-breaker; report ties and confounding, never causal claims.
+- Numeric ranges are connected runs of supported observed values within 0.10 stars of the best supported value, including a best-value anchor. Unsupported values and gaps break runs. Never interpolate. With fewer than three distinct supported settings (or near-fixed CFG), show fixed observed values instead of an inferred optimum. Joint LoRA ranges vary one coordinate while holding the others fixed and retain the exact jointly observed vectors, never a Cartesian product of marginal intervals.
+- Every selectable row, supported point and range carries a typed membership rule evaluated against the same scanned records by the existing selection service. Inspect selects exactly those observations. Sampling displays no more than three supported distinct samplers per checkpoint. Timing is labeled as provider-call duration, counted once per attempt, not per output or per step.
+- Reuse existing Fidelity-only blue and Quality-only purple distributions and chart primitives. Add no literal widget colors. Insufficient evidence is visible and neutral. Keep last successful results on scan/projection failure and cancellation; new projections never perform disk reads.
+
+## Validation and acceptance
+
+AC-1–AC-7 come from the first comment on #661; AC-1–AC-5 are Must. Implementation starts in a draft PR. No agent-created/modified/executed tests or renders. Permitted local checks: syntax/import/configuration, Designer compilation, lint and diff inspection. GitHub CI, owner native smoke and exact packaged-executable acceptance remain separate.
+
+Status: preparation recorded; implementation pending. Ranking thresholds and layout are source decisions, not runtime or statistical validation.
