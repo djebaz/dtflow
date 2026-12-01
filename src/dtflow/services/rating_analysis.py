@@ -85,6 +85,7 @@ def _scan(state, query: GalleryQuery, cancelled: Event, progress: Callable[[int,
                 triggers,
                 backend=row[5],
                 duration=durations.get(row[1]),
+                output_size=(row[6], row[7]),
             )
             if record is None:
                 unreadable += 1

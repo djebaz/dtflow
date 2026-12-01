@@ -18,7 +18,7 @@
     <item><widget class="QLabel" name="overviewCaveat">
      <property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property>
      <property name="textRole" stdset="0"><string>supporting</string></property>
-     <property name="text"><string>Observed associations, not causal optima or predictions. Prompts, content and selection bias may confound ratings. F/Q counts stay independent; Balanced uses only images rated on both. Each recommendation retains one matched recorded context, not pooled checkpoint settings. Select any row, range or point, then Inspect in Gallery.</string></property>
+     <property name="text"><string>Observed associations, not causal optima or predictions. Prompts, content and selection bias may confound ratings. F/Q counts stay independent; Balanced uses only images rated on both. Checkpoint/backend/editing semantics stay separate. Other recorded settings may vary and are disclosed directly; these are descriptive aggregates. Select any row, range or point, then Inspect in Gallery.</string></property>
     </widget></item>
     <item><widget class="QLabel" name="overviewStatus"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
     <item><widget class="QGroupBox" name="overviewWeightsCard">
@@ -29,7 +29,8 @@
       <item><widget class="QComboBox" name="overviewLora"><property name="accessibleName"><string>Inspect a LoRA weight context</string></property></widget></item>
       <item><widget class="QWidget" name="weightsRangeHost"><layout class="QVBoxLayout" name="weightsRangeLayout"/></widget></item>
       <item><widget class="QWidget" name="weightsPlotHost"><layout class="QVBoxLayout" name="weightsPlotLayout"/></widget></item>
-      <item><widget class="QWidget" name="weightsPointsHost"><layout class="QVBoxLayout" name="weightsPointsLayout"/></widget></item>
+      <item><widget class="QPushButton" name="weightsShowData"><property name="text"><string>Supporting observations</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><widget class="QWidget" name="weightsPointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="weightsPointsLayout"/></widget></item>
       <item><widget class="QLabel" name="weightsNote"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
      </layout>
     </widget></item>
@@ -38,7 +39,7 @@
      <layout class="QVBoxLayout" name="combinationsLayout">
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
       <item><widget class="QWidget" name="combinationsTableHost"><layout class="QVBoxLayout" name="combinationsTableLayout"/></widget></item>
-      <item><widget class="QLabel" name="combinationsNote"><property name="wordWrap"><bool>true</bool></property><property name="textRole" stdset="0"><string>supporting</string></property><property name="text"><string>Only jointly observed weight vectors contribute. A range varies one LoRA while the others stay fixed; it never includes unobserved Cartesian combinations. Full exact vectors and matching context are in each row's tooltip and Gallery inspection.</string></property></widget></item>
+      <item><widget class="QLabel" name="combinationsNote"><property name="wordWrap"><bool>true</bool></property><property name="textRole" stdset="0"><string>supporting</string></property><property name="text"><string>Only jointly observed weight vectors contribute. A range varies one LoRA while the others stay fixed; it never includes unobserved Cartesian combinations. Rows inspect exactly the contributing observations, not synthetic Cartesian combinations.</string></property></widget></item>
      </layout>
     </widget></item>
     <item><widget class="QGroupBox" name="overviewResolutionCard">
@@ -46,7 +47,7 @@
      <layout class="QVBoxLayout" name="resolutionLayout">
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
       <item><widget class="QWidget" name="resolutionTableHost"><layout class="QVBoxLayout" name="resolutionTableLayout"/></widget></item>
-      <item><widget class="QLabel" name="resolutionNote"><property name="wordWrap"><bool>true</bool></property><property name="textRole" stdset="0"><string>supporting</string></property><property name="text"><string>Dimensions, pixel count and exact aspect ratio are categorical alternatives. Each context holds checkpoint, backend, mode, advanced settings, sampler, steps, CFG and exact LoRAs constant. Sparse dimensions remain neutral; no universal optimum is claimed.</string></property></widget></item>
+      <item><widget class="QLabel" name="resolutionNote"><property name="wordWrap"><bool>true</bool></property><property name="textRole" stdset="0"><string>supporting</string></property><property name="text"><string>Dimensions, pixel count and exact aspect ratio are categorical alternatives. Checkpoint, backend, mode and editing semantics stay separate; other recorded settings can vary and are disclosed on each card. Sparse dimensions remain neutral; no universal optimum is claimed.</string></property></widget></item>
      </layout>
     </widget></item>
     <item><widget class="QGroupBox" name="overviewSamplingCard">
@@ -57,7 +58,9 @@
       <item><widget class="QComboBox" name="overviewSampler"><property name="accessibleName"><string>Sampler context for steps and guidance</string></property></widget></item>
       <item><widget class="QWidget" name="stepsRangeHost"><layout class="QVBoxLayout" name="stepsRangeLayout"/></widget></item>
       <item><widget class="QWidget" name="stepsPlotHost"><layout class="QVBoxLayout" name="stepsPlotLayout"/></widget></item>
-      <item><widget class="QWidget" name="stepsPointsHost"><layout class="QVBoxLayout" name="stepsPointsLayout"/></widget></item>
+      <item><widget class="QWidget" name="stepsTimingHost"><layout class="QVBoxLayout" name="stepsTimingLayout"/></widget></item>
+      <item><widget class="QPushButton" name="stepsShowData"><property name="text"><string>Supporting observations</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><widget class="QWidget" name="stepsPointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="stepsPointsLayout"/></widget></item>
       <item><widget class="QLabel" name="stepsNote"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
      </layout>
     </widget></item>
@@ -67,7 +70,8 @@
       <property name="leftMargin"><number>12</number></property><property name="topMargin"><number>12</number></property><property name="rightMargin"><number>12</number></property><property name="bottomMargin"><number>12</number></property>
       <item><widget class="QWidget" name="guidanceRangeHost"><layout class="QVBoxLayout" name="guidanceRangeLayout"/></widget></item>
       <item><widget class="QWidget" name="guidancePlotHost"><layout class="QVBoxLayout" name="guidancePlotLayout"/></widget></item>
-      <item><widget class="QWidget" name="guidancePointsHost"><layout class="QVBoxLayout" name="guidancePointsLayout"/></widget></item>
+      <item><widget class="QPushButton" name="guidanceShowData"><property name="text"><string>Supporting observations</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><widget class="QWidget" name="guidancePointsHost"><property name="visible"><bool>false</bool></property><layout class="QVBoxLayout" name="guidancePointsLayout"/></widget></item>
       <item><widget class="QLabel" name="guidanceNote"><property name="wordWrap"><bool>true</bool></property><property name="textFormat"><enum>Qt::PlainText</enum></property><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
      </layout>
     </widget></item>

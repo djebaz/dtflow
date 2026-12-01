@@ -6,6 +6,8 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 ## Added
 
+- Images → Analysis has an Overview with observed LoRA weight ranges, joint combinations, categorical resolution comparisons, sampler/step costs and guidance evidence. Rankings are descriptive, preserve independent Fidelity/Quality counts, and open the exact contributing images. Balanced uses only paired ratings. No prediction models, generation or new store. ([#661](https://github.com/djebaz/dtflow/issues/661))
+
 - Rate each saved image for instruction fidelity and image quality in Generate and Images Detail. Choose one of five levels independently in each row. Images Detail shows them in a bottom-right overlay, with number-row and keypad shortcuts that support French AZERTY. Ratings are saved with the individual output. F6 shows ratings in its right panel and offers Rate mode to advance through incomplete ratings. ([#653](https://github.com/djebaz/dtflow/issues/653))
 
 - Images has two independent rating filters, Fidelity and Quality, and `dtflow gallery list` accepts `-i/--fidelity` and `-q/--quality`. Images also has an Analysis view next to Grid, List and Detail, with LoRAs, Weights, Combinations, Prompt Terms and Triggers tabs. It shows how fidelity and quality ratings are distributed per LoRA, weight, LoRA combination, prompt term and trigger word, and lets you open the matching saved images in the Gallery. Only rated outputs are read. Results are descriptive observations from your own images, not recommendations. ([#654](https://github.com/djebaz/dtflow/issues/654))
@@ -28,5 +30,5 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 ## Release audit
 
-- PRs: [#658](https://github.com/djebaz/dtflow/pull/658), [#659](https://github.com/djebaz/dtflow/pull/659).
-- Scope: Manual per-output image ratings; rating filters and exploration.
+- PRs: [#658](https://github.com/djebaz/dtflow/pull/658), [#659](https://github.com/djebaz/dtflow/pull/659), [#662](https://github.com/djebaz/dtflow/pull/662).
+- Scope: Manual per-output image ratings; rating filters and exploration; descriptive Insights Overview and review corrections.

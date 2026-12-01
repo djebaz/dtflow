@@ -4,8 +4,9 @@ No fitting, extrapolation or disk reads. Every result carries the exact typed me
 """
 
 import math
+import json
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from dtflow.core.rating_analysis import Group, Record, Tally, mean, names
 
@@ -20,6 +21,7 @@ class Evidence:
     balanced: float | None
     duration: float | None
     timed_attempts: int
+    context_note: str = ""
 
     def score(self, metric: str, minimum: int) -> float | None:
         if metric == "balanced":
@@ -40,10 +42,24 @@ class Setting:
     points: tuple["Setting", ...] = ()
     note: str = ""
     tied: bool = False
+    point_total: int = 0
+    domain: tuple = ()
+    observed_values: int = 0
+    step: float = 0.0
 
     @property
     def key(self) -> tuple:
-        return ("insight", self.feature, self.context, self.name, self.values)
+        # A run is contiguous in the fixed scan. Its inclusive bounds select exactly those recorded values.
+        # Joint runs vary only one coordinate, so this never expands to an unobserved Cartesian product.
+        mode = (
+            "span"
+            if self.feature in ("weight", "steps", "guidance")
+            else "joint"
+            if self.feature == "combination"
+            else "exact"
+        )
+        values = (self.values[0], self.values[-1]) if mode != "exact" else self.values
+        return ("insight", self.feature, self.context, self.name, values, mode)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +78,7 @@ class Overview:
     resolutions: tuple[Setting, ...]
     sampling: tuple[Sampling, ...]
     unknown: int
-    omitted: tuple[int, int, int]
+    omitted: tuple[int, int, int, int]
     metric: str
     minimum: int
 
@@ -83,29 +99,64 @@ def evidence(records: list[Record]) -> Evidence:
         total / paired if paired else None,
         sum(timings.values()) / len(timings) if timings else None,
         len(timings),
+        _context_note(records),
+    )
+
+
+def _context_note(records: list[Record]) -> str:
+    """Visible descriptive context; nuisance settings are allowed to vary, not falsely called controlled."""
+    if not records:
+        return "No observed context"
+
+    def numeric(label, values):
+        known = sorted({x for x in values if type(x) in (int, float)})
+        text = f"{label} {known[0]:g}–{known[-1]:g}" if known else f"{label} unknown"
+        missing = sum(x is None for x in values)
+        return text + (f" ({missing} unknown)" if known and missing else "")
+
+    samplers = {r.sampler for r in records if r.sampler}
+    sizes = {(r.width, r.height) for r in records if r.width is not None and r.height is not None}
+    loras = {r.loras for r in records}
+    advanced = {r.advanced for r in records}
+    editing = json.loads(records[0].conditioning) if records and records[0].conditioning else {}
+    control = editing.get("control") or {}
+    editing_text = "editing strength " + str(editing.get("strength", "unknown"))
+    if control:
+        editing_text += f" · ControlNet {control.get('input_type', 'unknown')} / {control.get('checkpoint', 'unknown')} strength {control.get('strength', 'unknown')}"
+    return " · ".join(
+        (
+            f"backend {records[0].backend}",
+            "Sampler "
+            + (next(iter(samplers)) if len(samplers) == 1 else f"mixed ({len(samplers)})" if samplers else "unknown"),
+            numeric("steps", [r.steps for r in records]),
+            numeric("CFG", [r.guidance for r in records]),
+            "resolution "
+            + (
+                f"{next(iter(sizes))[0]}×{next(iter(sizes))[1]}"
+                if len(sizes) == 1
+                else f"mixed ({len(sizes)})"
+                if sizes
+                else "unknown"
+            ),
+            f"LoRA configurations {len(loras)}",
+            f"advanced configurations {len(advanced)}",
+            editing_text,
+        )
     )
 
 
 def context(record: Record, feature: str, name: str = "") -> tuple | None:
-    """Never combine checkpoints, backends, modes, advanced settings or unknown resolved context."""
-    if not (record.backend and record.operation and record.advanced and record.sampler):
+    """Descriptive aggregation: checkpoint/backend/editing semantics stay separate; nuisance settings may vary."""
+    if not (record.backend and record.operation and record.conditioning):
         return None
-    if record.width is None or record.height is None or record.steps is None or record.guidance is None:
-        return None
-    base = (record.model, record.backend, record.operation, record.advanced)
-    resolution = (record.width, record.height)
-    if feature == "weight":
-        others = tuple(x for x in record.loras if x[0] != name)
-        return base + (record.sampler, record.steps, record.guidance, resolution, others)
+    base = (record.model, record.backend, record.operation, record.conditioning)
     if feature == "combination":
-        return base + (record.sampler, record.steps, record.guidance, resolution, names(record))
-    if feature == "resolution":
-        return base + (record.sampler, record.steps, record.guidance, record.loras)
-    if feature == "sampler":
-        return base + (resolution, record.loras)
+        return base + (names(record),)
     if feature == "steps":
-        return base + (resolution, record.loras, record.sampler, record.guidance)
-    return base + (resolution, record.loras, record.sampler, record.steps)
+        return base + (record.sampler, record.guidance) if record.sampler and record.guidance is not None else None
+    if feature == "guidance":
+        return base + (record.sampler, record.steps) if record.sampler and record.steps is not None else None
+    return base
 
 
 def value_of(record: Record, feature: str, name: str = ""):
@@ -119,13 +170,30 @@ def value_of(record: Record, feature: str, name: str = ""):
             else None
         )
     if feature == "resolution":
-        return record.width, record.height
+        return (
+            (record.width, record.height)
+            if type(record.width) is int and type(record.height) is int and record.width > 0 and record.height > 0
+            else None
+        )
+    if feature == "sampler":
+        return record.sampler or None
     return getattr(record, feature)
 
 
 def matching(record: Record, key: tuple) -> bool:
-    _, feature, wanted, name, values = key
-    return context(record, feature, name) == wanted and value_of(record, feature, name) in values
+    _, feature, wanted, name, values, mode = key
+    if context(record, feature, name) != wanted:
+        return False
+    value = value_of(record, feature, name)
+    if value is None:
+        return False
+    if mode == "span":
+        return values[0] <= value <= values[1]
+    if mode == "joint":
+        return len(value) == len(values[0]) and all(
+            min(a, b) <= x <= max(a, b) for x, a, b in zip(value, values[0], values[1], strict=True)
+        )
+    return value in values
 
 
 def _points(records: list[Record], feature: str, name: str = "") -> dict[tuple, dict]:
@@ -155,7 +223,12 @@ def _numeric(points: dict, feature: str, scoped: tuple, name: str, metric: str, 
     gap = min(gaps) * 1.5 if gaps else 0
     if feature == "weight":
         gap = min(gap, 0.25)
-    enough = len(supported) >= 3 and (feature != "guidance" or xs[-1] - xs[0] > 0.10)
+    supported_span = supported[-1].values[0] - supported[0].values[0]
+    enough = (
+        len(supported) >= 3
+        and (feature != "guidance" or supported_span > 0.10)
+        and (feature != "steps" or supported_span >= 4)
+    )
     runs, run = [], []
     for row in rows:
         score = row.evidence.score(metric, minimum)
@@ -173,8 +246,12 @@ def _numeric(points: dict, feature: str, scoped: tuple, name: str, metric: str, 
     anchored = [
         run for run in runs if any(math.isclose(r.evidence.score(metric, minimum), best, abs_tol=1e-9) for r in run)
     ]
-    # All choices contain a best supported value. Evidence size breaks near-best range ties, not rating ranks.
-    chosen = max(anchored, key=lambda run: (sum(r.evidence.support(metric) for r in run), len(run), -run[0].values[0]))
+
+    def range_order(run):
+        merged = evidence([record for row in run for record in points[row.values[0]]])
+        return merged.score(metric, minimum), merged.support(metric), len(run), -run[0].values[0]
+
+    chosen = max(anchored, key=range_order)
     values = tuple(row.values[0] for row in chosen)
     selected = [record for x in values for record in points[x]]
     note = "Supported observed values only; no interpolation."
@@ -208,7 +285,15 @@ def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | 
                 Setting("combination", scoped, "", vectors, evidence(selected), (), row.note, len(anchors) > 1)
             )
     return (
-        max(candidates, key=lambda r: (r.evidence.support(metric), len(r.values), repr(r.values)))
+        max(
+            candidates,
+            key=lambda r: (
+                r.evidence.score(metric, minimum),
+                r.evidence.support(metric),
+                len(r.values),
+                repr(r.values),
+            ),
+        )
         if candidates
         else None
     )
@@ -226,11 +311,11 @@ def overview(records: list[Record], view) -> Overview:
     for (scoped, name), points in weight_groups.items():
         if row := _numeric(points, "weight", scoped, name, metric, minimum):
             weight_rows.append(row)
-    # Keep one best-supported context per LoRA, without pooling those contexts.
+    # Preserve checkpoint-specific optima rather than discarding every checkpoint except a LoRA's global winner.
     ranked_weights = sorted(weight_rows, key=lambda r: _order(r, metric, minimum))
     by_name = {}
     for row in ranked_weights:
-        by_name.setdefault(row.name, row)
+        by_name.setdefault((row.context[0], row.name), row)
     weights = tuple(by_name.values())
     combinations = tuple(
         sorted(
@@ -252,6 +337,17 @@ def overview(records: list[Record], view) -> Overview:
     sampler_points = _points(records, "sampler")
     for scoped, points in sampler_points.items():
         samplers.extend(Setting("sampler", scoped, "", (value,), evidence(items)) for value, items in points.items())
+    # Choose one shared editing context per checkpoint by support, NOT each sampler's best-scoring context.
+    common, eligible_contexts = defaultdict(list), defaultdict(list)
+    for row in samplers:
+        if row.evidence.score(metric, minimum) is not None:
+            eligible_contexts[row.context].append(row)
+    for scoped, eligible in eligible_contexts.items():
+        common[scoped[0]].append((scoped, len(eligible), sum(r.evidence.support(metric) for r in eligible)))
+    chosen_contexts = {
+        model: max(options, key=lambda x: (x[1], x[2], repr(x[0])))[0] for model, options in common.items()
+    }
+    samplers = [row for row in samplers if row.context == chosen_contexts.get(row.context[0])]
     samplers.sort(key=lambda r: _order(r, metric, minimum))
     per_model, seen, sampling = defaultdict(int), set(), []
     for row in samplers:
@@ -271,17 +367,59 @@ def overview(records: list[Record], view) -> Overview:
             curves.append(min(options, key=lambda r: _order(r, metric, minimum)) if options else None)
         sampling.append(
             Sampling(
-                row, *curves, tuple(sorted({r.steps for r in subset})), tuple(sorted({r.guidance for r in subset}))
+                row,
+                *curves,
+                tuple(sorted({r.steps for r in subset if r.steps is not None})),
+                tuple(sorted({r.guidance for r in subset if r.guidance is not None})),
             )
         )
     unknown = sum(context(r, "sampler") is None for r in records)
     return Overview(
-        weights[:MAX_ROWS],
-        combinations[:MAX_ROWS],
-        tuple(resolutions[:MAX_ROWS]),
-        tuple(sampling),
+        tuple(_compact(r) for r in weights[:MAX_ROWS]),
+        tuple(_compact(r) for r in combinations[:MAX_ROWS]),
+        tuple(_compact(r) for r in resolutions[:MAX_ROWS]),
+        tuple(
+            Sampling(
+                _compact(r.setting),
+                _compact(r.steps) if r.steps else None,
+                _compact(r.guidance) if r.guidance else None,
+                _endpoints(r.observed_steps),
+                _endpoints(r.observed_guidance),
+            )
+            for r in sampling[:MAX_ROWS]
+        ),
         unknown,
-        (max(0, len(weights) - MAX_ROWS), max(0, len(combinations) - MAX_ROWS), max(0, len(resolutions) - MAX_ROWS)),
+        (
+            max(0, len(weights) - MAX_ROWS),
+            max(0, len(combinations) - MAX_ROWS),
+            max(0, len(resolutions) - MAX_ROWS),
+            max(0, len(sampling) - MAX_ROWS),
+        ),
         metric,
         minimum,
+    )
+
+
+def _endpoints(values):
+    return values if len(values) <= 1 else (values[0], values[-1])
+
+
+def _compact(setting: Setting) -> Setting:
+    """Bound the GUI projection while the selection rule retains the exact fixed-scan run membership."""
+    points = setting.points
+    if not points:
+        return replace(setting, values=_endpoints(setting.values), observed_values=len(setting.values))
+    xs = [p.values[0] for p in points]
+    indices = {round(i * (len(points) - 1) / 77) for i in range(78)}
+    indices.update((xs.index(setting.values[0]), xs.index(setting.values[-1])))
+    display = tuple(points[i] for i in sorted(indices))
+    gaps = [b - a for a, b in zip(xs, xs[1:], strict=False) if b > a]
+    return replace(
+        setting,
+        values=_endpoints(setting.values),
+        points=display,
+        point_total=len(points),
+        domain=(xs[0], xs[-1]),
+        observed_values=len(setting.values),
+        step=min(gaps) if gaps else 0,
     )

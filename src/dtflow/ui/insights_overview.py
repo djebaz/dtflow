@@ -5,11 +5,21 @@ from pathlib import Path
 
 from PySide6.QtCore import QFile, QIODevice, QObject
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QComboBox, QLabel, QWidget
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
 from dtflow.services.lora_naming import display_label
-from dtflow.ui.rating_charts import BarTable, Cell, ObservedRange, Row, Series, WeightPlot, palette
+from dtflow.ui.rating_charts import (
+    BarTable,
+    CallTimePlot,
+    Cell,
+    InsightCards,
+    ObservedRange,
+    Row,
+    Series,
+    WeightPlot,
+    palette,
+)
 
 
 def _number(value):
@@ -21,7 +31,13 @@ def _percent(value):
 
 
 def _range(values):
-    return f"{values[0]:g}" if len(values) == 1 else f"{min(values):g}–{max(values):g} (observed)"
+    return (
+        "Unknown"
+        if not values
+        else f"{values[0]:g}"
+        if len(values) == 1
+        else f"{min(values):g}–{max(values):g} (observed)"
+    )
 
 
 def setting_label(setting):
@@ -80,8 +96,7 @@ class InsightsOverview(QObject):
         self.sampler = self.widget.findChild(QComboBox, "overviewSampler")
         self.tables = {}
         for name in ("weights", "combinations", "resolution", "sampling"):
-            chart = self._mount(name + "TableHost", BarTable())
-            chart.configure(self.HEADERS, (7, 2, 2, 2, 4, 3, 2))
+            chart = self._mount(name + "TableHost", InsightCards(name))
             self.tables[name] = chart
         self.curves = {}
         for name, title in (
@@ -96,6 +111,9 @@ class InsightsOverview(QObject):
             table.configure(self.HEADERS, (7, 2, 2, 2, 4, 3, 2))
             note = self.widget.findChild(QLabel, name + "Note")
             self.curves[name] = axis, plot, table, note
+            data_host = self.widget.findChild(QWidget, name + "PointsHost")
+            self.widget.findChild(QPushButton, name + "ShowData").toggled.connect(data_host.setVisible)
+        self.timing = self._mount("stepsTimingHost", CallTimePlot())
         self.lora.currentIndexChanged.connect(self._lora_detail)
         self.sampler.currentIndexChanged.connect(self._sampler_detail)
         self.tables["weights"].selected.connect(self._selected_weight)
@@ -124,11 +142,11 @@ class InsightsOverview(QObject):
             f"Balanced: paired mean {_number(ev.balanced)}; {ev.paired} images rated on both.\n"
             f"Recorded backend-call elapsed: {timing}; once per attempt, not per output.\n"
             f"Context: checkpoint {setting.context[0]}, backend {setting.context[1]}, mode {setting.context[2]}; "
-            f"recorded advanced/conditioning settings matched. Other held settings: {setting.context[4:]}\n"
+            f"editing/conditioning settings matched. Other settings are aggregated, not controlled: {ev.context_note}\n"
             "Distribution order: 5★ → 1★; unrated excluded. Observational; no causal optimum."
         )
         if setting.feature == "combination":
-            details += "\nExact jointly observed vectors: " + repr(setting.values)
+            details += "\nJoint observed-run endpoints (one-coordinate variation only): " + repr(setting.values)
         return Row(
             setting.key,
             (
@@ -155,7 +173,14 @@ class InsightsOverview(QObject):
             ("combinations", result.combinations),
             ("resolution", result.resolutions),
         ):
-            self.tables[name].set_rows(tuple(self._row(row, f"{i + 1}. ") for i, row in enumerate(rows)), empty)
+            self.tables[name].set_items(
+                tuple(
+                    (row, self._row(row, f"{i + 1}. ").cells[0].text, self._row(row).tooltip)
+                    for i, row in enumerate(rows)
+                ),
+                result.minimum,
+                empty,
+            )
         sampler_rows = []
         for item in result.sampling:
             row = self._row(item.setting)
@@ -166,8 +191,8 @@ class InsightsOverview(QObject):
                 detail += f"\n{label}: " + (
                     _range(curve.values) + "; " + curve.note if curve else "Unknown or unsupported"
                 )
-            sampler_rows.append(Row(row.key, cells, detail))
-        self.tables["sampling"].set_rows(tuple(sampler_rows), empty)
+            sampler_rows.append((item.setting, cells[0].text, detail))
+        self.tables["sampling"].set_items(tuple(sampler_rows), result.minimum, empty)
         for combo, rows, keep in (
             (self.lora, result.weights, keep_lora),
             (self.sampler, tuple(x.setting for x in result.sampling), keep_sampler),
@@ -184,8 +209,9 @@ class InsightsOverview(QObject):
         omitted = " / ".join(str(n) for n in result.omitted)
         self.widget.findChild(QLabel, "overviewStatus").setText(
             f"{result.unknown:,} rated outputs have unknown comparison context and are not ranked. "
-            f"Omitted rows beyond the top 12 (weights / combinations / resolutions): {omitted}. "
+            f"Omitted rows beyond the top 12 (checkpoint/LoRA weights / combinations / resolutions / sampler configurations): {omitted}. "
             "Score ranks first; sample size breaks ties. Supported ranges stay within 0.10 stars of the best observed value. "
+            "Samplers share one editing context per checkpoint, chosen by number of supported samplers then rated support, not each sampler's best context. "
             "Call times, when recorded, count distinct attempts; missing times are unknown. Resolved request settings are used; unrecorded provider overrides are unknown."
         )
 
@@ -213,6 +239,9 @@ class InsightsOverview(QObject):
         sampler = next((x for x in self.result.sampling if x.setting.key == self.sampler.currentData()), None)
         self._curve("steps", sampler.steps if sampler else None)
         self._curve("guidance", sampler.guidance if sampler else None)
+        timing_points = sampler.steps.points if sampler is not None and sampler.steps is not None else ()
+        self.timing.set_points(timing_points)
+        self.widget.findChild(QWidget, "stepsTimingHost").setVisible(bool(self.timing.points))
 
     def _curve(self, name, setting):
         axis, plot, table, note = self.curves[name]
@@ -225,10 +254,10 @@ class InsightsOverview(QObject):
         points = setting.points
         table.set_rows(tuple(self._row(point) for point in points[:80]))
         series, xs = [], [point.values[0] for point in points]
-        gaps = [b - a for a, b in zip(xs, xs[1:], strict=False) if b > a]
         for dimension, title, color in (("fidelity", "Fidelity (F)", "accent"), ("quality", "Quality (Q)", "runStart")):
             supported = [point for point in points if point.evidence.group.rated(dimension) >= self.result.minimum]
-            if len(supported) < 3 or (name == "guidance" and max(xs) - min(xs) <= 0.10):
+            span = supported[-1].values[0] - supported[0].values[0] if supported else 0
+            if len(supported) < 3 or (name == "guidance" and span <= 0.10) or (name == "steps" and span < 4):
                 continue
             entry = Series(title, self.colors[color])
             for point in points[:80]:
@@ -240,8 +269,12 @@ class InsightsOverview(QObject):
                 )
             series.append(entry)
         plot.setVisible(bool(series))
-        plot.set_data(series, xs[:80], step=min(gaps) if gaps else 0)
-        text = setting_label(setting) + ". " + setting.note
+        plot.set_data(series, xs[:80], step=setting.step)
+        text = setting_label(setting) + ". " + setting.note + " " + setting.evidence.context_note + "."
+        if name == "steps":
+            text += f" This step curve holds CFG at {setting.context[-1]:g}; other settings may vary."
+        if name == "guidance":
+            text += f" This CFG curve holds steps at {setting.context[-1]:g}; other settings may vary."
         if setting.tied:
             text += " Several settings tie for the best observed score."
         if name == "steps" and len(points) > 1:
@@ -259,8 +292,8 @@ class InsightsOverview(QObject):
                 + (", ".join(deltas) or "insufficient independent ratings")
                 + ". Compare with call time in the table; differences are not causal returns."
             )
-        if len(points) > 80:
-            text += f" Showing the first 80 of {len(points):,} exact points; the range row still inspects every contributing observation."
+        if setting.point_total > len(points):
+            text += f" Showing {len(points)} representative exact points of {setting.point_total:,}, including the range endpoints; the range row still inspects every contributing observation. Dashed spans can include omitted points."
         if not series:
             text += " Fixed/near-fixed or fewer than three supported values: no curve drawn."
         note.setText(text)

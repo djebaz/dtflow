@@ -22,6 +22,7 @@ and records every request so each image has an inspectable origin.
   filters and zoom; reuse or regenerate saved settings; export JPEG copies with readable filenames;
   move originals to Trash or delete them with explicit confirmation.
   Fullscreen Detail slideshows loop through filtered images with adjustable timing and a prompt/LoRA information rail.
+  Analysis explores your manual ratings, with an Overview of supported observed LoRA weights, combinations, resolutions and sampling settings; every selection can open its contributing images.
 - **Searchable logs.** Browse, filter and export structured application diagnostics from the
   desktop. Sensitive values such as tokens, signed URLs and image data are kept out of logs.
 - **Offline development fixtures.** The Fake backend supports CLI checks, automated tests and

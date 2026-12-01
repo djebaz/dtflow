@@ -725,7 +725,8 @@ def rating_records(db: sqlite3.Connection, query: GalleryQuery):
     """Stream every matching rated saved image with its ratings and original request evidence, no row limit."""
     scores, join, where, values, order = _rating_select(db, query, True)
     return db.execute(
-        BASE + f"SELECT records.identity, records.attempt_id, records.request_json, {scores}, records.backend_id "
+        BASE
+        + f"SELECT records.identity, records.attempt_id, records.request_json, {scores}, records.backend_id, records.width, records.height "
         f"FROM records {join} WHERE {where}",
         values,
     )

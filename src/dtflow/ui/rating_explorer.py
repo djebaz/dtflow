@@ -159,6 +159,8 @@ class RatingExplorer(QObject):
         self.as_of = ""
         self.selection = None
         self.result = None
+        self._candidate = None  # a successful scan is not committed until its first projection succeeds
+        self._projecting = False
         self._scan_revision = 0
         self._view_revision = 0
         self._scanning = False
@@ -712,7 +714,9 @@ class RatingExplorer(QObject):
             self._request_refresh()
 
     def _sync_overlay(self) -> None:
-        self.overlay.setVisible(self.scan is None and not self._scanning)
+        self.first.setText("Computing view…" if self._projecting else "Analyze first")
+        self.first.setEnabled(not self._projecting)
+        self.overlay.setVisible(self._projecting or (self.scan is None and not self._scanning))
         self.overlay.raise_()
 
     def _scope_key(self) -> tuple:
@@ -744,7 +748,7 @@ class RatingExplorer(QObject):
 
     def start(self) -> None:
         gallery = self.gallery
-        if self._scanning or gallery.runner.closed or not gallery._active:
+        if self._scanning or self._projecting or gallery.runner.closed or not gallery._active:
             return
         family = self.family.currentData()
         if family is None:
@@ -777,10 +781,25 @@ class RatingExplorer(QObject):
         self.cancel.setVisible(True)
         self.bar.setRange(0, 0)
         self.bar.setVisible(True)
-        self.info.setText("Reading saved configurations and ratings…")
+        if self.scan is None:
+            self.info.setText("Reading saved configurations and ratings…")
+        else:
+            self._sync_info("Refreshing; previous successful result: ")
 
         def done(scan, error):
             if revision != self._scan_revision:
+                return
+            if error is None:
+                self._candidate = {
+                    "scan": scan,
+                    "models": models,
+                    "scope": scope_text,
+                    "changes": changes,
+                    "as_of": datetime.now().astimezone().strftime("%H:%M"),
+                }
+                self._fill_loras(scan)
+                self.bar.setRange(0, 0)
+                self._reproject()
                 return
             self._scanning = False
             self.analyze.setEnabled(True)
@@ -794,16 +813,6 @@ class RatingExplorer(QObject):
                 else:
                     self._sync_info("Refresh failed; showing the previous analysis. Click Analyze to retry. ")
                 return
-            # Only a completed scan commits its scope. A change made while it ran leaves it marked stale.
-            self.scan, self.scan_models, self.scope_text = scan, models, scope_text
-            self.stale = "" if changes == self._changes else self._last_reason
-            if self.stale:  # something changed while it ran: exactly one follow-up, after the usual quiet time
-                self._request_refresh()
-            self._sync_overlay()
-            self.as_of = datetime.now().astimezone().strftime("%H:%M")
-            self._fill_loras()
-            self._sync_info()
-            self._reproject()
 
         gallery.runner.submit(
             scan_ratings(gallery.state_dir, query, self._cancel, self._emit_progress(revision, cancel)), done
@@ -814,10 +823,15 @@ class RatingExplorer(QObject):
         self._auto_pending = False  # a cancelled scan is not retried by itself
         self._refresh.stop()
         self._scan_revision += 1
+        self._view_revision += 1
+        self._candidate = None
+        self._projecting = False
+        self.pages.setEnabled(True)
         self._scanning = False
         self.analyze.setEnabled(True)
         self.cancel.setVisible(False)
         self.bar.setVisible(False)
+        self._restore_committed_page()
         self._sync_overlay()
         self._sync_info("Cancelled. " if self.scan is not None else "")
         if self.scan is None:
@@ -836,7 +850,10 @@ class RatingExplorer(QObject):
         self.bar.setRange(0, max(total, 1))
         self.bar.setValue(min(done, total))
         self.bar.setFormat(f"{done:,} of {total:,}")
-        self.info.setText(f"Reading saved configurations and ratings… {done:,} of {total:,} outputs")
+        if self.scan is None:
+            self.info.setText(f"Reading saved configurations and ratings… {done:,} of {total:,} outputs")
+        else:
+            self._sync_info(f"Refreshing {done:,} of {total:,}; previous successful result: ")
 
     @staticmethod
     def _widen(combo: QComboBox) -> None:
@@ -847,12 +864,12 @@ class RatingExplorer(QObject):
         view.setTextElideMode(Qt.TextElideMode.ElideNone)
         view.setMinimumWidth(widest + 48)  # item padding and the scroll bar
 
-    def _fill_loras(self) -> None:
+    def _fill_loras(self, scan=None) -> None:
         keep = self.lora.currentData() or self._pending.pop("lora", "")
         self._setting = True
         self.lora.clear()
         self.lora.addItem(ALL_LORAS, NO_LORA)
-        for name in lora_names(list(self.scan.records)):
+        for name in lora_names(list((scan or self.scan).records)):
             self.lora.addItem(display_label(name), name)
         index = self.lora.findData(keep)
         self.lora.setCurrentIndex(index if index >= 0 else 0)
@@ -863,11 +880,11 @@ class RatingExplorer(QObject):
         scan = self.scan
         if scan is None:
             return
-        view = self._view()
+        view = getattr(self, "result_view", None) or self._view()
         records = [r for r in scan.records if not view.lora or view.lora in {n for n, _ in r.loras}]
         summary = summarize(records, scan.unreadable)
         parts = [
-            f"Scope: {self.scope_text}" + (f" · {self.lora.currentText()}" if view.lora else ""),
+            f"Scope: {self.scope_text}" + (f" · {display_label(view.lora)}" if view.lora else ""),
             f"Analyzed {summary.analyzed:,} rated outputs",
             f"Rated (F) {summary.rated_f:,}",
             f"Rated (Q) {summary.rated_q:,}",
@@ -916,12 +933,20 @@ class RatingExplorer(QObject):
     _phrase = ""
 
     def _reproject(self, *_args) -> None:
-        if self._setting or self.scan is None:
+        if self._setting or (self.scan is None and self._candidate is None):
             return
         view = self._view()
         self._view_revision += 1
         revision = self._view_revision
-        source_scan = self.scan
+        candidate = self._candidate
+        source_scan = candidate["scan"] if candidate is not None else self.scan
+        self._projecting = True
+        self.pages.setEnabled(False)
+        self.analyze.setEnabled(False)
+        self.cancel.setVisible(True)
+        self._select(None)
+        self.inspect.setEnabled(False)
+        self._sync_overlay()
         self._sync_info()
 
         def done(result, error):
@@ -929,13 +954,35 @@ class RatingExplorer(QObject):
                 return
             if error is not None:
                 self._reselect = None
-                self.selected_label.setText("This view could not be computed; the chart shown is out of date.")
+                self._projection_failed()
                 return
-            self.result, self.result_view = result, view
-            self.result_scan = source_scan
+            try:
+                getattr(self, f"_render_{view.tab}")(result, view)
+            except Exception:
+                if self.result is not None:
+                    getattr(self, f"_render_{self.result_view.tab}")(self.result, self.result_view)
+                self._projection_failed()
+                return
+            self.result, self.result_view, self.result_scan = result, view, source_scan
+            if candidate is not None:
+                self.scan, self.scan_models, self.scope_text = source_scan, candidate["models"], candidate["scope"]
+                self.as_of = candidate["as_of"]
+                self.stale = "" if candidate["changes"] == self._changes else self._last_reason
+                self._candidate = None
+                self._scanning = False
+                self.analyze.setEnabled(True)
+                self.cancel.setVisible(False)
+                self.bar.setVisible(False)
+            self._projecting = False
+            self.pages.setEnabled(True)
+            self.analyze.setEnabled(not self._scanning)
+            self.cancel.setVisible(self._scanning)
+            self._sync_overlay()
+            self._sync_info()
+            if self.stale and candidate is not None:
+                self._request_refresh()
             wanted, self._reselect = self._reselect, None
             self._select(None)
-            getattr(self, f"_render_{view.tab}")(result, view)
             if wanted is not None:  # a trigger row of another phrase: keep it selected once its tables exist
                 for chart in self.charts:
                     chart.select(wanted)
@@ -944,6 +991,58 @@ class RatingExplorer(QObject):
         if self.gallery.runner.closed:
             return
         self.gallery.runner.submit(project_ratings(source_scan.records, view), done)
+
+    def _restore_committed_page(self):
+        if self.result is None:
+            return
+        self._setting = True
+        try:
+            view = self.result_view
+            self.tab = view.tab
+            self.tab_buttons[view.tab].setChecked(True)
+            self.pages.setCurrentIndex([k for k, _, _i in TABS].index(view.tab))
+            self.minimum.setValue(view.min_samples)
+            for combo, value in (
+                (self.lora, view.lora),
+                (self.bin_width, view.bin_width),
+                (self.rank_sort, view.sort),
+                (self.term_sort, view.sort),
+                (
+                    {
+                        "overview": self.overview.criterion,
+                        "terms": self.term_metric,
+                        "triggers": self.trigger_metric,
+                    }.get(view.tab, self.metric),
+                    view.metric,
+                ),
+            ):
+                index = combo.findData(value)
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+            self._select(None)
+        finally:
+            self._setting = False
+
+    def _projection_failed(self):
+        self._cancel.set()
+        self._scan_revision += 1
+        self._view_revision += 1
+        self._candidate = None
+        self._projecting = self._scanning = False
+        self.pages.setEnabled(True)
+        self._auto_pending = False
+        self._refresh.stop()
+        self.analyze.setEnabled(True)
+        self.cancel.setVisible(False)
+        self.bar.setVisible(False)
+        if self.scan is not None:
+            self._fill_loras()
+        self._restore_committed_page()
+        self._sync_overlay()
+        self._sync_info("Projection failed; showing the previous successful result and scope. ")
+        self.selected_label.setText("View unavailable. The previous successful result was retained; retry Analyze.")
+        if self.scan is None:
+            self.info.setText("Analysis view unavailable. No result or scope was committed; retry Analyze.")
 
     # ----------------------------------------------------------------------------------------- rendering
 
@@ -1272,6 +1371,8 @@ class RatingExplorer(QObject):
     # ----------------------------------------------------------------------------------------- inspection
 
     def _chart_selected(self, key) -> None:
+        if self._projecting:
+            return
         sender = self.sender()
         for chart in self.charts:
             if chart is not sender:
@@ -1321,7 +1422,7 @@ class RatingExplorer(QObject):
         return f"Selected: {key[2]} {row} · LoRA weight [{key[4]:g}, {key[5]:g})"
 
     def inspect_selected(self) -> None:
-        if self.selection is None or self.scan is None:
+        if self._projecting or self.selection is None or self.result is None:
             return
         if self.gallery.runner.closed:
             return
