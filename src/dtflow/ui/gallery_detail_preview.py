@@ -344,6 +344,7 @@ def apply_gallery_button_icons(page, assets=ASSETS):
         ("galleryGridButton", "grid"),
         ("galleryListButton", "list"),
         ("galleryDetailButton", "image"),
+        ("galleryAnalysisButton", "chart-column"),
         ("galleryRefreshButton", "refresh"),
         ("galleryFullscreenButton", "fullscreen"),
         ("galleryFocusButton", "fullscreen"),

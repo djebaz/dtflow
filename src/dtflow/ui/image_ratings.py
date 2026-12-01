@@ -12,7 +12,7 @@ from dtflow.ui.inline_feedback import InlineNotice
 
 log = logging.getLogger(__name__)
 
-_DIMENSIONS = ("adherence", "quality")
+_DIMENSIONS = ("fidelity", "quality")
 _LABELS = ("Very poor", "Poor", "Acceptable", "Good", "Very good")
 _NUMBER_ROW = (1, 2, 3, 4, 5, 6, 7, 8, 9, 0)
 # Cocoa uses the NSEvent virtual codes for the physical number row.
@@ -68,6 +68,8 @@ def _editing_text(widget: QWidget | None) -> bool:
 class ImageRatings(QObject):
     """Serialize this window's rating reads and writes across Generate and Images."""
 
+    saved = Signal(str)  # every attached panel forwards its saved ratings here, whenever it was attached
+
     def __init__(self, window, runner, state):
         super().__init__(window)
         self.runner, self.state = runner, state
@@ -78,6 +80,7 @@ class ImageRatings(QObject):
 
     def attach(self, form):
         panel = RatingPanel(self, form)
+        panel.saved.connect(self.saved)
         self._panels.append(panel)
         return panel
 

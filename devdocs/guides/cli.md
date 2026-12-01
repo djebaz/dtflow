@@ -86,8 +86,10 @@ the dispatch ownership lock.
 
 `gallery list` supports `-p/--prompt`, `-n/--negative`,
 `-m/--model`, `-l/--lora`, `-s/--since`, `-u/--until`,
-`-r/--ratio`, `-w/--width`, `-y/--height`, `-o/--sort`,
-`-k/--limit` (1–1000) and `-f/--offset`. Prompt matching is a
+`-r/--ratio`, `-w/--width`, `-y/--height`, `-i/--fidelity`,
+`-q/--quality`, `-o/--sort`, `-k/--limit` (1–1000) and `-f/--offset`.
+`-i` and `-q` filter the two independent ratings by `any`, `unrated`, `rated` or
+`1`–`5`. Prompt matching is a
 case-insensitive literal substring; model and LoRA matching use exact recorded
 identifiers. Filters compose with AND. `since` is inclusive and `until` is
 exclusive; CLI timestamps are UTC dates or offset-aware ISO values.
@@ -100,6 +102,17 @@ LoRAs use their canonical identifier/weight sequence.
 Credential-like values are redacted and unavailable recorded fields stay
 unknown rather than being reconstructed. Missing/corrupt artifacts are reported
 as issues; browsing does not repair, modify or delete originals.
+
+For an intentional reset of test ratings, close DTFlow and run
+`uv run dtflow gallery clear-ratings` from the repository root (or specify
+`-d/--state PATH` for another state directory). The command displays the target
+execution database and requires an interactive `y` confirmation; any other
+answer cancels. It permanently removes all fidelity, quality and legacy
+adherence rating records, including ratings of unavailable images, without
+changing images or generation metadata. It reports the number of rating records
+removed as JSON. Repeating the command on an empty rating table returns zero.
+No database is created or migrated. Restart the desktop to refresh Gallery and
+Analysis.
 
 ## Configuration
 
@@ -216,7 +229,7 @@ The fake backend returns the bundled illustrative lighthouse, cropped and resamp
 
 For the existing FLUX.1 controls, `-m` must be a FLUX.1 family checkpoint (by the catalogue's family; a checkpoint the catalogue does not classify falls back to the `flux_1_` name prefix). Owner observations include FLUX.1 Dev q5p with Union Pro 1.0 q5p and later Union Pro 2.0 q5p Pose runs on Dev and Schnell. Other compatible checkpoints are admitted regardless of quality evidence; see the desktop guide for the observed settings and limitations. A map or photograph whose aspect differs from the target size is fitted with centred black padding, never cropped or stretched. Extraction needs exactly one body (or `--person N`) and shoulders and hips found with enough confidence (0.5); other uncertain joints are omitted and named in the extraction evidence (`omitted_joints`); the map is a body-only OpenPose skeleton with no hands, feet or detailed face. Submission is refused before anything is sent if the control is not in the DT+ inventory under its exact name. JSON goes to stdout and progress to stderr; output metadata retains the control, strength and input map so `pose retry` does not depend on the original file path.
 
-Owner observation (single seed and prompt): with FLUX.1 Dev q5p and `controlnet_union_pro_flux_1_dev_1.0_q5p.ckpt`, strength 0.7 followed the pose very well, 0.5 did not, and 1.0 followed it but looked washed out. Early Union Pro 2.0 q5p and q8p runs did not follow the pose at 0.7; later q5p runs on Dev and Schnell at 0.9, Balanced, 0–0.65 followed the pose. The later q8p configuration remains unverified. Pose adherence is never measured by dtflow; it needs owner observation.
+Owner observation (single seed and prompt): with FLUX.1 Dev q5p and `controlnet_union_pro_flux_1_dev_1.0_q5p.ckpt`, strength 0.7 followed the pose very well, 0.5 did not, and 1.0 followed it but looked washed out. Early Union Pro 2.0 q5p and q8p runs did not follow the pose at 0.7; later q5p runs on Dev and Schnell at 0.9, Balanced, 0–0.65 followed the pose. The later q8p configuration remains unverified. Pose fidelity is never measured by dtflow; it needs owner observation.
 
 ### PowerShell smoke
 
@@ -237,7 +250,7 @@ uv run dtflow pose retry -b cloud -c <metadata.json of a pose run> -o .\tmp\retr
 
 This uses the same SDXL family admission as the desktop and queues; quality is not guaranteed. The exact [pinned Xinsir Union ProMax metadata](https://github.com/drawthingsai/community-models/blob/ce4b2ae34a2ef7899fa014f019d04f2632dabe6f/controlnets/xinsir-union-promax-sdxl-1.0/metadata.json) is sent through the existing control override and semantic Pose hint path. The provider must advertise the control. All compatible SDXL text-to-image checkpoints are admitted; cloud availability must be checked.
 
-After the owner confirmed SD 1.5 pose adherence with unit-range RGB, SDXL was retested with the same direct-pose normalization but returned an entirely white image. The current diagnostic sends the Xinsir pose map as a custom RGB hint in −1–1, retaining Pose as the control input override. The upstream Pose branch converts and fits custom RGB when a direct pose hint is absent. This is a diagnostic alternative, not a confirmed fix; the metadata and Union mode mapping match upstream. The official SDXL Canny custom-hint path was confirmed to produce visible guidance by the owner. Use a source photograph with `-ph` (or an extracted pose map with `-im`) and the normal CLI environment credential (`DRAWTHINGS_API_KEY`). From the repository root in PowerShell:
+After the owner confirmed SD 1.5 pose fidelity with unit-range RGB, SDXL was retested with the same direct-pose normalization but returned an entirely white image. The current diagnostic sends the Xinsir pose map as a custom RGB hint in −1–1, retaining Pose as the control input override. The upstream Pose branch converts and fits custom RGB when a direct pose hint is absent. This is a diagnostic alternative, not a confirmed fix; the metadata and Union mode mapping match upstream. The official SDXL Canny custom-hint path was confirmed to produce visible guidance by the owner. Use a source photograph with `-ph` (or an extracted pose map with `-im`) and the normal CLI environment credential (`DRAWTHINGS_API_KEY`). From the repository root in PowerShell:
 
 ```powershell
 uv run dtflow models -b cloud -r
@@ -250,7 +263,7 @@ uv run dtflow pose generate -b cloud -m $Model -p $Prompt -s 12345 -w 1024 -y 10
 uv run dtflow generate -b cloud -m $Model -p $Prompt -s 12345 -w 1024 -y 1024 -i 25 -g 6 -a euler_a -o .\tmp\sdxl-baseline
 ```
 
-Inspect the generated image, output metadata and the provider error if the request fails. An accepted request does not establish pose adherence; compare the controlled image against the supplied map and the uncontrolled baseline. No automatic retry, provider switch or UI integration is introduced. Do not proceed to desktop integration until owner observation establishes feasibility.
+Inspect the generated image, output metadata and the provider error if the request fails. An accepted request does not establish pose fidelity; compare the controlled image against the supplied map and the uncontrolled baseline. No automatic retry, provider switch or UI integration is introduced. Do not proceed to desktop integration until owner observation establishes feasibility.
 
 #### SDXL Turbo app-configuration comparison
 
@@ -278,7 +291,7 @@ This sends one real request and may consume credits. Compare the result to the e
 
 New CLI requests for catalogue SD 1.x text-to-image checkpoints with the official SD v1.x Pose checkpoint default to weight 0.77, Balanced, start 0 and end 1, matching the latest successful owner app export (384×512, seed 1819044058). Previous owner exports used weight 1; the later 640×960 CLI result was poor. Weight, resolution and seed varied, so causality is not isolated. Explicit overrides win; Retry retains the original settings. Recommended generation settings are 16 steps, CFG 5 and DPM++ 2M AYS, not automatic generation overrides. Other SD 1.x checkpoints are admitted for experimentation, not verified by this evidence.
 
-The official [Draw Things ControlNetZoo specification](https://github.com/drawthingsai/draw-things-community/blob/cb2d4c61d1b58816ce1843481e74293a240e5bf4/Libraries/ModelZoo/Sources/ControlNetZoo.swift) identifies `controlnet_openpose_1.x_v1.1_f16.ckpt` as Pose (SD v1.x, ControlNet 1.1), modifier Pose, version v1, regular ControlNet. The CLI probe accepts catalogue SD 1.x text-to-image checkpoints. It leaves the input override Unspecified (the app exports an empty string) and sends the existing semantic `pose` float tensor hint, without community metadata. The official control declares its native Pose modifier. The owner reported good pose results in the official app and subsequently confirmed a normal image with visible pose adherence in DTFlow after the unit-range normalization change. The desktop and queue composer use the same family admission.
+The official [Draw Things ControlNetZoo specification](https://github.com/drawthingsai/draw-things-community/blob/cb2d4c61d1b58816ce1843481e74293a240e5bf4/Libraries/ModelZoo/Sources/ControlNetZoo.swift) identifies `controlnet_openpose_1.x_v1.1_f16.ckpt` as Pose (SD v1.x, ControlNet 1.1), modifier Pose, version v1, regular ControlNet. The CLI probe accepts catalogue SD 1.x text-to-image checkpoints. It leaves the input override Unspecified (the app exports an empty string) and sends the existing semantic `pose` float tensor hint, without community metadata. The official control declares its native Pose modifier. The owner reported good pose results in the official app and subsequently confirmed a normal image with visible pose fidelity in DTFlow after the unit-range normalization change. The desktop and queue composer use the same family admission.
 
 The owner supplied two equivalent successful app configuration exports: 640 × 1024, 16 steps, guidance 5, sampler 12 (DPM++ 2M AYS), seed 1580038928, Clip Skip 1, seed mode 2, strength 1, control weight 1, Balanced, range 0–1, no LoRAs. The commands match exposed settings; exact equivalence of the app's seed mode, preprocessing and remaining defaults is not established.
 
@@ -348,13 +361,13 @@ foreach ($Type in @("pose", "canny", "depth", "seg")) {
 
 ### Official SD 1.x Pose HiRes experiment
 
-The owner observed good control adherence on Realistic Vision but weak faces at 384×512. The CLI now accepts `-hf/--hires-factor` and `-hs/--hires-strength` for all admitted ControlNet modes and checkpoints. These reuse existing advanced settings and retained metadata; The first two direct-Pose HiRes attempts (8d56a2fee49e4d85870ad89c21c35f91 and 41bdeb64a94b477095edf4ad29ace760) reached DT+ but ended with no_final_output and unknown remote outcomes. The pinned upstream generator passes hints into both sampling passes; direct Pose forwards the tensor as-is, whereas customRGB(true) resizes to the current pass and converts signed RGB to unit RGB (LocalImageGenerator.swift around 2739–2777 and 2948–2974). All HiRes-active Pose controls send the retained final-size map as a custom RGB hint in [-1,1], retaining the native modifier or explicit Pose override. Ordinary SD 1.x Pose remains a direct unit-range hint. The owner confirmed SD 1.x Pose HiRes success with this custom path. The owner later observed FLUX.1 Dev Pose + HiRes factor 2 with Union Pro 2.0 q5p. Depth retains its native single-channel hint; intermittent SD 1.x Depth + HiRes failures reported during #636 smoke are under investigation in [#637](https://github.com/djebaz/dtflow/issues/637), not an admission restriction. All admitted image modes share advanced settings, including desktop Controlnet; availability does not establish provider compatibility. Compare final 768×1024 with factor 2 (384×512 first pass), strength 0.5, 0.7 and 0.85. Each invocation explicitly submits one cloud request; no automatic fallback.
+The owner observed good control fidelity on Realistic Vision but weak faces at 384×512. The CLI now accepts `-hf/--hires-factor` and `-hs/--hires-strength` for all admitted ControlNet modes and checkpoints. These reuse existing advanced settings and retained metadata; The first two direct-Pose HiRes attempts (8d56a2fee49e4d85870ad89c21c35f91 and 41bdeb64a94b477095edf4ad29ace760) reached DT+ but ended with no_final_output and unknown remote outcomes. The pinned upstream generator passes hints into both sampling passes; direct Pose forwards the tensor as-is, whereas customRGB(true) resizes to the current pass and converts signed RGB to unit RGB (LocalImageGenerator.swift around 2739–2777 and 2948–2974). All HiRes-active Pose controls send the retained final-size map as a custom RGB hint in [-1,1], retaining the native modifier or explicit Pose override. Ordinary SD 1.x Pose remains a direct unit-range hint. The owner confirmed SD 1.x Pose HiRes success with this custom path. The owner later observed FLUX.1 Dev Pose + HiRes factor 2 with Union Pro 2.0 q5p. Depth retains its native single-channel hint; intermittent SD 1.x Depth + HiRes failures reported during #636 smoke are under investigation in [#637](https://github.com/djebaz/dtflow/issues/637), not an admission restriction. All admitted image modes share advanced settings, including desktop Controlnet; availability does not establish provider compatibility. Compare final 768×1024 with factor 2 (384×512 first pass), strength 0.5, 0.7 and 0.85. Each invocation explicitly submits one cloud request; no automatic fallback.
 
 ### Fast-model Pose defaults (owner comparison)
 
 New CLI Pose requests using SDXL Turbo + Xinsir, or FLUX.1 Schnell / PixelWave Schnell 04 + Union Pro 2.0, default to weight 0.9, Balanced, guidance start 0 and end 0.65. Explicit flags always win; official SD 1.x Pose instead defaults to weight 0.77 and end 1; other combinations retain their explicit-weight requirement and default end 1. Saved requests and Retry retain their recorded values. The desktop uses its own suggested settings for new selections.
 
-The owner compared eight-step, 640×960, seed 1234455 generations with Turbo (CFG 0.7, Euler A) and official Schnell Q4P (CFG 1, Euler A Trailing). Weight 0.7 / Balanced / end 1 gave poor adherence; weight 1 / Balanced / end 1 and weight 0.9 / Balanced / end 0.65 gave very good adherence; weight 1 / Control / end 1 gave poor adherence. The final Schnell 0.9 result (attempt `6e7818d8886547c590402b126f304b1d`) completed in 30.90 s without warnings. PixelWave shares the proposed Schnell defaults but has not been validated at those weights. No detector or wire changes were needed. Single-seed visual evidence, not a controlled baseline or broad compatibility guarantee.
+The owner compared eight-step, 640×960, seed 1234455 generations with Turbo (CFG 0.7, Euler A) and official Schnell Q4P (CFG 1, Euler A Trailing). Weight 0.7 / Balanced / end 1 gave poor fidelity; weight 1 / Balanced / end 1 and weight 0.9 / Balanced / end 0.65 gave very good fidelity; weight 1 / Control / end 1 gave poor fidelity. The final Schnell 0.9 result (attempt `6e7818d8886547c590402b126f304b1d`) completed in 30.90 s without warnings. PixelWave shares the proposed Schnell defaults but has not been validated at those weights. No detector or wire changes were needed. Single-seed visual evidence, not a controlled baseline or broad compatibility guarantee.
 
 ```powershell
 uv run dtflow pose generate -b cloud -m flux_1_schnell_q4p.ckpt -co controlnet_union_pro_flux_1_dev_2.0_q5p.ckpt -ph .\tmp\pose.png -p "an adult woman in a bikini at the beach" -s 1234455 -w 640 -y 960 -i 8 -g 1 -a euler_a_trailing -o .\tmp\pose-fast

@@ -93,7 +93,7 @@ WSL shared-drive original-file and removal-batch leases now use the narrow sourc
 `attempts.sqlite3` stores optional human feedback in the additive
 `output_ratings` table. Its primary key is the existing Gallery identity
 `attempt_id:ordinal`, whose ordinal is the final image's zero-based position in
-the committed attempt's artifact list. `adherence` and `quality` each hold an
+the committed attempt's artifact list. `fidelity` and `quality` each hold an
 integer from 1 to 5 or NULL. A missing row means both dimensions are unrated.
 Clearing the last value removes the row. The attempt, effective request,
 artifact list, image files and metadata sidecars are independent of these writes.
@@ -120,7 +120,12 @@ Failed writes return the row to its last confirmed value. Callbacks for other
 selections cannot change the visible ratings. The UI leaves generation,
 navigation and metadata loading independent
 of these operations. The snapshot remains a browsing-only projection and omits
-ratings. Cache cleanup and image removal leave rating records intact.
+ratings. Cache cleanup and image removal leave rating records intact. The
+explicit `gallery clear-ratings` CLI maintenance action clears all rows from
+the known current or legacy rating table in a single transaction on the
+existing execution database. It does not initialize or migrate the store or
+change other records. Run with the desktop closed; there is no cross-process
+notification to invalidate an open Analysis result.
 
 ## User-selected image exports
 

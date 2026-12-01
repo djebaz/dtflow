@@ -369,6 +369,11 @@ async def read_output_ratings(state: Path, identity: str) -> tuple[int | None, i
     return await asyncio.to_thread(storage.read_output_ratings, state, identity)
 
 
+async def clear_output_ratings(state: Path) -> int:
+    """Clear all rating records from the selected execution store."""
+    return await asyncio.to_thread(storage.clear_output_ratings, state)
+
+
 async def rate_output(state: Path, identity: str, dimension: str, value: int | None) -> tuple[int | None, int | None]:
     """Change one rating on the committed output."""
     return await asyncio.to_thread(storage.write_output_rating, state, identity, dimension, value)

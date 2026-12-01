@@ -127,8 +127,26 @@ def reader(state: Path, *, include_recycle: bool = True, read_budget_seconds: fl
             connection.close()
 
 
-def clauses(query: GalleryQuery) -> tuple[str, list, str]:
+def clauses(query: GalleryQuery, db=None, *, snapshot: bool = False) -> tuple[str, list, str]:
     terms, values = [], []
+    if query.fidelity or query.quality:
+        if snapshot:
+            raise PersistenceError("Rating filters require live state. Clear them to browse the snapshot.")
+        has_ratings = db is not None and _has_ratings(db)
+        for dimension in ("fidelity", "quality"):
+            choice = getattr(query, dimension)
+            if not choice:
+                continue
+            if not has_ratings:
+                if choice != "unrated":
+                    terms.append("0")
+                continue
+            score = f"(SELECT {dimension} FROM output_ratings WHERE identity=records.identity)"
+            if choice in ("rated", "unrated"):
+                terms.append(f"{score} IS {'NOT ' if choice == 'rated' else ''}NULL")
+            else:
+                terms.append(f"{score}=?")
+                values.append(int(choice))
     for field, text in (("prompt", query.prompt), ("negative", query.negative)):
         if text:
             terms.append(f"instr(fold({field}), ?) > 0")
@@ -136,6 +154,12 @@ def clauses(query: GalleryQuery) -> tuple[str, list, str]:
     if query.model:
         terms.append("model=?")
         values.append(query.model)
+    if query.models:
+        terms.append("model IN (SELECT value FROM json_each(?))")
+        values.append(json.dumps(query.models))
+    if query.identities:
+        terms.append("identity IN (SELECT value FROM json_each(?))")
+        values.append(json.dumps(query.identities))
     if query.lora:
         terms.append(
             "EXISTS (SELECT 1 FROM json_each(request_json, '$.loras') l WHERE json_extract(l.value, '$.identifier')=?)"
@@ -177,11 +201,11 @@ def clauses(query: GalleryQuery) -> tuple[str, list, str]:
 
 def query_records(state: Path, query: GalleryQuery, *, database=None) -> tuple[tuple[dict, ...], int]:
     """Count and return one bounded page from the same read snapshot."""
-    where, values, order = clauses(query)
     base = SNAPSHOT_BASE if database is not None else BASE
     with nullcontext(database) if database is not None else reader(state) as db:
         if db is None:
             return (), 0
+        where, values, order = clauses(query, db, snapshot=database is not None)
         total = db.execute(base + "SELECT count(*) FROM records WHERE " + where, values).fetchone()[0]
         rows = db.execute(
             base + f"SELECT * FROM records WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -192,11 +216,11 @@ def query_records(state: Path, query: GalleryQuery, *, database=None) -> tuple[t
 
 def locate_record(state: Path, query: GalleryQuery, identity: str, *, database=None) -> int | None:
     """Find an anchor's position in filtered results without materializing those results."""
-    where, values, order = clauses(query)
     base = SNAPSHOT_BASE if database is not None else BASE
     with nullcontext(database) if database is not None else reader(state) as db:
         if db is None:
             return None
+        where, values, order = clauses(query, db, snapshot=database is not None)
         row = db.execute(
             base
             + f", ranked AS (SELECT identity, row_number() OVER (ORDER BY {order})-1 AS position FROM records WHERE {where}) SELECT position FROM ranked WHERE identity=?",
@@ -213,41 +237,40 @@ def get_record(state: Path, identity: str) -> dict | None:
         return dict(row) if row else None
 
 
-_THREE_LEVEL_RATINGS = """CREATE TABLE output_ratings (
+_STAR_RATINGS = """CREATE TABLE output_ratings (
     identity TEXT PRIMARY KEY NOT NULL,
-    adherence INTEGER CHECK (adherence BETWEEN 1 AND 3),
-    quality INTEGER CHECK (quality BETWEEN 1 AND 3)
+    fidelity INTEGER CHECK (fidelity IN (1, 2, 3, 4, 5)),
+    quality INTEGER CHECK (quality IN (1, 2, 3, 4, 5))
 )"""
-_STAR_RATINGS = _THREE_LEVEL_RATINGS.replace("BETWEEN 1 AND 3", "IN (1, 2, 3, 4, 5)")
+# Pre-release tables named the first dimension ``adherence``; their test ratings are dropped, not converted.
+_LEGACY_RATINGS = (
+    _STAR_RATINGS.replace("fidelity", "adherence"),
+    _STAR_RATINGS.replace("fidelity", "adherence").replace("IN (1, 2, 3, 4, 5)", "BETWEEN 1 AND 3"),
+)
 
 
-def _rating_scale(db: sqlite3.Connection) -> int | None:
+def _rating_schema(db: sqlite3.Connection) -> str | None:
     row = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='output_ratings'").fetchone()
-    if row is None:
-        return None
-    schema = row[0].replace(" IF NOT EXISTS ", " ")
-    if schema == _THREE_LEVEL_RATINGS:
-        return 3
+    return None if row is None else row[0].replace(" IF NOT EXISTS ", " ")
+
+
+def _has_ratings(db: sqlite3.Connection) -> bool:
+    """Whether the current rating table exists; a legacy table reads as no ratings until the next rating write."""
+    schema = _rating_schema(db)
+    if schema is None or schema in _LEGACY_RATINGS:
+        return False
     if schema == _STAR_RATINGS:
-        return 5
+        return True
     raise PersistenceError("Unsupported image-rating table; ratings were not changed.")
 
 
 def _prepare_star_ratings(db: sqlite3.Connection) -> None:
-    """Upgrade the pre-release rating table inside the rating transaction."""
-    scale = _rating_scale(db)
-    if scale == 5:
+    """Create the rating table inside the rating transaction, replacing a legacy ``adherence`` table."""
+    if _has_ratings(db):
         return
-    if scale == 3:
-        db.execute("ALTER TABLE output_ratings RENAME TO output_ratings_three_levels")
+    if _rating_schema(db) is not None:
+        db.execute("DROP TABLE output_ratings")
     db.execute(_STAR_RATINGS)
-    if scale == 3:
-        # Poor, Acceptable and Good keep their labels at 2, 3 and 4 stars.
-        db.execute(
-            """INSERT INTO output_ratings (identity, adherence, quality)
-               SELECT identity, adherence + 1, quality + 1 FROM output_ratings_three_levels"""
-        )
-        db.execute("DROP TABLE output_ratings_three_levels")
 
 
 def _require_rating_output(db: sqlite3.Connection, identity: str) -> None:
@@ -266,7 +289,7 @@ def _require_rating_output(db: sqlite3.Connection, identity: str) -> None:
 
 
 def _read_ratings(db: sqlite3.Connection, identity: str) -> tuple[int | None, int | None]:
-    row = db.execute("SELECT adherence, quality FROM output_ratings WHERE identity=?", (identity,)).fetchone()
+    row = db.execute("SELECT fidelity, quality FROM output_ratings WHERE identity=?", (identity,)).fetchone()
     return (row[0], row[1]) if row else (None, None)
 
 
@@ -276,18 +299,14 @@ def read_output_ratings(state: Path, identity: str) -> tuple[int | None, int | N
         if db is None:
             raise ValidationError("This saved image is unavailable for rating.")
         _require_rating_output(db, identity)
-        scale = _rating_scale(db)
-        if scale is None:
+        if not _has_ratings(db):
             return None, None
-        adherence, quality = _read_ratings(db, identity)
-        if scale == 3:
-            return (adherence + 1 if adherence is not None else None, quality + 1 if quality is not None else None)
-        return adherence, quality
+        return _read_ratings(db, identity)
 
 
 def write_output_rating(state: Path, identity: str, dimension: str, value: int | None) -> tuple[int | None, int | None]:
     """Commit one field over a short shared connection without taking dispatch ownership."""
-    if dimension not in ("adherence", "quality") or (
+    if dimension not in ("fidelity", "quality") or (
         value is not None and (type(value) is not int or not 1 <= value <= 5)
     ):
         raise ValidationError("Invalid image rating.")
@@ -308,7 +327,7 @@ def write_output_rating(state: Path, identity: str, dimension: str, value: int |
                 if value is None:
                     db.execute(f"UPDATE output_ratings SET {dimension}=NULL WHERE identity=?", (identity,))
                     db.execute(
-                        "DELETE FROM output_ratings WHERE identity=? AND adherence IS NULL AND quality IS NULL",
+                        "DELETE FROM output_ratings WHERE identity=? AND fidelity IS NULL AND quality IS NULL",
                         (identity,),
                     )
                 else:
@@ -322,6 +341,28 @@ def write_output_rating(state: Path, identity: str, dimension: str, value: int |
         raise
     except (sqlite3.Error, OSError, ValueError) as exc:
         raise PersistenceError("Image rating could not be saved.") from exc
+
+
+def clear_output_ratings(state: Path) -> int:
+    """Delete current or legacy rating records, without initializing or migrating execution state."""
+    path = Path(state).resolve() / "attempts.sqlite3"
+    if not patched_sqlite(sqlite3.sqlite_version):
+        raise PersistenceError("SQLite needs an official WAL-reset fix (3.51.3+ or a supported backport).")
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] not in range(1, SCHEMA_VERSION + 1):
+                    raise PersistenceError("Unsupported execution-state schema; ratings were not changed.")
+                schema = _rating_schema(db)
+                if schema is None:
+                    return 0
+                if schema != _STAR_RATINGS and schema not in _LEGACY_RATINGS:
+                    raise PersistenceError("Unsupported image-rating table; ratings were not changed.")
+                return db.execute("DELETE FROM output_ratings").rowcount
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise PersistenceError("Image ratings could not be cleared.") from exc
 
 
 def recorded_video_identities(state: Path, identities: tuple[str, ...]) -> frozenset[str]:
@@ -421,10 +462,10 @@ def export_identities(state: Path, query: GalleryQuery, maximum: int) -> tuple[s
     A maximum+1 sentinel lets the export service reject over-budget selections without
     silently exporting a partial page. Query offset/limit do not restrict bulk export.
     """
-    where, values, order = clauses(query)
     with reader(state) as db:
         if db is None:
             return ()
+        where, values, order = clauses(query, db)
         rows = db.execute(
             BASE + f"SELECT identity FROM records WHERE {where} ORDER BY {order} LIMIT ?",
             [*values, maximum + 1],
@@ -446,7 +487,6 @@ def selection_candidates(
     IDs keep their place; additions follow the current deterministic query sort.
     This does not silently limit or replace existing selections.
     """
-    where, values, order = clauses(query)
     existing = set(checked)
     capacity = max(0, maximum - len(existing)) if add else 0
     additions: list[str] = []
@@ -455,6 +495,7 @@ def selection_candidates(
     with reader(state) as db:
         if db is None:
             return (), len(existing), 0, ()
+        where, values, order = clauses(query, db)
         rows = db.execute(BASE + f"SELECT identity FROM records WHERE {where} ORDER BY {order}", values)
         for row in rows:
             identity = row[0]
@@ -614,13 +655,13 @@ def next_unrated_position(
     state: Path, query: GalleryQuery, identity: str, *, include_current: bool = False
 ) -> int | None:
     """Find the next incomplete still image in the current sort, wrapping once."""
-    where, values, order = clauses(query)
     with reader(state) as db:
         if db is None:
             return None
-        scale = _rating_scale(db)
-        join = "LEFT JOIN output_ratings rating ON rating.identity=ranked.identity" if scale else ""
-        incomplete = "(rating.adherence IS NULL OR rating.quality IS NULL)" if scale else "1"
+        where, values, order = clauses(query, db)
+        has_ratings = _has_ratings(db)
+        join = "LEFT JOIN output_ratings rating ON rating.identity=ranked.identity" if has_ratings else ""
+        incomplete = "(rating.fidelity IS NULL OR rating.quality IS NULL)" if has_ratings else "1"
         row = db.execute(
             BASE
             + f""", ranked AS (
@@ -636,3 +677,55 @@ def next_unrated_position(
             [*values, identity, include_current, identity, 0 if include_current else 1],
         ).fetchone()
         return row[0] if row else None
+
+
+def _rating_select(db: sqlite3.Connection, query: GalleryQuery, rated_only: bool = False):
+    where, values, order = clauses(query, db)
+    has_ratings = _has_ratings(db)
+    scores = ", ".join(
+        f"rating.{name} AS {name}" if has_ratings else f"NULL AS {name}" for name in ("fidelity", "quality")
+    )
+    join = "LEFT JOIN output_ratings rating ON rating.identity=records.identity" if has_ratings else ""
+    # Saved still images only; video clips are not rated as images.
+    still = "json_type(request_json, '$.num_frames') IS NOT 'integer'"
+    where = f"{where} AND {still}"
+    if rated_only:
+        # Unrated outputs carry no rating evidence: they are never streamed, parsed or analyzed.
+        where += " AND (rating.fidelity IS NOT NULL OR rating.quality IS NOT NULL)" if has_ratings else " AND 0"
+    return scores, join, where, values, order
+
+
+def rating_counts(db: sqlite3.Connection, query: GalleryQuery) -> tuple[int, int, int]:
+    """Cheap COUNTs for the scope: all saved still images, and those with a fidelity or a quality rating."""
+    _, join, where, values, _ = _rating_select(db, query)
+    rated = "count(rating.fidelity), count(rating.quality)" if join else "0, 0"
+    row = db.execute(BASE + f"SELECT count(*), {rated} FROM records {join} WHERE {where}", values).fetchone()
+    return int(row[0]), int(row[1]), int(row[2])
+
+
+def rating_total(db: sqlite3.Connection, query: GalleryQuery) -> int:
+    """Rated outputs the scan will stream, from the same filters (for progress)."""
+    _, join, where, values, _ = _rating_select(db, query, True)
+    return db.execute(BASE + f"SELECT count(*) FROM records {join} WHERE {where}", values).fetchone()[0]
+
+
+def rating_contents(db: sqlite3.Connection, query: GalleryQuery):
+    """Distinct (sha256, size) of every prepared LoRA content of the rated outputs, so trigger metadata is read once."""
+    _, join, where, values, _ = _rating_select(db, query, True)
+    rows = db.execute(
+        BASE + "SELECT DISTINCT json_extract(a.value, '$.sha256') AS sha256, json_extract(a.value, '$.size') AS size "
+        f"FROM records {join}, json_each(records.request_json, '$.prepared_assets') a WHERE {where} "
+        "AND json_type(a.value, '$.sha256')='text' AND json_type(a.value, '$.size')='integer'",
+        values,
+    )
+    return [(row[0], row[1]) for row in rows]
+
+
+def rating_records(db: sqlite3.Connection, query: GalleryQuery):
+    """Stream every matching rated saved image with its ratings and original request evidence, no row limit."""
+    scores, join, where, values, order = _rating_select(db, query, True)
+    return db.execute(
+        BASE + f"SELECT records.identity, records.attempt_id, records.request_json, {scores} "
+        f"FROM records {join} WHERE {where}",
+        values,
+    )

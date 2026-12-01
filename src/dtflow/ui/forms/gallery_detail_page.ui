@@ -8,7 +8,7 @@
   <property name="windowTitle">
    <string>DTFlow — Images</string>
   </property>
-  <layout class="QVBoxLayout" name="galleryPageLayout" stretch="0,0,0,0,0,1">
+  <layout class="QVBoxLayout" name="galleryPageLayout" stretch="0,0,0,0,0,0,1">
    <item>
     <widget class="QWidget" name="galleryBrandRow">
      <layout class="QHBoxLayout" name="galleryBrandRowLayout" stretch="0,1">
@@ -78,7 +78,7 @@
          <property name="role" stdset="0">
           <string>galleryScrollContents</string>
          </property>
-         <layout class="QHBoxLayout" name="galleryHeaderLayout" stretch="0,0,0,0,1,0,0,0,0">
+         <layout class="QHBoxLayout" name="galleryHeaderLayout" stretch="0,0,0,0,0,1,0,1,0,0,0">
           <item>
            <widget class="QPushButton" name="galleryGridButton">
             <property name="accessibleName">
@@ -176,6 +176,35 @@
            </widget>
           </item>
           <item>
+           <widget class="QPushButton" name="galleryAnalysisButton">
+            <property name="accessibleName">
+             <string>Analysis</string>
+            </property>
+            <property name="text">
+             <string>Analysis</string>
+            </property>
+            <property name="role" stdset="0">
+             <string>galleryMode</string>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>112</width>
+              <height>34</height>
+             </size>
+            </property>
+            <property name="maximumSize">
+             <size>
+              <width>112</width>
+              <height>34</height>
+             </size>
+            </property>
+            <property name="checkable">
+             <bool>true</bool>
+            </property>
+            <property name="toolTip"><string>Descriptive rating analysis of saved images. No generation or model inference.</string></property>
+           </widget>
+          </item>
+          <item>
            <widget class="QLabel" name="galleryThumbnailSizeLabel">
             <property name="accessibleName">
              <string>ThumbnailSizeLabel</string>
@@ -260,6 +289,11 @@
             <property name="textRole" stdset="0">
              <string>value</string>
             </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="galleryHeaderSpacer">
+            <property name="visible"><bool>false</bool></property>
            </widget>
           </item>
           <item>
@@ -637,6 +671,18 @@
            </widget>
           </item>
           <item>
+           <widget class="QComboBox" name="galleryFidelityFilter">
+            <property name="accessibleName"><string>Filter instruction fidelity ratings</string></property>
+            <property name="toolTip"><string>Independent fidelity filter; unrated is not a negative rating. Requires live state.</string></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QComboBox" name="galleryQualityFilter">
+            <property name="accessibleName"><string>Filter image quality ratings</string></property>
+            <property name="toolTip"><string>Independent quality filter; unrated is not a negative rating. Requires live state.</string></property>
+           </widget>
+          </item>
+          <item>
            <widget class="QComboBox" name="gallerySortFilter">
             <property name="accessibleName">
              <string>Sort saved outputs</string>
@@ -742,6 +788,30 @@
      <property name="wordWrap"><bool>true</bool></property>
      <property name="role" stdset="0"><string>secondary</string></property>
      <property name="text"><string>Read-only snapshot — live updates unavailable</string></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QFrame" name="galleryInspectBar">
+     <property name="visible"><bool>false</bool></property>
+     <layout class="QHBoxLayout" name="galleryInspectLayout">
+      <property name="leftMargin"><number>0</number></property>
+      <property name="topMargin"><number>0</number></property>
+      <property name="rightMargin"><number>0</number></property>
+      <property name="bottomMargin"><number>0</number></property>
+      <item>
+       <widget class="QLabel" name="galleryInspectLabel">
+        <property name="textFormat"><enum>Qt::PlainText</enum></property>
+        <property name="wordWrap"><bool>true</bool></property>
+        <property name="textRole" stdset="0"><string>supporting</string></property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="galleryInspectBack">
+        <property name="text"><string>Back to Analysis</string></property>
+        <property name="accessibleName"><string>Back to Analysis</string></property>
+       </widget>
+      </item>
+     </layout>
     </widget>
    </item>
    <item>
@@ -3532,6 +3602,15 @@ No generation or saved output</string>
          </property>
         </layout>
        </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="galleryAnalysisContent">
+      <layout class="QVBoxLayout" name="galleryAnalysisContentLayout">
+       <property name="leftMargin"><number>0</number></property>
+       <property name="topMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <property name="bottomMargin"><number>0</number></property>
+       <property name="spacing"><number>8</number></property>
       </layout>
      </widget>
      <widget class="QWidget" name="galleryGridContent">

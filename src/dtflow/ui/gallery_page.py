@@ -11,7 +11,7 @@ import re
 import sys
 from collections import deque
 from dataclasses import asdict, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from stat import S_ISREG
 from time import monotonic, thread_time
@@ -41,6 +41,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QSizePolicy,
     QAbstractItemView,
     QAbstractSlider,
     QAbstractSpinBox,
@@ -64,7 +65,9 @@ from PySide6.QtWidgets import (
 
 from dtflow import gallery_limits
 from dtflow.core.advanced import AdvancedSettings, summary as advanced_summary
+from dtflow.core.date_filter import date_bounds as _date_bounds
 from dtflow.core.gallery import GalleryItem, GalleryQuery
+from dtflow.core.gallery import RATING_FILTERS
 from dtflow.core.gallery_selection import MAX_CHECKED_IMAGES, GallerySelection
 from dtflow.core.models import ValidationError
 from dtflow.core.video import clip_summary, duration_text
@@ -93,6 +96,7 @@ from dtflow.services.gallery import (
     resolve_item_read,
 )
 from dtflow.ui.performance import PerfBatchStats
+from dtflow.ui.rating_explorer import RatingExplorer
 from dtflow.ui.scroll_step import keep_own_wheel
 from dtflow.ui.activity_strip import activity_strip
 from dtflow.ui.button_focus import KeyboardFocusGuard
@@ -162,7 +166,6 @@ SIZE_CLASS_LABELS = {
     "Large": "large",
     "Big": "big",
 }
-DATE_RANGE = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})\s*\.\.\s*(\d{4}-\d{2}-\d{2})\s*$")
 
 
 def _filename(path: str) -> str:
@@ -341,11 +344,6 @@ def _local_timestamp(value: str) -> str:
         return "Not recorded"
 
 
-def _local_midnight(day: date) -> str:
-    # A naive local wall time lets the OS apply the date-specific DST rule before normalization to UTC.
-    return datetime.combine(day, time.min).astimezone().astimezone(UTC).isoformat()
-
-
 def configure_limits(*, batch: int | None = None, cards: int | None = None) -> None:
     """Apply the -ml/-mc launch limits before any GalleryPage is built."""
     global PAGE_SIZE, MAX_MOUNTED_IMAGES
@@ -397,34 +395,6 @@ async def _extend_page(current: GalleryQuery, page: GalleryPage, read, target_co
         page = replace(page, items=(*page.items, *extension.items), limit=len(page.items) + len(extension.items))
 
 
-def _date_bounds(text: str) -> tuple[str | None, str | None]:
-    value = text.strip()
-    if not value or value.casefold() == "all time":
-        return None, None
-    today = datetime.now().astimezone().date()
-    lowered = value.casefold()
-    if lowered == "today":
-        return _local_midnight(today), _local_midnight(today + timedelta(days=1))
-    if lowered == "last 7 days":
-        return _local_midnight(today - timedelta(days=6)), _local_midnight(today + timedelta(days=1))
-    if lowered == "last 30 days":
-        return _local_midnight(today - timedelta(days=29)), _local_midnight(today + timedelta(days=1))
-    match = DATE_RANGE.match(value)
-    try:
-        if match:
-            first = date.fromisoformat(match.group(1))
-            last = date.fromisoformat(match.group(2))
-            if last < first:
-                raise ValueError
-            return _local_midnight(first), _local_midnight(last + timedelta(days=1))
-        single = date.fromisoformat(value)
-        return _local_midnight(single), _local_midnight(single + timedelta(days=1))
-    except ValueError as exc:
-        raise ValidationError(
-            "Date filter must be All time, Today, Last 7 days, Last 30 days, YYYY-MM-DD, or START..END."
-        ) from exc
-
-
 def _timed_thumbnail_image(path: str, max_side: int, state: Path, *, item: GalleryItem, stats: PerfBatchStats):
     """Aggregate worker CPU and elapsed time without changing thumbnail results."""
     wall_started = monotonic()
@@ -470,6 +440,9 @@ class GalleryPage(QObject):
         self._export_callback = export_callback
         self._recycle_callback = recycle_callback
         self._ratings = ratings
+        self.explorer = None
+        self._inspect: tuple[tuple[str, ...], str] | None = None
+        self._analysis_document: dict = {}
         self._permanent_callback = None
         self.removal_mode = "trash"
         self.removal_ready = True
@@ -683,6 +656,8 @@ class GalleryPage(QObject):
         self._setup_selection_actions()
         self._restore_preferences()
         self._clear_detail()
+        self.explorer = RatingExplorer(self)
+        self.explorer.restore_preferences(self._analysis_document)
         self.show_view(self.mode, persist=False)
         self._sync_auto_refresh()
         self._restoring = False
@@ -701,6 +676,23 @@ class GalleryPage(QObject):
         self.dimensions = self._widget("galleryDimensionsFilter", QComboBox)
         self.ratio = self._widget("galleryRatioFilter", QComboBox)
         self.sort = self._widget("gallerySortFilter", QComboBox)
+        self.fidelity = self._widget("galleryFidelityFilter", QComboBox)
+        self.quality = self._widget("galleryQualityFilter", QComboBox)
+        for dimension in ("fidelity", "quality"):
+            combo = getattr(self, dimension)
+            for value in RATING_FILTERS:
+                letter = "F" if dimension == "fidelity" else "Q"  # short labels keep the filter bar from squeezing
+                label = (
+                    f"Any {letter}"
+                    if not value
+                    else f"{letter} · {value}/5"
+                    if value.isdigit()
+                    else f"{letter} · {value}"
+                )
+                combo.addItem(label, value)
+            combo.setToolTip(f"{dimension.capitalize()} rating filter ({letter} = {dimension}).")
+            combo.setAccessibleName(f"{dimension.capitalize()} rating filter")
+            combo.currentIndexChanged.connect(self._filter_edited)
 
         for control in (
             self.prompt,
@@ -747,9 +739,12 @@ class GalleryPage(QObject):
 
     def _setup_views(self) -> None:
         self.modes: dict[str, QWidget] = {}
+        self._widget("galleryInspectBack", QPushButton).clicked.connect(self.end_inspection)
+        self._widget("galleryInspectBar").layout().setStretch(0, 1)
+        self._widget("galleryInspectBack").setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.mode_buttons = QButtonGroup(self)
         self.mode_buttons.setExclusive(True)
-        for mode in ("Grid", "List", "Detail"):
+        for mode in ("Grid", "List", "Detail", "Analysis"):
             button = self._widget(f"gallery{mode}Button", QPushButton)
             self.mode_buttons.addButton(button)
             button.clicked.connect(lambda checked=False, name=mode: self.show_view(name))
@@ -1417,11 +1412,15 @@ class GalleryPage(QObject):
         self.dimensions.setCurrentText(str(dimensions or "Any size"))
         self.ratio.setCurrentText(str(filters.get("ratio", stored_query.ratio or "Any ratio")))
         self.sort.setCurrentText(str(filters.get("sort", SORT_NAMES.get(stored_query.sort, "Newest first"))))
+        self.fidelity.setCurrentIndex(max(0, self.fidelity.findData(stored_query.fidelity)))
+        self.quality.setCurrentIndex(max(0, self.quality.findData(stored_query.quality)))
+        analysis = document.get("analysis")
+        self._analysis_document = analysis if isinstance(analysis, dict) else {}
         self.mode = str(document.get("view", "Grid"))
         if self.mode not in self.modes:
             self.mode = "Grid"
         self._restore_thumbnail_percents(document)
-        self.slider.setValue(self._thumbnail_percents[self.mode])
+        self.slider.setValue(self._thumbnail_percents.get(self.mode, 100))
         selected = document.get("selected")
         self.selected_id = selected if isinstance(selected, str) and selected else None
         auto = bool(document.get("auto_refresh", True))
@@ -1477,6 +1476,11 @@ class GalleryPage(QObject):
             self._auto_refresh_tick()
         if returning and self.mode == "Detail" and self.video_player.autoplay and not self.video_player.playing:
             self._play_video()
+        if active and self.mode == "Analysis" and self.explorer is not None:
+            if returning:
+                self.explorer.entered()
+            else:
+                self.explorer.page_shown()
         if active and self._pending_page_jump is not None:
             self._pending_jump_timer.start()
 
@@ -1759,7 +1763,12 @@ class GalleryPage(QObject):
     def _date_query(self) -> tuple[str | None, str | None]:
         return _date_bounds(self.date_filter.currentText())
 
-    def _query(self, *, offset: int | None = None) -> GalleryQuery:
+    def _query(self, *, offset: int | None = None, inspect: bool = True) -> GalleryQuery:
+        if self._inspect is not None and inspect:
+            # Analysis drill-down: exactly the saved outputs behind the selected bar, point or cell.
+            return GalleryQuery(
+                identities=self._inspect[0], offset=self.offset if offset is None else offset, limit=_read_limit()
+            )
         since, until = self._date_query()
         dimensions_text = self.dimensions.currentText().strip()
         width = height = None
@@ -1792,6 +1801,8 @@ class GalleryPage(QObject):
             sort=sort,
             offset=self.offset if offset is None else offset,
             limit=_read_limit(),
+            fidelity=self.fidelity.currentData() or "",
+            quality=self.quality.currentData() or "",
         )
 
     def refresh(self, *, reset: bool = False, preserve: bool = True, trigger: str = "refresh") -> None:
@@ -1929,6 +1940,11 @@ class GalleryPage(QObject):
             try:
                 return await work()
             except PersistenceError as live_error:
+                if query.fidelity or query.quality:
+                    raise PersistenceError(
+                        "Live rating filters are unavailable. Clear both rating filters to browse a snapshot, "
+                        "or retry live refresh."
+                    ) from live_error
                 if trigger == "open-output":
                     raise  # an explicit identity handoff needs fresh committed authority, not a browsing snapshot
                 cause = live_error.__cause__ or live_error
@@ -2244,6 +2260,8 @@ class GalleryPage(QObject):
             combo.addItems(values)
             combo.setCurrentText(current or placeholder)
             combo.blockSignals(False)
+        if self.explorer is not None and self.mode == "Analysis":
+            self.explorer.page_shown()
 
     def _set_grid_message(self, text: str) -> None:
         """Show one wrapped status line in place of Grid cards."""
@@ -3972,6 +3990,9 @@ class GalleryPage(QObject):
         self._cancel_open_output()
         if self.runner.closed or not self._active:
             return
+        if self._inspect is not None:  # an Analysis inspection would hide every output outside its set
+            self._inspect = None
+            self._sync_inspection()
         self.filter_timer.stop()
         self._pending_refresh = None
         self._pending_jump_timer.stop()
@@ -3984,6 +4005,8 @@ class GalleryPage(QObject):
             (self.date_filter, "All time"),
             (self.dimensions, "Any size"),
             (self.ratio, "Any ratio"),
+            (self.fidelity, "Any F"),
+            (self.quality, "Any Q"),
         )
         for widget, value in defaults:
             blocked = widget.blockSignals(True)
@@ -4035,20 +4058,47 @@ class GalleryPage(QObject):
             return
         self._submit_query(query, anchor=self._open_request, target_count=PAGE_SIZE, trigger="open-output")
 
-    def show_view(self, mode: str, *, persist: bool = True) -> None:
+    def show_view(self, mode: str, *, persist: bool = True, entering: bool = True) -> None:
+        """``entering`` False (Back from an inspection) shows Analysis without analyzing again."""
         entering_detail = mode == "Detail" and self.mode != "Detail"
+        was_analysis = self.mode == "Analysis"
         if mode != "Detail" and self.slideshow.active:
             self.slideshow.stop()
         if mode != "Detail" and self.video_player.playing:
             self.video_player.release(show_play=True)
         if mode not in self.modes:
             return
+        if mode == "Analysis" and self._inspect is not None:
+            entering = False
+            self._inspect = None  # leaving an inspection by the mode button ends it; the analysis keeps its result
+            self._sync_inspection()
+            self.refresh(reset=True, preserve=False, trigger="filter")
         if mode != self.mode:
             self._prefetch_zone_hint = None
         self.mode = mode
-        self.slider.setValue(self._thumbnail_percents[mode])
         self.stack.setCurrentWidget(self.modes[mode])
         self._widget(f"gallery{mode}Button", QPushButton).setChecked(True)
+        analysis = mode == "Analysis"
+        self._widget("galleryNavigationRow").setVisible(not analysis and self._inspect is None)
+        for name in (
+            "gallerySelectionBar",
+            "galleryPagerBar",
+            "galleryThumbnailSizeLabel",
+            "galleryThumbnailSizeSlider",
+            "galleryThumbnailSizeValue",
+        ):
+            self._widget(name).setVisible(not analysis)
+        self._widget("galleryHeaderSpacer").setVisible(analysis)  # keeps Live and the buttons on the right
+        if analysis:
+            if entering and was_analysis is False:
+                self.explorer.entered()
+            else:
+                self.explorer.page_shown()
+            self.canvas_loading.ensure_front()
+            if persist:
+                self._schedule_save()
+            return
+        self.slider.setValue(self._thumbnail_percents[mode])
         if mode == "Detail":
             selected = next((item for item in self.items if item.identity == self.selected_id), None)
             if selected is None and self.items:
@@ -4082,6 +4132,30 @@ class GalleryPage(QObject):
         if persist:
             self._schedule_save()
 
+    def inspect_identities(self, identities: tuple[str, ...], label: str) -> None:
+        """Show exactly these saved outputs in Grid; Back returns to the unchanged Analysis result."""
+        self._inspect = (tuple(identities), label)
+        self._sync_inspection()
+        self.show_view("Grid", persist=False)
+        self.refresh(reset=True, preserve=False, trigger="filter")
+
+    def end_inspection(self) -> None:
+        self._inspect = None
+        self._sync_inspection()
+        self.refresh(reset=True, preserve=False, trigger="filter")
+        self.show_view("Analysis", persist=False, entering=False)
+
+    def _sync_inspection(self) -> None:
+        inspecting = self._inspect is not None
+        bar = self._widget("galleryInspectBar")
+        bar.setVisible(inspecting)
+        if inspecting:
+            count, label = len(self._inspect[0]), self._inspect[1]
+            self._widget("galleryInspectLabel", QLabel).setText(
+                f"Inspecting {count:,} saved image{'s' if count != 1 else ''} from Analysis: {label}"
+            )
+        self._widget("galleryNavigationRow").setVisible(not inspecting and self.mode != "Analysis")
+
     def _focus_grid_origin(self, button: QPushButton) -> None:
         if self.runner.closed:
             return
@@ -4098,6 +4172,8 @@ class GalleryPage(QObject):
         return max(1, round(STANDARD_THUMBNAIL_PX * scale_percent / 100))
 
     def _density_changed(self, *_args) -> None:
+        if self.mode not in self._thumbnail_percents:
+            return
         scale_percent = self.slider.value()
         self._thumbnail_percents[self.mode] = scale_percent
         self._widget("galleryThumbnailSizeValue", QLabel).setText(f"{scale_percent}%")
@@ -4811,11 +4887,12 @@ class GalleryPage(QObject):
 
     def _state_document(self) -> dict:
         try:
-            query = self._query(offset=self.offset)
+            # A temporary Analysis drill-down never overwrites the saved Gallery filters.
+            query = self._query(offset=self.offset, inspect=False)
         except ValidationError:
             query = GalleryQuery(offset=self.offset, limit=_read_limit())
         return {
-            "query": asdict(query),
+            "query": {k: v for k, v in asdict(query).items() if k not in ("models", "identities")},
             "filters": {
                 "prompt": self.prompt.text(),
                 "model": self.model.currentText(),
@@ -4826,6 +4903,7 @@ class GalleryPage(QObject):
                 "sort": self.sort.currentText(),
             },
             "view": self.mode,
+            "analysis": self.explorer.preferences() if self.explorer is not None else self._analysis_document,
             "thumbnail_scale_percents": dict(self._thumbnail_percents),
             "slideshow": self.slideshow.preferences(),
             "video_autoplay": self.video_player.autoplay,
