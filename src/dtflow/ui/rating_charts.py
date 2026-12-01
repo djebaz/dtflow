@@ -66,6 +66,7 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         return
     stops = shades(kind)
     x = rect.left()
+    last_poor = 2 if counts[2] else 1  # the segment before the poor/other boundary
     for level in (1, 2, 3, 4, 5):
         width = rect.width() * counts[level] / total
         if width <= 0:
@@ -76,7 +77,7 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         x += width
         if x < rect.right() - 1:  # dimmed separator; stronger between poor (1-2★) and the rest
             painter.setBrush(shade.darker(160))
-            thick = 2.0 if level == 2 else 1.0
+            thick = 2.0 if level == last_poor else 1.0
             painter.drawRect(QRectF(x - thick / 2, rect.top(), thick, rect.height()))
 
 
