@@ -391,9 +391,9 @@ class RatingExplorer(QObject):
             "diagonal (Single) counts outputs with exactly that one LoRA. Dark cells: fewer rated outputs than the minimum.",
         )
         right = self._card("Exact combinations (with weights)", self.combos)
-        body = QHBoxLayout()
-        body.addWidget(left, 3)
-        body.addWidget(right, 2)
+        body = QVBoxLayout()  # the matrix gets the full width; the list sits below it
+        body.addWidget(left)
+        body.addWidget(right)
         return self._scroll(self._toolbar(("Metric", self.metric)), body)
 
     def _page_terms(self):
