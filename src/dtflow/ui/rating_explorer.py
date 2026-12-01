@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QFile, QIODevice, QModelIndex, QObject, Qt
+from PySide6.QtCore import QAbstractTableModel, QEvent, QFile, QIODevice, QObject, Qt
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QComboBox, QHeaderView, QLabel, QPushButton, QTableView
 
@@ -28,17 +28,19 @@ class ComparisonModel(QAbstractTableModel):
     def __init__(self, parent):
         super().__init__(parent)
         self.rows = ()
+        self.controlled = ""
 
-    def replace(self, rows):
+    def replace(self, rows, controlled=""):
         self.beginResetModel()
         self.rows = rows
+        self.controlled = controlled
         self.endResetModel()
 
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
+    def rowCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.rows)
 
-    def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.HEADERS)
+    def columnCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.HEADERS)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
@@ -59,7 +61,9 @@ class ComparisonModel(QAbstractTableModel):
                 " · ".join(str(n) for n in row.quality[1:]),
                 f"{row.adherence[0]} / {row.quality[0]}",
                 str(row.missing_metadata),
-                "Sparse (<10 rated)" if sparse else "Observational",
+                "Sparse (<10 rated)"
+                if sparse
+                else (f"Controlled ({self.controlled})" if self.controlled else "Observational"),
             )
             if role == Qt.ItemDataRole.ToolTipRole and index.column() in (3, 4):
                 counts = row.adherence if index.column() == 3 else row.quality
@@ -155,7 +159,7 @@ class RatingExplorer(QObject):
             if error is not None:
                 self.status.setText("Comparisons unavailable. No complete result was produced; refresh to retry.")
                 return
-            self.model.replace(report.rows)
+            self.model.replace(report.rows, report.controlled_basis)
             timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
             text = (
                 f"As of {timestamp}: {report.scanned:,} saved still-image outputs analyzed across the current filters "

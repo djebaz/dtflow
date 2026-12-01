@@ -1482,7 +1482,8 @@ class GalleryPage(QObject):
         returning = active and not self._active
         self._active = active
         if not active:
-            self.explorer.invalidate("Navigation changed. Refresh comparisons when returning to Images.")
+            if self.explorer is not None:
+                self.explorer.invalidate("Navigation changed. Refresh comparisons when returning to Images.")
             self.video_player.release(show_play=True)
             self.slideshow.stop()
             self._cancel_open_output()
@@ -2050,7 +2051,8 @@ class GalleryPage(QObject):
         if error is not None:
             if opening:
                 self._open_output_failed("query_failed")
-            self.explorer.invalidate("Live Gallery read failed. Retry refresh before comparing ratings.")
+            if self.explorer is not None:
+                self.explorer.invalidate("Live Gallery read failed. Retry refresh before comparing ratings.")
             # Auto-refresh retries every few seconds; report a failure streak once.
             detail = str(error) if isinstance(error, PersistenceError) else type(error).__name__
             (log.debug if self._refresh_failing else log.warning)("gallery refresh failed reason=%s", detail)
@@ -2100,7 +2102,8 @@ class GalleryPage(QObject):
                 self._snapshot_live_since = now
         self._snapshot_at = page.snapshot_at
         if self._snapshot_at:
-            self.explorer.invalidate("Comparisons require live ratings; the browsing snapshot has no rating data.")
+            if self.explorer is not None:
+                self.explorer.invalidate("Comparisons require live ratings; the browsing snapshot has no rating data.")
         self._sync_snapshot_warning()
         status = self._widget("gallerySnapshotStatus", QLabel)
         status.setVisible(bool(self._snapshot_at))

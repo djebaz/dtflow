@@ -14,6 +14,7 @@ from dtflow.services.gallery import item_from_record, load_detail, safe_metadata
 
 MAX_OUTPUTS = 2000
 MAX_GROUPS = 300
+CONTROL_FIELDS = ("prompt", "negative_prompt", "seed", "width_px", "height_px")
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_METADATA_BYTES = 16 * 1024 * 1024
 SECONDS = 15
@@ -59,6 +60,7 @@ def _analyze(state, query, mode, cancelled):
         except (PersistenceError, sqlite3.Error, OSError, ValueError):
             trigger_unavailable = True
     groups, metadata_bytes, scanned, missing = {}, 0, 0, 0
+    signatures = set()
     for row in records:
         if cancelled.is_set():
             raise AnalysisCancelled
@@ -89,6 +91,7 @@ def _analyze(state, query, mode, cancelled):
             partial = f"Group limit ({MAX_GROUPS}); remaining matches were not analyzed."
             break
         scanned += 1
+        signatures.add(tuple(json.dumps(request.get(k), sort_keys=True) for k in CONTROL_FIELDS))
         missing += unavailable
         for key in keys:
             group = groups.setdefault(key, [0, set(), [0] * 6, [0] * 6, 0])
@@ -102,4 +105,5 @@ def _analyze(state, query, mode, cancelled):
         ComparisonRow(bounded_label(key), data[0], len(data[1]), tuple(data[2]), tuple(data[3]), data[4])
         for key, data in sorted(groups.items(), key=lambda pair: (-pair[1][0], pair[0]))
     )
-    return RatingReport(rows, scanned, missing, partial, trigger_unavailable)
+    controlled = "same prompt, negative prompt, seed and size" if len(signatures) == 1 and len(rows) > 1 else ""
+    return RatingReport(rows, scanned, missing, partial, trigger_unavailable, controlled)

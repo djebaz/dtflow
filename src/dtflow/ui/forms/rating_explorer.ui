@@ -21,7 +21,7 @@
     <item><widget class="QPushButton" name="comparisonCancel"><property name="text"><string>Cancel</string></property><property name="enabled"><bool>false</bool></property></widget></item>
    </layout></item>
    <item><widget class="QLabel" name="comparisonCaveat">
-    <property name="text"><string>Descriptive associations, not controlled comparisons or recommendations. 1 = Very poor … 5 = Very good; unrated is separate. Outputs from one attempt are not independent experiments.</string></property>
+    <property name="text"><string>Descriptive associations, not recommendations. Rows are marked Controlled only when every analyzed output shares the same prompt, negative prompt, seed and size; otherwise they are observational. 1 = Very poor … 5 = Very good; unrated is separate. Outputs from one attempt are not independent experiments.</string></property>
     <property name="wordWrap"><bool>true</bool></property>
     <property name="textRole" stdset="0"><string>supporting</string></property>
    </widget></item>

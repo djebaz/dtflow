@@ -15,4 +15,13 @@ Build on #653 and merged PR #658. Keep both five-level ratings independent. Reus
 
 The first comment on #654 owns AC-1–AC-8; copy it unchanged into the draft PR. AC-1–AC-4 are Must. New five-level semantics follow owner-approved #653 deviations. Every runtime criterion remains unverified until eligible GitHub CI and/or owner smoke supplies applicable evidence.
 
-Implementation status: plan recorded; implementation pending. Development agents will not add, modify or execute tests or render fixtures. Only source inspection, syntax/import/configuration checks, Designer compilation and lint are permitted locally. Runtime, native Windows/DPI and packaged acceptance remain separate.
+Implementation status: implemented in PR #659. Gallery rating filters (`GalleryQuery.adherence/quality`, applied through one shared clause builder), the pure grouping core (`core/rating_analysis.py`), the read-only worker (`services/rating_analysis.py`), the optional panel in Images (`ui/rating_explorer.py`) and the CLI flags `gallery list -a/-q` exist. Worker limits: 2000 outputs, 8 MiB request bytes, 16 MiB sidecar metadata, 300 groups and 15 s, with cooperative cancel; any limit hit is shown as a partial result.
+
+Decisions made while implementing:
+
+- Recorded trigger prefixes are stored joined by `|`; analysis splits them before matching.
+- Trigger metadata: no record for the exact LoRA content is "unknown"; a record with an empty trigger list is "No triggers recorded (known)".
+- A result is marked Controlled only when every analyzed output shares prompt, negative prompt, seed and size and there are at least two groups; otherwise rows read Observational, and rows with fewer than 10 rated outputs read Sparse.
+- Trigger classification uses current LoRA metadata, so re-preparing a LoRA later changes past results (disclosed in the panel).
+
+Development agents did not add, modify or execute tests or render fixtures. Runtime, native Windows/DPI and packaged acceptance remain separate and need owner smoke or CI.

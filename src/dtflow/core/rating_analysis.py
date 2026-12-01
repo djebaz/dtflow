@@ -43,6 +43,9 @@ class RatingReport:
     missing_metadata: int
     partial: str = ""
     trigger_metadata_unavailable: bool = False
+    # Non-empty when every analyzed output shares one prompt, negative prompt, seed and size, so groups differ only
+    # in the compared setting (and anything tied to it). Otherwise comparisons are observational.
+    controlled_basis: str = ""
 
 
 def group_path(text: str) -> str:
@@ -71,8 +74,11 @@ def _label(value: str) -> str:
 
 def trigger_use(prompt: str | None, words: str | None) -> str:
     """Conservative literal phrase matching; explicit (phrase:number) is the only weighted grammar here."""
-    if not words or not words.strip():
+    if words is None:
         return "Unknown trigger metadata"
+    if not words.strip():
+        # A record exists for this exact content and lists no trigger words: known absent, not unknown.
+        return "No triggers recorded (known)"
     if not isinstance(prompt, str):
         return "Unknown prompt"
     phrases = tuple(word.strip() for word in words.split(",") if word.strip())
@@ -106,7 +112,13 @@ def comparison_keys(request: dict, effective: dict, output: dict, mode: str, tri
         ]
         if not prefixes:
             return ("Unknown recorded prefixes",)
-        return tuple(_label("Recorded prefix · " + trigger_use(request.get("prompt"), p)) for p in prefixes)
+        # preflight records several prefixes joined by "|"; trigger_use expects a comma list.
+        phrases = [part.strip() for p in prefixes for part in p.split("|") if part.strip()]
+        if not phrases:
+            return ("No prefixes recorded",)
+        return tuple(
+            dict.fromkeys(_label("Recorded prefix · " + trigger_use(request.get("prompt"), ph)) for ph in phrases)
+        )
     if mode.startswith(("request.", "effective.", "output.")):
         value = {"request": request, "effective": effective, "output": output}
         for part in mode.split("."):

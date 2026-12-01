@@ -389,6 +389,12 @@ In a Generate batch, click **Rate** on a saved image tile, or focus the grid and
 
 Both ratings are optional. Rating controls are available during manual review of saved images. During F6 playback the same rating controls appear at the top of the right-hand information panel. Video posters, interim previews and the read-only Gallery snapshot hide the controls. Ratings are kept locally in DTFlow's execution database.
 
+### Filter and compare ratings (#654)
+
+Images has two independent rating filters, **Adherence** and **Quality**, each set to Any, Unrated, Rated or 1–5. They apply to the count, paging, bulk actions and the F6 Rate lookup, are saved with the other filters and reset by clear filters. The read-only browsing snapshot has no ratings, so with a rating filter active DTFlow refuses it instead of treating missing ratings as unrated.
+
+The optional comparison panel in Images groups the current filter's saved still images by model, LoRA, exact LoRA combination, LoRA weight range, trigger use, recorded trigger prefixes or any scalar `request.`, `effective.` or `output.` path you type. Each row shows outputs, distinct attempts, separate adherence and quality counts for 1–5, unrated counts and sidecars that could not be read. Nothing runs until you click Refresh, and Cancel stops it. The scan covers at most 2000 outputs and 300 groups within 15 s, and a limit that is hit is shown as PARTIAL. Rows with fewer than 10 rated outputs read Sparse. Rows read Controlled only when every analyzed output shares the same prompt, negative prompt, seed and size; otherwise they read Observational. Trigger results use the LoRA's current metadata: no stored record is Unknown, an empty trigger list is known absent, and only explicit `(phrase:number)` emphasis is classified. From the CLI, `gallery list -a` and `-q` filter by the two ratings.
+
 ### Video playback in Images Detail
 
 Saved video outputs open in the existing Images Detail viewer. Click the **Play** button or anywhere on the video poster to start; click the playing video to pause or resume. A single compact row contains Play/Pause, elapsed/total time, the expanding seek bar, Mute, Restart, **Autoplay**, and Close. The seek bar has a blue playhead-shaped marker; drag it to seek. **Close** returns to the poster, and **Open video in player** is the fallback if in-app decoding fails. Video cards in Grid/List and the Detail filmstrip display duration badges; Detail also shows available saved/probed media facts.

@@ -24,5 +24,7 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 ## Release audit
 
-- PRs: [#658](https://github.com/djebaz/dtflow/pull/658).
-- Scope: Manual per-output image ratings.
+- Images can filter saved images by instruction adherence and image quality independently (any, unrated, rated or 1–5), and `dtflow gallery list` accepts `-a/--adherence` and `-q/--quality`. An optional comparison panel groups rated images by model, LoRA, LoRA combination and weight range, trigger use or any recorded setting, with separate rating counts. Results are descriptive and marked Sparse, Observational or Controlled. ([#654](https://github.com/djebaz/dtflow/issues/654))
+
+- PRs: [#658](https://github.com/djebaz/dtflow/pull/658), [#659](https://github.com/djebaz/dtflow/pull/659).
+- Scope: Manual per-output image ratings; rating filters and exploration.
