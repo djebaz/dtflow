@@ -76,15 +76,8 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         painter.setBrush(shade)
         painter.drawRect(QRectF(x, rect.top(), width, rect.height()))
         x += width
-        if (
-            x < rect.right() - 1
-        ):  # dark thin separator; a bright one in the dimension colour between poor (1-2★) and the rest
-            tone = (
-                (stops[4].lighter(160) if not grey else QColor(colors["text"]))
-                if level == last_poor
-                else shade.darker(300)
-            )
-            separators.append((x, tone))
+        if level == last_poor and x < rect.right() - 1:  # the only separator: bright, in the dimension colour
+            separators.append((x, QColor(colors["text"]) if grey else stops[4].lighter(160)))
     for edge, tone in separators:  # drawn last so the next segment never covers them
         painter.setBrush(tone)
         painter.drawRect(QRectF(round(edge) - 0.5, rect.top(), 1.0, rect.height()))
