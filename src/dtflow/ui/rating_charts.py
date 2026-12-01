@@ -56,6 +56,12 @@ def _text_on(color: QColor) -> QColor:
     return QColor("#ffffff") if color.lightness() < 170 else QColor("#1f1f1f")
 
 
+def _soft(color: QColor) -> QColor:
+    """The dimension colour desaturated and lightened: the pale marker between poor and other ratings."""
+    hue, saturation, _lightness, _alpha = color.getHslF()
+    return QColor.fromHslF(max(hue, 0.0), saturation * 0.45, 0.78)
+
+
 def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, kind: str = "Adherence") -> None:
     """Normalized five-level stacked bar of rated outputs; neutral grey when the sample is insufficient."""
     total = sum(counts[1:])
@@ -77,7 +83,7 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         painter.drawRect(QRectF(x, rect.top(), width, rect.height()))
         x += width
         if level == last_poor and x < rect.right() - 1:  # the only separator: bright, in the dimension colour
-            separators.append((x, QColor(colors["text"]) if grey else stops[4].lighter(160)))
+            separators.append((x, QColor(colors["text"]) if grey else _soft(stops[4])))
     for edge, tone in separators:  # drawn last so the next segment never covers them
         painter.setBrush(tone)
         painter.drawRect(QRectF(round(edge) - 0.5, rect.top(), 1.0, rect.height()))
