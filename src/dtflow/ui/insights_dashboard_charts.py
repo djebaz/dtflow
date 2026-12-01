@@ -160,13 +160,14 @@ class RatingHistogram(QWidget):
 
 
 class WeightRangeComparison(_Hit):
-    """Readable ranked LoRA recommendations with secondary context and a shared weight axis."""
+    """Responsive recommendation cards; blue best, red poor, neutral observed weights."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows = ()
         tokens = load_tokens()
         self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
+        self._radius = int(tokens["size.panelRadius"].removesuffix("px"))
         self._heading = QFont(self.font())
         self._heading.setPointSizeF(float(tokens["type.analyticsHeading"].removesuffix("pt")))
         self._heading.setWeight(QFont.Weight(int(tokens["type.weightStrong"])))
@@ -177,27 +178,48 @@ class WeightRangeComparison(_Hit):
         self._small.setPointSizeF(float(tokens["type.small"].removesuffix("pt")))
         self._fidelity = QColor(tokens["color.ratingFidelitySplit"])
         self._quality = QColor(tokens["color.ratingQualitySplit"])
+        self._poor = QColor(tokens["color.error"])
         self.setAccessibleName("Top performing LoRAs")
 
     def set_rows(self, rows):
-        # (key, name, context, low, high, F, Q, ranking evidence, tooltip)
+        # key, name, context, best bounds, observed marks, poor runs,
+        # supported count, F, Q, ranking evidence, tooltip
         self.rows = tuple(rows)
-        self.setMinimumHeight(self._header_height() + max(1, len(self.rows)) * self._row_height())
-        self.updateGeometry()
+        self._fit()
         self.update()
+
+    def _columns(self):
+        return min(4, max(1, (self.width() + self._gutter) // (300 + self._gutter)))
+
+    def _card_height(self):
+        return (
+            QFontMetrics(self._heading).height()
+            + 2 * QFontMetrics(self._metric).height()
+            + 6 * QFontMetrics(self._small).height()
+            + 5 * self._gutter
+        )
+
+    def _fit(self):
+        count = max(1, math.ceil(len(self.rows) / self._columns()))
+        height = count * self._card_height() + (count + 1) * self._gutter
+        if self.minimumHeight() != height:
+            self.setMinimumHeight(height)
+            self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
 
     def keys(self):
         return [row[0] for row in self.rows]
 
-    def _header_height(self):
-        return QFontMetrics(self._small).height() + self._gutter
-
-    def _row_height(self):
-        return QFontMetrics(self._heading).height() + 2 * QFontMetrics(self._small).height() + 3 * self._gutter
-
     def _rects(self):
+        g, columns = self._gutter, self._columns()
+        width = max(1, (self.width() - (columns + 1) * g) / columns)
+        height = self._card_height()
         for i, row in enumerate(self.rows):
-            yield QRectF(0, self._header_height() + i * self._row_height(), self.width(), self._row_height()), row
+            y, x = divmod(i, columns)
+            yield QRectF(g + x * (width + g), g + y * (height + g), width, height), row
 
     def rect_of(self, key):
         return next((rect for rect, row in self._rects() if row[0] == key), None)
@@ -213,18 +235,9 @@ class WeightRangeComparison(_Hit):
             painter.setPen(colors["secondary"])
             painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "No supported weight observations")
             return
-        low = min(row[3] for row in self.rows)
-        high = max(row[4] for row in self.rows)
         small = QFontMetrics(self._small).height()
         heading = QFontMetrics(self._heading).height()
-        # The name owns the largest column; exact values remain visible without interpreting the scale.
-        name_end = self.width() * 0.39
-        weight_end = self.width() * 0.59
-        axis_left, axis_right = weight_end + g, self.width() * 0.79 - g
-        score_left = self.width() * 0.79 + g
-
-        def x(value):
-            return axis_left + (axis_right - axis_left) * ((value - low) / (high - low) if high != low else 0.5)
+        metric = QFontMetrics(self._metric).height()
 
         def text(value, rect, font, color, align=Qt.AlignmentFlag.AlignLeft):
             painter.setFont(font)
@@ -232,38 +245,68 @@ class WeightRangeComparison(_Hit):
             label = QFontMetrics(font).elidedText(str(value), Qt.TextElideMode.ElideRight, max(0, int(rect.width())))
             painter.drawText(rect, align | Qt.AlignmentFlag.AlignVCenter, label)
 
-        text("LoRA", QRectF(g, 0, name_end - 2 * g, small), self._small, colors["secondary"])
-        text("Observed weight", QRectF(name_end, 0, weight_end - name_end, small), self._small, colors["secondary"])
-        text("Ratings", QRectF(score_left, 0, self.width() - score_left - g, small), self._small, colors["secondary"])
-        for value in (low, high) if high != low else (low,):
-            text(f"{value:g}", QRectF(x(value) - 25, 0, 50, small), self._small, colors["secondary"],
-                 Qt.AlignmentFlag.AlignHCenter)
-        for i, (rect, (key, name, context, lo, hi, f, q, evidence, _tip)) in enumerate(self._rects(), 1):
-            if key is not None and key == self.current:
-                painter.fillRect(rect.adjusted(1, 0, -1, 0), colors["selection"])
-            painter.setPen(QPen(colors["border"], 1))
-            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        for i, (rect, row) in enumerate(self._rects(), 1):
+            key, name, context, lo, hi, marks, poor_runs, supported, f, q, evidence, _tip = row
+            selected = key is not None and key == self.current
+            painter.setBrush(colors["selection"] if selected else colors["surface"])
+            painter.setPen(QPen(colors["focus"] if selected else colors["borderStrong"], 1))
+            painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), self._radius, self._radius)
+            left, right = rect.left() + g, rect.right() - g
+            width = right - left
             top = rect.top() + g
-            text(f"{i}. {name}", QRectF(g, top, name_end - 2 * g, heading), self._heading, colors["text"])
-            text(context, QRectF(g, top + heading, name_end - 2 * g, small), self._small, colors["secondary"])
-            weight = f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}"
-            text(weight, QRectF(name_end, top, weight_end - name_end - g, heading), self._metric, colors["text"])
-            text("Single observed value" if lo == hi else "Supported range",
-                 QRectF(name_end, top + heading, weight_end - name_end - g, small), self._small, colors["secondary"])
-            y = top + heading / 2
-            painter.setPen(QPen(colors["borderStrong"], 2))
-            painter.drawLine(QPointF(axis_left, y), QPointF(axis_right, y))
-            painter.setPen(QPen(colors["accent"], 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawLine(QPointF(x(lo), y), QPointF(x(hi), y))
-            painter.setBrush(colors["accent"])
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(QPointF(x(lo), y), 3, 3)
-            painter.drawEllipse(QPointF(x(hi), y), 3, 3)
-            score_width = (self.width() - score_left - g) / 2
-            text(f"F {f}", QRectF(score_left, top, score_width, heading), self._metric, self._fidelity)
-            text(f"Q {q}", QRectF(score_left + score_width, top, score_width, heading), self._metric, self._quality)
-            text(evidence, QRectF(score_left, top + heading, 2 * score_width, 2 * small),
-                 self._small, colors["secondary"])
+
+            def line(value, height, font, color):
+                nonlocal top
+                text(value, QRectF(left, top, width, height), font, color)
+                top += height
+
+            line(f"{i}. {name}", heading, self._heading, colors["text"])
+            line(context, small, self._small, colors["secondary"])
+            top += g
+            if len(marks) == 1:
+                label = "Only observed weight"
+            elif supported == 1:
+                label = "Only sufficiently rated weight"
+            else:
+                label = "Best observed weight" if lo == hi else "Supported best range"
+            line(label, small, self._small, colors["secondary"])
+            line(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}", metric, self._metric, colors["text"])
+            low, high = marks[0][0], marks[-1][0]
+
+            def x(value):
+                return left + 4 + max(1, width - 8) * ((value - low) / (high - low) if high != low else 0.5)
+
+            y = top + g
+            painter.setPen(QPen(colors["borderStrong"], 1))
+            painter.drawLine(QPointF(x(low), y), QPointF(x(high), y))
+
+            def zone(first, last, color):
+                painter.setPen(QPen(color, 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPointF(x(first), y), QPointF(x(last), y))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                painter.drawEllipse(QPointF(x(first), y), 3, 3)
+                painter.drawEllipse(QPointF(x(last), y), 3, 3)
+
+            for first, last in poor_runs:
+                zone(first, last, self._poor)
+            for value, state in marks:
+                painter.setPen(QPen(colors["secondary"] if state == "unknown" else colors["text"], 1))
+                painter.setBrush(Qt.BrushStyle.NoBrush if state == "unknown" else colors["secondary"])
+                if state != "poor":
+                    painter.drawEllipse(QPointF(x(value), y), 2, 2)
+            zone(lo, hi, colors["accent"])
+            top += 2 * g
+            line(f"Observed: {low:g}–{high:g}" if low != high else f"Observed: {low:g}",
+                 small, self._small, colors["secondary"])
+            text(f"F {f}", QRectF(left, top, width / 2, metric), self._metric, self._fidelity)
+            text(f"Q {q}", QRectF(left + width / 2, top, width / 2, metric), self._metric, self._quality)
+            top += metric
+            line(evidence, small, self._small, colors["secondary"])
+            line(f"{len(marks)} observed · {supported} sufficiently rated", small, self._small, colors["secondary"])
+            poor_text = ", ".join(f"{a:g}" if a == b else f"{a:g}–{b:g}" for a, b in poor_runs)
+            line(f"Poor (≤2★): {poor_text}" if poor_text else "No supported poor weights",
+                 small, self._small, self._poor if poor_text else colors["secondary"])
 
 
 class MeanRatingComparison(BarTable):

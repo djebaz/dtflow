@@ -176,7 +176,11 @@ def populate(root):
     ranges.set_rows(
         (
             ("preview", "weight", name), name, "Example checkpoint · txt2img · DT+",
-            lo, hi, f, q, f"Rated F / Q {counts}", f"{name} · {lo:g}–{hi:g} · F {f} · Q {q}",
+            lo, hi,
+            tuple((x, "poor" if x <= 0.3 else "unknown" if x == 1.2 else "rated")
+                  for x in sorted({0.2, 0.3, lo, hi, 1.0, 1.2})),
+            ((0.2, 0.3),), len({0.2, 0.3, lo, hi, 1.0}),
+            f, q, f"Rated F / Q {counts}", f"{name} · {lo:g}–{hi:g} · F {f} · Q {q}",
         )
         for name, lo, hi, f, q, counts in range_rows
     )

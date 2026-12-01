@@ -245,6 +245,7 @@ class InsightsOverview(QObject):
                     setting.key, display_label(setting.name),
                     f"{setting.context[0]} · {setting.context[2]} · {setting.context[1]}",
                     setting.values[0], setting.values[-1],
+                    setting.weight_marks, setting.poor_weight_runs, setting.supported_values,
                     self._mean(setting.evidence.group.f), self._mean(setting.evidence.group.q),
                     (
                         f"Balanced {_number(setting.evidence.balanced)} · n={setting.evidence.paired:,}"

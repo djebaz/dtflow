@@ -50,6 +50,9 @@ class Setting:
     duration_bounds: tuple = ()
     best_f: float | None = None
     best_q: float | None = None
+    supported_values: int = 0
+    weight_marks: tuple = ()
+    poor_weight_runs: tuple = ()
 
     @property
     def key(self) -> tuple:
@@ -261,8 +264,34 @@ def _numeric(points: dict, feature: str, scoped: tuple, name: str, metric: str, 
     values = tuple(row.values[0] for row in chosen)
     selected = [record for x in values for record in points[x]]
     note = "Supported observed values only; no interpolation."
-    if not enough or len(values) == 1:
-        note = "Fixed observed setting; insufficient supported variation to infer an optimum."
+    if len(rows) == 1:
+        note = "Only one weight or parameter value observed in this context."
+    elif len(supported) == 1:
+        note = "Only one observed value meets the minimum rated sample count."
+    elif len(values) == 1:
+        note = "Best observed value; no supported neighbouring range."
+    # A poor zone requires actual supported mean ratings of at most two stars.
+    # Do not mark merely suboptimal or unrated observations as poor.
+    weight_marks, poor_runs = (), []
+    if feature == "weight":
+        marks = []
+        poor = []
+        for row in rows:
+            x = row.values[0]
+            score = row.evidence.score(metric, minimum)
+            state = "unknown" if score is None else "poor" if score <= 2 else "rated"
+            marks.append((x, state))
+            if state == "poor":
+                if poor and x - poor[-1] > gap + 1e-9:
+                    poor_runs.append((poor[0], poor[-1]))
+                    poor = []
+                poor.append(x)
+            elif poor:
+                poor_runs.append((poor[0], poor[-1]))
+                poor = []
+        if poor:
+            poor_runs.append((poor[0], poor[-1]))
+        weight_marks = tuple(marks)
     outside = (
         evidence([record for x, items in points.items() if not values[0] <= x <= values[-1] for record in items])
         if feature == "guidance" and len(values) > 1
@@ -282,6 +311,7 @@ def _numeric(points: dict, feature: str, scoped: tuple, name: str, metric: str, 
         outside=outside,
         duration_bounds=(min(durations), max(durations)) if durations else (),
         best_f=best_means[0], best_q=best_means[1],
+        supported_values=len(supported), weight_marks=weight_marks, poor_weight_runs=tuple(poor_runs),
     )
 
 
