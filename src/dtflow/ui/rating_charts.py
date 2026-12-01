@@ -602,28 +602,50 @@ def _axis_position(value, left, right, low, high):
     return left + (right - left) * ((value - low) / (high - low) if high > low else 0.5)
 
 
-class InsightCards(_Hit):
-    """Bounded visual summaries: observed axes, joint weights, aspect thumbnails and call-time bars."""
+class InsightComparison(_Hit):
+    """Compact comparative chart rows; the Designer owns the surrounding panel layout.
+
+    All weight marks share the same observed domain. Resolution and time glyphs use
+    their respective panel-wide scales. Selection remains the original setting key.
+    """
 
     def __init__(self, kind, parent=None):
         super().__init__(parent)
         self.kind, self.items, self.empty = kind, (), ""
         self.minimum = 10
+        self._gutter = int(_tokens()["size.workspaceGutter"].removesuffix("px"))
+        self._radius = int(_tokens()["size.radiusSm"].removesuffix("px"))
+
+    @property
+    def _line(self):
+        return self.fontMetrics().height() + 2
+
+    @property
+    def _header(self):
+        return self._line * (2 if self.kind in ("weights", "combinations") else 1) + self._gutter
+
+    def _height(self, setting):
+        members = len(setting.context[-1]) if self.kind == "combinations" else 2
+        return max(2, members) * self._line + self._gutter
 
     def set_items(self, items, minimum, empty=""):
         self.items, self.minimum, self.empty = tuple(items), minimum, empty
-        self.setMinimumHeight(sum(self._height(row[0]) for row in self.items) or 54)
+        # A readable minimum based on the actual font; the enclosing Designer scroll area
+        # can scroll horizontally on narrow windows rather than overlapping text.
+        metrics = self.fontMetrics()
+        self.setMinimumWidth(metrics.horizontalAdvance("F 5.00 · n=999 · 100% poor") * 4)
+        self.setMinimumHeight(self._header + (sum(self._height(row[0]) for row in self.items) or self._line * 2))
         self.updateGeometry()
         self.update()
 
-    def _height(self, setting):
-        return 154 + (20 * len(setting.context[-1]) if self.kind == "combinations" else 24)
+    def sizeHint(self):
+        return self.minimumSize()
 
     def _rects(self):
-        y = 0
+        y = self._header
         for item in self.items:
             height = self._height(item[0])
-            yield QRectF(2, y + 2, max(10, self.width() - 4), height - 6), item
+            yield QRectF(0, y, self.width(), height), item
             y += height
 
     def keys(self):
@@ -635,138 +657,217 @@ class InsightCards(_Hit):
     def hit(self, point):
         return next(((item[0].key, item[2]) for rect, item in self._rects() if rect.contains(point)), None)
 
-    def paintEvent(self, _event):
+    def _columns(self, rect):
+        # Relative data columns, not widget styling: names, feature visualization,
+        # independent rating bars/readouts, paired score.
+        fractions = (0.25, 0.30, 0.34, 0.11)
+        x = rect.left()
+        for fraction in fractions:
+            width = rect.width() * fraction
+            yield QRectF(x + self._gutter / 2, rect.top(), width - self._gutter, rect.height())
+            x += width
+
+    def _text(self, painter, rect, text, *, secondary=False, bold=False):
+        font = QFont(self.font())
+        font.setBold(bold)
+        painter.setFont(font)
+        painter.setPen(self.colors["secondary" if secondary else "text"])
+        text = QFontMetrics(font).elidedText(str(text), Qt.TextElideMode.ElideRight, max(0, int(rect.width())))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine, text)
+
+    def _weight_domain(self):
+        values = []
+        for setting, *_ in self.items:
+            if self.kind == "weights":
+                values.extend(setting.domain or setting.values)
+            elif self.kind == "combinations":
+                values.extend(weight for vector in setting.values for weight in vector)
+        return (min(values), max(values)) if values else (0.0, 0.0)
+
+    def _axis(self, painter, area, low, high, domain):
+        # A dot is a fixed observation, a segment denotes observed range endpoints.
+        left, right, y = area.left() + self._gutter, area.right() - self._gutter, area.center().y()
+        dlow, dhigh = domain
+        a = _axis_position(low, left, right, dlow, dhigh)
+        b = _axis_position(high, left, right, dlow, dhigh)
+        painter.setPen(QPen(self.colors["borderStrong"], 1))
+        painter.drawLine(QPointF(left, y), QPointF(right, y))
+        tint = self.colors["accent"]
+        painter.setPen(QPen(tint, 3))
+        painter.drawLine(QPointF(a, y), QPointF(b, y))
+        painter.setBrush(tint)
+        painter.drawEllipse(QPointF(a, y), 3, 3)
+        if a != b:
+            painter.drawEllipse(QPointF(b, y), 3, 3)
+
+    def _ratings(self, painter, area, setting):
         from dtflow.core.rating_analysis import mean, poor_share
+
+        group = setting.evidence.group
+        readout_width = min(
+            area.width() * 0.64,
+            self.fontMetrics().horizontalAdvance("F 5.00 · n=999 · 100% poor") + self._gutter,
+        )
+        for i, (letter, counts, kind) in enumerate(
+            (("F", group.f, "Fidelity"), ("Q", group.q, "Quality"))
+        ):
+            n = sum(counts[1:])
+            y = area.center().y() + (i - 1) * self._line
+            sufficient = n >= self.minimum and n > 0
+            text = (
+                f"{letter} {mean(counts):.2f} · n={n} · {100 * poor_share(counts):.0f}% poor"
+                if sufficient
+                else f"{letter} — · n={n} (sparse)"
+            )
+            self._text(painter, QRectF(area.left(), y, readout_width, self._line), text, secondary=not sufficient)
+            bar = QRectF(
+                area.left() + readout_width,
+                y + self._line * 0.22,
+                max(1, area.width() - readout_width),
+                self._line * 0.56,
+            )
+            paint_distribution(painter, bar, counts, self.colors, grey=not sufficient, kind=kind)
+
+    def _feature(self, painter, area, setting, domain, maximum, extra):
         from dtflow.services.lora_naming import display_label
 
+        if self.kind == "weights":
+            self._axis(painter, area, setting.values[0], setting.values[-1], domain)
+        elif self.kind == "combinations":
+            for i, name in enumerate(setting.context[-1]):
+                low, high = min(v[i] for v in setting.values), max(v[i] for v in setting.values)
+                value = f"{low:g}" if low == high else f"{low:g}–{high:g}"
+                y = area.top() + self._gutter / 2 + i * self._line
+                label_width = area.width() * 0.57
+                self._text(painter, QRectF(area.left(), y, label_width, self._line), f"{display_label(name)}  {value}")
+                self._axis(
+                    painter,
+                    QRectF(area.left() + label_width, y, area.width() - label_width, self._line),
+                    low, high, domain,
+                )
+        elif self.kind == "resolution":
+            w, h = setting.values[0]
+            box = self._line * 1.65
+            scale = min(box / w, box / h)
+            painter.setBrush(self.colors["selection"])
+            painter.setPen(QPen(self.colors["borderStrong"], 1))
+            painter.drawRect(QRectF(area.left() + (box - w * scale) / 2, area.center().y() - h * scale / 2, w * scale, h * scale))
+            left = area.left() + box + self._gutter
+            self._text(painter, QRectF(left, area.top(), area.right() - left, area.height() / 2), f"{w * h / 1e6:.2f} MP")
+            self._magnitude(painter, QRectF(left, area.center().y(), area.right() - left, self._line), w * h, maximum)
+        else:
+            self._text(painter, QRectF(area.left(), area.top(), area.width(), area.height() / 2), extra)
+            seconds = setting.evidence.duration
+            label_width = area.width() * 0.48
+            self._text(
+                painter,
+                QRectF(area.left(), area.center().y(), label_width, self._line),
+                "Time unknown" if seconds is None else f"{seconds:.2f} s · {setting.evidence.timed_attempts} calls",
+                secondary=seconds is None,
+            )
+            self._magnitude(
+                painter,
+                QRectF(area.left() + label_width, area.center().y(), area.width() - label_width, self._line),
+                seconds, maximum,
+            )
+
+    def _magnitude(self, painter, area, value, maximum):
+        bar = QRectF(area.left(), area.top() + area.height() * 0.22, area.width(), area.height() * 0.56)
+        painter.fillRect(bar, self.colors["canvas"])
+        if value is not None and maximum:
+            painter.fillRect(
+                QRectF(bar.left(), bar.top(), bar.width() * value / maximum, bar.height()),
+                self.colors["secondary"],
+            )
+
+    def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         colors = self.colors
         if not self.items:
-            painter.setPen(colors["secondary"])
-            painter.drawText(QRectF(self.rect()).adjusted(8, 0, -8, 0), Qt.TextFlag.TextWordWrap, self.empty)
+            self._text(painter, QRectF(self.rect()).adjusted(self._gutter, 0, -self._gutter, 0), self.empty, secondary=True)
             return
-        max_time = max((item[0].evidence.duration or 0 for item in self.items), default=0)
-        max_pixels = (
-            max((item[0].values[0][0] * item[0].values[0][1] for item in self.items), default=1)
-            if self.kind == "resolution"
-            else 1
-        )
-        for rect, (setting, title, _tip) in self._rects():
-            selected = self.current == setting.key
-            painter.setBrush(colors["selection"] if selected else colors["surface"])
-            painter.setPen(QPen(colors["focus"] if selected else colors["border"], 2 if selected else 1))
-            painter.drawRoundedRect(rect, 5, 5)
-            x, top, width = rect.left() + 10, rect.top() + 8, rect.width() - 20
-            painter.setPen(colors["text"])
-            painter.drawText(
-                QRectF(x, top, width, 22),
-                Qt.TextFlag.TextSingleLine,
-                QFontMetrics(painter.font()).elidedText(title, Qt.TextElideMode.ElideRight, int(width)),
-            )
+        domain = self._weight_domain()
+        maximum = max(
+            (item[0].values[0][0] * item[0].values[0][1] for item in self.items),
+            default=1,
+        ) if self.kind == "resolution" else max((item[0].evidence.duration or 0 for item in self.items), default=0)
+        heads = {
+            "weights": ("LoRA / observed weight", "Shared weight scale"),
+            "combinations": ("Combination", "Joint weights / shared scale"),
+            "resolution": ("Resolution / aspect", "Aspect & pixel area"),
+            "sampling": ("Sampler", "Steps · CFG · call time"),
+        }[self.kind]
+        columns = tuple(self._columns(QRectF(0, 0, self.width(), self._header)))
+        for area, heading in zip(columns, (*heads, "Fidelity / Quality · rating distribution", "Balanced"), strict=True):
+            self._text(painter, QRectF(area.left(), area.top(), area.width(), self._line), heading, secondary=True)
+        if self.kind in ("weights", "combinations"):
+            area = columns[1]
+            if self.kind == "combinations":
+                area = QRectF(area.left() + area.width() * 0.57, area.top(), area.width() * 0.43, area.height())
             painter.setPen(colors["secondary"])
-            painter.drawText(QRectF(x, top + 23, width, 45), Qt.TextFlag.TextWordWrap, setting.evidence.context_note)
-            visual_top = top + 73
-            if self.kind in ("weights", "combinations"):
-                axes = (
-                    [("weight", setting.values[0], setting.values[-1], setting.domain)]
-                    if self.kind == "weights"
-                    else [
-                        (display_label(name), min(v[i] for v in setting.values), max(v[i] for v in setting.values), ())
-                        for i, name in enumerate(setting.context[-1])
-                    ]
+            low, high = domain
+            for value, align in (
+                (low, Qt.AlignmentFlag.AlignLeft),
+                (high, Qt.AlignmentFlag.AlignRight),
+            ) if low != high else ((low, Qt.AlignmentFlag.AlignHCenter),):
+                painter.drawText(
+                    QRectF(area.left() + self._gutter, self._line, area.width() - 2 * self._gutter, self._line),
+                    align | Qt.AlignmentFlag.AlignVCenter,
+                    f"{value:g}",
                 )
-                for i, (label, low, high, domain) in enumerate(axes):
-                    y = visual_top + i * 20
-                    dlow, dhigh = domain or (low, high)
-                    left, right = x + width * 0.30, x + width * 0.83
-                    painter.setPen(colors["secondary"])
-                    painter.drawText(
-                        QRectF(x, y - 5, width * 0.29, 19),
-                        Qt.TextFlag.TextSingleLine,
-                        QFontMetrics(painter.font()).elidedText(label, Qt.TextElideMode.ElideRight, int(width * 0.29)),
-                    )
-                    painter.setPen(QPen(colors["borderStrong"], 2))
-                    painter.drawLine(QPointF(left, y + 4), QPointF(right, y + 4))
-                    painter.setPen(QPen(colors["focus"], 4))
-                    painter.drawLine(
-                        QPointF(_axis_position(low, left, right, dlow, dhigh), y + 4),
-                        QPointF(_axis_position(high, left, right, dlow, dhigh), y + 4),
-                    )
-                    for value in (low, high):
-                        painter.drawEllipse(QPointF(_axis_position(value, left, right, dlow, dhigh), y + 4), 3, 3)
-                    painter.setPen(colors["text"])
-                    text = f"{low:g}" if low == high else f"{low:g}–{high:g}"
-                    painter.drawText(QRectF(right + 8, y - 5, width * 0.17 - 8, 19), Qt.TextFlag.TextSingleLine, text)
-                visual_top += max(24, len(axes) * 20)
-            elif self.kind == "resolution":
-                w, h = setting.values[0]
-                scale = min(58 / w, 26 / h)
+        painter.setPen(QPen(colors["border"], 1))
+        painter.drawLine(QPointF(0, self._header - 1), QPointF(self.width(), self._header - 1))
+        for rect, (setting, title, _tip, extra) in self._rects():
+            if self.current == setting.key:
                 painter.setBrush(colors["selection"])
-                painter.setPen(QPen(colors["focus"], 1))
-                painter.drawRect(QRectF(x, visual_top, w * scale, h * scale))
-                area = QRectF(x + 76, visual_top + 6, max(20, width - 190), 12)
-                painter.fillRect(area, colors["canvas"])
-                painter.fillRect(
-                    QRectF(area.left(), area.top(), area.width() * w * h / max_pixels, area.height()),
-                    colors["secondary"],
-                )
-                painter.setPen(colors["text"])
-                painter.drawText(
-                    QRectF(area.right() + 8, visual_top, 100, 25),
-                    Qt.AlignmentFlag.AlignVCenter,
-                    f"{w * h / 1e6:.2f} MP",
-                )
-                visual_top += 30
-            else:
-                seconds = setting.evidence.duration
-                painter.setPen(colors["secondary"])
-                painter.drawText(
-                    QRectF(x, visual_top, width * 0.40, 20),
-                    Qt.TextFlag.TextSingleLine,
-                    "Backend-call elapsed · unknown"
-                    if seconds is None
-                    else f"Backend-call {seconds:.2f} s · {setting.evidence.timed_attempts} attempts",
-                )
-                area = QRectF(x + width * 0.44, visual_top + 4, width * 0.53, 12)
-                painter.fillRect(area, colors["canvas"])
-                if seconds is not None and max_time:
-                    painter.fillRect(
-                        QRectF(area.left(), area.top(), area.width() * seconds / max_time, area.height()),
-                        colors["secondary"],
-                    )
-                visual_top += 26
-            group = setting.evidence.group
-            for i, (label, counts, kind) in enumerate((("F", group.f, "Fidelity"), ("Q", group.q, "Quality"))):
-                n = sum(counts[1:])
-                value, poor = mean(counts), poor_share(counts)
-                text = (
-                    f"{label} — · n={n} (sparse)"
-                    if n < self.minimum
-                    else f"{label} {value:.2f} · n={n} · poor {100 * poor:.1f}%"
-                )
-                y = visual_top + 21 * i
-                painter.setPen(shades(kind)[4].lighter(150))
-                painter.drawText(QRectF(x, y, width * 0.47, 19), Qt.TextFlag.TextSingleLine, text)
-                paint_distribution(
-                    painter,
-                    QRectF(x + width * 0.49, y + 4, width * 0.49, 11),
-                    counts,
-                    colors,
-                    grey=n < self.minimum,
-                    kind=kind,
-                )
-            painter.setPen(colors["secondary"])
-            paired = setting.evidence.paired
-            balanced = setting.evidence.balanced
-            text = (
-                f"Balanced {balanced:.2f} · paired n={paired}"
-                if paired >= self.minimum
-                else f"Balanced unavailable · paired n={paired}"
+                painter.setPen(QPen(colors["selectionBorder"], 1))
+                painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), self._radius, self._radius)
+            name, feature, ratings, score = self._columns(rect)
+            self._text(painter, QRectF(name.left(), rect.center().y() - self._line, name.width(), self._line), title, bold=True)
+            # Keep full exact context in the tooltip; the short row context is only
+            # shown when the panel does not have a single common context.
+            context = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+            self._text(
+                painter, QRectF(name.left(), rect.center().y(), name.width(), self._line),
+                f"{context} · {setting.context[2]} · {setting.context[1]}", secondary=True,
             )
-            painter.drawText(
-                QRectF(x, visual_top + 43, width, 19), Qt.TextFlag.TextSingleLine, text + " · observed, not causal"
+            self._feature(painter, feature, setting, domain, maximum, extra)
+            self._ratings(painter, ratings, setting)
+            ev = setting.evidence
+            text = f"{ev.balanced:.2f}" if ev.balanced is not None and ev.paired >= self.minimum else "—"
+            self._text(painter, QRectF(score.left(), rect.center().y() - self._line, score.width(), self._line), text, bold=True)
+            self._text(
+                painter, QRectF(score.left(), rect.center().y(), score.width(), self._line),
+                f"paired n={ev.paired}", secondary=True,
             )
+            painter.setPen(QPen(colors["border"], 1))
+            painter.drawLine(QPointF(rect.left(), rect.bottom()), QPointF(rect.right(), rect.bottom()))
+
+
+class OverviewLegend(QWidget):
+    """One horizontal, token-backed legend for all Overview distribution bars."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.colors = palette()
+        line = self.fontMetrics().height()
+        self.setMinimumSize(self.fontMetrics().horizontalAdvance("F 1 2 3 4 5   Q 1 2 3 4 5") + line * 10, line + 8)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        line = self.fontMetrics().height()
+        x = 4
+        for letter, kind in (("F", "Fidelity"), ("Q", "Quality")):
+            painter.setPen(self.colors["text"])
+            painter.drawText(QRectF(x, 0, line, self.height()), Qt.AlignmentFlag.AlignVCenter, letter)
+            x += line
+            for level, tone in enumerate(shades(kind), 1):
+                painter.fillRect(QRectF(x, (self.height() - line) / 2, line, line), tone)
+                painter.setPen(_text_on(tone))
+                painter.drawText(QRectF(x, 0, line, self.height()), Qt.AlignmentFlag.AlignCenter, str(level))
+                x += line + 2
+            x += line
 
 
 class CallTimePlot(_Hit):
