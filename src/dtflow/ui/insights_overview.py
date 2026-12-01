@@ -14,8 +14,8 @@ from dtflow.ui.rating_charts import (
     CallTimePlot,
     Cell,
     InsightComparison,
-    OverviewLegend,
     ObservedRange,
+    OverviewLegend,
     Row,
     Series,
     WeightPlot,
@@ -127,7 +127,6 @@ class InsightsOverview(QObject):
 
     def _mount(self, name, chart):
         host = self.widget.findChild(QWidget, name)
-        host.layout().setContentsMargins(0, 0, 0, 0)
         host.layout().addWidget(chart)
         chart.setAccessibleName(name.removesuffix("Host"))
         chart.setAccessibleDescription("Select a row, point or range, then use Inspect in Gallery.")
@@ -223,13 +222,15 @@ class InsightsOverview(QObject):
         parts = [f"{result.unknown:,} unknown contexts" if result.unknown else "", counts]
         status.setText(" · ".join(part for part in parts if part))
         status.setVisible(any(parts))
-        status.setToolTip(
+        details = (
             f"{result.unknown:,} rated outputs have unknown comparison context. "
             "At most 12 ranked rows per panel. Score ranks first; sample size breaks ties. "
             "Supported ranges stay within 0.10 stars of the best observed value. "
             "Samplers share one editing context per checkpoint, chosen by supported sampler count and rated support. "
             "Call times count distinct attempts; missing times are unknown. Resolved request settings are used."
         )
+        status.setToolTip(details)
+        self.criterion.setToolTip(details)
 
     @staticmethod
     def _summary_title(setting, rank):
@@ -243,16 +244,18 @@ class InsightsOverview(QObject):
             label = f"{w}×{h} · {w // divisor}:{h // divisor}"
         else:
             label = str(setting.values[0]).replace("_", " ")
-        return f"{rank}. {label}"
+        return f"{rank}. {label}" + (" · tied values" if setting.tied else "")
 
     def _panel_context(self, name, rows):
         label = self.widget.findChild(QLabel, name + "Context")
         contexts = tuple(dict.fromkeys(row.evidence.context_note for row in rows))
         common = contexts[0] if len(contexts) == 1 else ""
-        label.setText(common or ("Settings vary by row · hover for exact context" if contexts else ""))
+        scope = self.tables[name].common_scope
+        scope_text = f"{scope[0].removesuffix('.ckpt').replace('_', ' ')} · {scope[2]}" if scope else ""
+        summary = common or ("Settings vary by row · hover for exact context" if contexts else "")
+        label.setText(" · ".join(part for part in (scope_text, summary) if part))
         label.setToolTip("\n".join(contexts))
         label.setVisible(bool(contexts))
-        self.tables[name].common_context = common
 
     def _selected_weight(self, key):
         if key is not None:
@@ -289,11 +292,13 @@ class InsightsOverview(QObject):
 
     def _curve(self, name, setting):
         axis, plot, table, note = self.curves[name]
-        axis.set_setting(setting, self.result.metric)
-        axis.setVisible(setting is not None and setting.point_total > 1)
+        axis.set_setting(setting, self.result.metric, self.result.minimum)
+        axis_visible = setting is not None and (name != "weights" or setting.point_total > 1)
+        self.widget.findChild(QWidget, name + "RangeHost").setVisible(axis_visible)
         if setting is None:
-            plot.hide()
+            self.widget.findChild(QWidget, name + "PlotHost").hide()
             table.set_rows((), "No supported observations in the selected context.")
+            note.setToolTip("")
             note.setText("No optimum is inferred from missing or sparse data.")
             return
         points = setting.points
@@ -313,7 +318,7 @@ class InsightsOverview(QObject):
                     (point.values[0], mean(counts), rated(counts), rated(counts) < self.result.minimum, point.key, tip)
                 )
             series.append(entry)
-        plot.setVisible(bool(series))
+        self.widget.findChild(QWidget, name + "PlotHost").setVisible(bool(series))
         plot.set_data(series, xs[:80], step=setting.step)
         text = setting_label(setting) + ". " + setting.note + " " + setting.evidence.context_note + "."
         if name == "steps":
