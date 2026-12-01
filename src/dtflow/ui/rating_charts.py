@@ -545,11 +545,11 @@ class ObservedRange(_Hit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setting = None
-        self.metric = "balanced"
+        self._rating_metric = "balanced"
         self.setMinimumHeight(72)
 
     def set_setting(self, setting, metric):
-        self.setting, self.metric = setting, metric
+        self.setting, self._rating_metric = setting, metric
         self.setAccessibleName("Observed supported range; each marker is a recorded value")
         self.update()
 
@@ -579,7 +579,7 @@ class ObservedRange(_Hit):
         left, right, y = 28.0, max(28.0, self.width() - 28.0), 30.0
         painter.setPen(QPen(colors["borderStrong"], 2))
         painter.drawLine(QPointF(left, y), QPointF(right, y))
-        color = colors[{"fidelity": "accent", "quality": "runStart"}.get(self.metric, "focus")]
+        color = colors[{"fidelity": "accent", "quality": "runStart"}.get(self._rating_metric, "focus")]
         for value in values:
             x = left + (right - left) * ((value - low) / (high - low) if high > low else 0.5)
             painter.setPen(QPen(color if value in setting.values else colors["secondary"], 2))
