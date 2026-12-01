@@ -11,7 +11,7 @@ import re
 import sys
 from collections import deque
 from dataclasses import asdict, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from stat import S_ISREG
 from time import monotonic, thread_time
@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
 
 from dtflow import gallery_limits
 from dtflow.core.advanced import AdvancedSettings, summary as advanced_summary
+from dtflow.core.date_filter import date_bounds as _date_bounds
 from dtflow.core.gallery import GalleryItem, GalleryQuery
 from dtflow.core.gallery import RATING_FILTERS
 from dtflow.core.gallery_selection import MAX_CHECKED_IMAGES, GallerySelection
@@ -165,7 +166,6 @@ SIZE_CLASS_LABELS = {
     "Large": "large",
     "Big": "big",
 }
-DATE_RANGE = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})\s*\.\.\s*(\d{4}-\d{2}-\d{2})\s*$")
 
 
 def _filename(path: str) -> str:
@@ -344,11 +344,6 @@ def _local_timestamp(value: str) -> str:
         return "Not recorded"
 
 
-def _local_midnight(day: date) -> str:
-    # A naive local wall time lets the OS apply the date-specific DST rule before normalization to UTC.
-    return datetime.combine(day, time.min).astimezone().astimezone(UTC).isoformat()
-
-
 def configure_limits(*, batch: int | None = None, cards: int | None = None) -> None:
     """Apply the -ml/-mc launch limits before any GalleryPage is built."""
     global PAGE_SIZE, MAX_MOUNTED_IMAGES
@@ -398,34 +393,6 @@ async def _extend_page(current: GalleryQuery, page: GalleryPage, read, target_co
             # mounted sequence. A subsequent poll can refill the window.
             return page
         page = replace(page, items=(*page.items, *extension.items), limit=len(page.items) + len(extension.items))
-
-
-def _date_bounds(text: str) -> tuple[str | None, str | None]:
-    value = text.strip()
-    if not value or value.casefold() == "all time":
-        return None, None
-    today = datetime.now().astimezone().date()
-    lowered = value.casefold()
-    if lowered == "today":
-        return _local_midnight(today), _local_midnight(today + timedelta(days=1))
-    if lowered == "last 7 days":
-        return _local_midnight(today - timedelta(days=6)), _local_midnight(today + timedelta(days=1))
-    if lowered == "last 30 days":
-        return _local_midnight(today - timedelta(days=29)), _local_midnight(today + timedelta(days=1))
-    match = DATE_RANGE.match(value)
-    try:
-        if match:
-            first = date.fromisoformat(match.group(1))
-            last = date.fromisoformat(match.group(2))
-            if last < first:
-                raise ValueError
-            return _local_midnight(first), _local_midnight(last + timedelta(days=1))
-        single = date.fromisoformat(value)
-        return _local_midnight(single), _local_midnight(single + timedelta(days=1))
-    except ValueError as exc:
-        raise ValidationError(
-            "Date filter must be All time, Today, Last 7 days, Last 30 days, YYYY-MM-DD, or START..END."
-        ) from exc
 
 
 def _timed_thumbnail_image(path: str, max_side: int, state: Path, *, item: GalleryItem, stats: PerfBatchStats):
@@ -714,14 +681,17 @@ class GalleryPage(QObject):
         for dimension in ("adherence", "quality"):
             combo = getattr(self, dimension)
             for value in RATING_FILTERS:
+                letter = "A" if dimension == "adherence" else "Q"  # short labels keep the filter bar from squeezing
                 label = (
-                    f"Any {dimension}"
+                    f"Any {letter}"
                     if not value
-                    else f"{dimension.capitalize()} · {value}/5"
+                    else f"{letter} · {value}/5"
                     if value.isdigit()
-                    else f"{dimension.capitalize()} · {value}"
+                    else f"{letter} · {value}"
                 )
                 combo.addItem(label, value)
+            combo.setToolTip(f"{dimension.capitalize()} rating filter ({letter} = {dimension}).")
+            combo.setAccessibleName(f"{dimension.capitalize()} rating filter")
             combo.currentIndexChanged.connect(self._filter_edited)
 
         for control in (
@@ -4017,6 +3987,9 @@ class GalleryPage(QObject):
         self._cancel_open_output()
         if self.runner.closed or not self._active:
             return
+        if self._inspect is not None:  # an Analysis inspection would hide every output outside its set
+            self._inspect = None
+            self._sync_inspection()
         self.filter_timer.stop()
         self._pending_refresh = None
         self._pending_jump_timer.stop()
@@ -4029,8 +4002,8 @@ class GalleryPage(QObject):
             (self.date_filter, "All time"),
             (self.dimensions, "Any size"),
             (self.ratio, "Any ratio"),
-            (self.adherence, "Any adherence"),
-            (self.quality, "Any quality"),
+            (self.adherence, "Any A"),
+            (self.quality, "Any Q"),
         )
         for widget, value in defaults:
             blocked = widget.blockSignals(True)

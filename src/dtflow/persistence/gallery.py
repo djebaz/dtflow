@@ -662,7 +662,7 @@ def next_unrated_position(
         return row[0] if row else None
 
 
-def _rating_select(db: sqlite3.Connection, query: GalleryQuery):
+def _rating_select(db: sqlite3.Connection, query: GalleryQuery, rated_only: bool = False):
     where, values, order = clauses(query, db)
     scale = _rating_scale(db)
     scores = ", ".join(
@@ -672,21 +672,33 @@ def _rating_select(db: sqlite3.Connection, query: GalleryQuery):
     join = "LEFT JOIN output_ratings rating ON rating.identity=records.identity" if scale else ""
     # Saved still images only; video clips are not rated as images.
     still = "json_type(request_json, '$.num_frames') IS NOT 'integer'"
-    return scores, join, f"{where} AND {still}", values, order
+    where = f"{where} AND {still}"
+    if rated_only:
+        # Unrated outputs carry no rating evidence: they are never streamed, parsed or analyzed.
+        where += " AND (rating.adherence IS NOT NULL OR rating.quality IS NOT NULL)" if scale else " AND 0"
+    return scores, join, where, values, order
+
+
+def rating_counts(db: sqlite3.Connection, query: GalleryQuery) -> tuple[int, int, int]:
+    """Cheap COUNTs for the scope: all saved still images, and those with an adherence or a quality rating."""
+    _, join, where, values, _ = _rating_select(db, query)
+    rated = "count(rating.adherence), count(rating.quality)" if join else "0, 0"
+    row = db.execute(BASE + f"SELECT count(*), {rated} FROM records {join} WHERE {where}", values).fetchone()
+    return int(row[0]), int(row[1]), int(row[2])
 
 
 def rating_total(db: sqlite3.Connection, query: GalleryQuery) -> int:
-    """Outputs the scan will stream, from the same filters (for progress)."""
-    _, _, where, values, _ = _rating_select(db, query)
-    return db.execute(BASE + f"SELECT count(*) FROM records WHERE {where}", values).fetchone()[0]
+    """Rated outputs the scan will stream, from the same filters (for progress)."""
+    _, join, where, values, _ = _rating_select(db, query, True)
+    return db.execute(BASE + f"SELECT count(*) FROM records {join} WHERE {where}", values).fetchone()[0]
 
 
 def rating_contents(db: sqlite3.Connection, query: GalleryQuery):
-    """Distinct (sha256, size) of every prepared LoRA content in scope, so trigger metadata is read once."""
-    _, _, where, values, _ = _rating_select(db, query)
+    """Distinct (sha256, size) of every prepared LoRA content of the rated outputs, so trigger metadata is read once."""
+    _, join, where, values, _ = _rating_select(db, query, True)
     rows = db.execute(
         BASE + "SELECT DISTINCT json_extract(a.value, '$.sha256') AS sha256, json_extract(a.value, '$.size') AS size "
-        f"FROM records, json_each(records.request_json, '$.prepared_assets') a WHERE {where} "
+        f"FROM records {join}, json_each(records.request_json, '$.prepared_assets') a WHERE {where} "
         "AND json_type(a.value, '$.sha256')='text' AND json_type(a.value, '$.size')='integer'",
         values,
     )
@@ -694,8 +706,8 @@ def rating_contents(db: sqlite3.Connection, query: GalleryQuery):
 
 
 def rating_records(db: sqlite3.Connection, query: GalleryQuery):
-    """Stream every matching saved image with its ratings and original request evidence, no row limit."""
-    scores, join, where, values, order = _rating_select(db, query)
+    """Stream every matching rated saved image with its ratings and original request evidence, no row limit."""
+    scores, join, where, values, order = _rating_select(db, query, True)
     return db.execute(
         BASE + f"SELECT records.identity, records.attempt_id, records.request_json, {scores} "
         f"FROM records {join} WHERE {where}",

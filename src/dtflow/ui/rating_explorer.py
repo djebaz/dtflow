@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dtflow.core.date_filter import date_bounds
 from dtflow.core.models import ValidationError
 from dtflow.core.rating_analysis import (
     NO_LORA,
@@ -29,12 +30,11 @@ from dtflow.core.rating_analysis import (
     mean,
     poor_share,
     rated,
-    select,
     summarize,
 )
 from dtflow.services.lora_naming import display_label
 from dtflow.services.catalogue import FAMILY_LABELS, FAMILY_ORDER, checkpoint_family
-from dtflow.services.rating_analysis import project_ratings, scan_ratings, scope_query
+from dtflow.services.rating_analysis import project_ratings, select_ratings, scan_ratings, scope_query
 from dtflow.ui.gallery_detail_preview import ASSETS
 from dtflow.ui.rating_charts import BarTable, Cell, Heatmap, Legend, Row, Series, WeightPlot, palette
 
@@ -140,7 +140,7 @@ class _Overlay(QWidget):
 
 
 class RatingExplorer(QObject):
-    progress = Signal(int, int)
+    progress = Signal(int, int, int)  # scan revision, done, total
 
     def __init__(self, gallery):
         super().__init__(gallery.page)
@@ -166,9 +166,12 @@ class RatingExplorer(QObject):
         self._build()
         self.progress.connect(self._progress)
         gallery.runner.shutdown_started.connect(self.shutdown)
-        saved = getattr(gallery._ratings, "saved", None)
-        if saved is not None:
-            saved.connect(lambda *_: self.mark_stale("Ratings changed after this analysis."))
+        # Ratings saved from the Gallery panel or from Generate both make an analysis stale.
+        owner = getattr(gallery._ratings, "owner", None)
+        for panel in getattr(owner, "_panels", None) or [gallery._ratings]:
+            if hasattr(panel, "saved"):
+                panel.saved.connect(self._ratings_saved)
+        self._reselect = None
 
     # ----------------------------------------------------------------------------------------------- building
 
@@ -268,10 +271,29 @@ class RatingExplorer(QObject):
         self.inspect = QPushButton("Inspect in Gallery (selected)")
         self.inspect.setProperty("role", "primary")
         self.inspect.setEnabled(False)
+        self.caps = QLabel("")
+        self.caps.setProperty("textRole", "supporting")
+        self.caps.setTextFormat(Qt.TextFormat.PlainText)
+        self.caps.setWordWrap(True)
+        layout.addWidget(self._row_of(self.caps))
         foot.addWidget(self.selected_label, 1)
         foot.addWidget(self.inspect)
         layout.addWidget(self._row(foot))
 
+        for chart, name in (
+            (self.rank, "LoRA ranking"),
+            (self.models, "Checkpoint ranking"),
+            (self.plot, "Rating by LoRA weight"),
+            (self.pairs, "LoRA pair matrix"),
+            (self.combos, "Exact combinations"),
+            (self.term_table, "Prompt terms"),
+            (self.term_matrix, "Term by weight matrix"),
+            (self.trigger_table, "Triggers"),
+            (self.emphasis_table, "Emphasis"),
+            (self.emphasis_matrix, "Emphasis by weight matrix"),
+        ):
+            chart.setAccessibleName(name)
+            chart.setAccessibleDescription("Arrow keys move the selection, Enter selects it for inspection.")
         self.analyze.clicked.connect(self.start)
         self.cancel.clicked.connect(self.cancel_scan)
         self.inspect.clicked.connect(self.inspect_selected)
@@ -300,6 +322,14 @@ class RatingExplorer(QObject):
         self.timer.timeout.connect(self._reproject)
         self.minimum.valueChanged.connect(lambda _=0: self.timer.start())
         QTimer.singleShot(0, self._sync_overlay)  # after the pages exist, so the cover is above them
+
+    @staticmethod
+    def _row_of(widget) -> QWidget:
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(widget)
+        return holder
 
     @staticmethod
     def _row(layout) -> QWidget:
@@ -385,8 +415,15 @@ class RatingExplorer(QObject):
             "LoRA groups overlap: an output using two LoRAs appears in both.",
         )
         side.setMaximumWidth(300)
+        self.models = self._chart(BarTable())
+        self.models.configure(
+            ("Checkpoint (rated n)", "Adherence (A) / Quality (Q)", "Poor 1–2★", "Mean"), (3, 6, 3, 3)
+        )
+        column = QVBoxLayout()
+        column.addWidget(self._card("LoRA ranking", self.rank))
+        column.addWidget(self._card("Checkpoint ranking", self.models))
         body = QHBoxLayout()
-        body.addWidget(self._card("LoRA ranking", self.rank), 1)
+        body.addLayout(column, 1)
         body.addWidget(side, 0, Qt.AlignmentFlag.AlignTop)
         return self._scroll(self._toolbar(("Sort by", self.rank_sort)), body)
 
@@ -443,6 +480,7 @@ class RatingExplorer(QObject):
             self.term_table,
             note="Each term is compared only inside the same checkpoint and LoRA set, then pooled across the sets "
             "where both sides have at least the minimum rated outputs. Dark rows: no comparison possible. "
+            "Counts of the compared sets are added together unweighted, so a term concentrated in one set weighs more there. "
             "Terms appear with a rating pattern; they do not cause it.",
         )
         right = self._card(
@@ -579,7 +617,7 @@ class RatingExplorer(QObject):
                 self._setting = False
         if not order:
             self.info.setText("No saved still images have been recorded yet.")
-        elif self.scan is None:
+        elif self.scan is None and not self._scanning:
             self.info.setText(EMPTY)
 
     def _fill_checkpoints(self) -> None:
@@ -613,7 +651,11 @@ class RatingExplorer(QObject):
         self.stale = reason
         self._sync_info()
 
+    def _ratings_saved(self, *_args) -> None:
+        self.mark_stale("Ratings changed after this analysis.")
+
     def shutdown(self) -> None:
+        self.timer.stop()
         self._cancel.set()
         self._scan_revision += 1
         self._view_revision += 1
@@ -631,16 +673,14 @@ class RatingExplorer(QObject):
         checkpoint = self.checkpoint.currentData() or ""
         models = (checkpoint,) if checkpoint else self._family_models.get(family, ())
         try:
-            from dtflow.ui.gallery_page import _date_bounds
-
-            since, until = _date_bounds(self.date.currentText())
+            since, until = date_bounds(self.date.currentText())
             query = scope_query(models, since, until)
         except ValidationError as exc:
             self.info.setText(str(exc))
             return
         self._scan_revision += 1
         revision = self._scan_revision
-        self._cancel = Event()
+        self._cancel = cancel = Event()
         self._scanning = True
         self.scope_text = " · ".join(
             part
@@ -676,7 +716,9 @@ class RatingExplorer(QObject):
             self._sync_info()
             self._reproject()
 
-        gallery.runner.submit(scan_ratings(gallery.state_dir, query, self._cancel, self.progress.emit), done)
+        gallery.runner.submit(
+            scan_ratings(gallery.state_dir, query, self._cancel, self._emit_progress(revision, cancel)), done
+        )
 
     def cancel_scan(self) -> None:
         self._cancel.set()
@@ -690,8 +732,15 @@ class RatingExplorer(QObject):
         if self.scan is None:
             self.info.setText("Cancelled. Click Analyze to start again.")
 
-    def _progress(self, done: int, total: int) -> None:
-        if not self._scanning:
+    def _emit_progress(self, revision: int, cancel: Event):
+        def emit(done: int, total: int) -> None:
+            if not cancel.is_set():
+                self.progress.emit(revision, done, total)
+
+        return emit
+
+    def _progress(self, revision: int, done: int, total: int) -> None:
+        if not self._scanning or revision != self._scan_revision:
             return
         self.bar.setRange(0, max(total, 1))
         self.bar.setValue(min(done, total))
@@ -718,13 +767,17 @@ class RatingExplorer(QObject):
         summary = summarize(records, scan.unreadable)
         parts = [
             f"Scope: {self.scope_text}" + (f" · {self.lora.currentText()}" if view.lora else ""),
-            f"Analyzed {summary.analyzed:,}",
+            f"Analyzed {summary.analyzed:,} rated outputs",
             f"Rated (A) {summary.rated_a:,}",
             f"Rated (Q) {summary.rated_q:,}",
-            f"Unrated {summary.unrated_a:,} A / {summary.unrated_q:,} Q",
+        ]
+        if not view.lora:  # counted in the database, never read; a LoRA filter has no such count
+            parts.append(f"Not read (unrated): {scan.total - scan.rated_a:,} A / {scan.total - scan.rated_q:,} Q")
+        parts += [
             f"{summary.attempts:,} attempts",
             f"As of {self.as_of}",
             "Gallery rating filters not applied",
+            "Observational: associations, not controlled comparisons",
         ]
         if scan.unreadable:
             parts.append(f"{scan.unreadable:,} outputs lack readable generation metadata")
@@ -766,12 +819,22 @@ class RatingExplorer(QObject):
         self._sync_info()
 
         def done(result, error):
-            if revision != self._view_revision or error is not None:
+            if revision != self._view_revision:
+                return
+            if error is not None:
+                self.selected_label.setText("This view could not be computed; the chart shown is out of date.")
                 return
             self.result, self.result_view = result, view
+            wanted, self._reselect = self._reselect, None
             self._select(None)
             getattr(self, f"_render_{view.tab}")(result, view)
+            if wanted is not None:  # a trigger row of another phrase: keep it selected once its tables exist
+                for chart in self.charts:
+                    chart.select(wanted)
+                self._select(wanted, keep_charts=True)
 
+        if self.gallery.runner.closed:
+            return
         self.gallery.runner.submit(project_ratings(self.scan.records, view), done)
 
     # ----------------------------------------------------------------------------------------- rendering
@@ -806,9 +869,14 @@ class RatingExplorer(QObject):
     def _all_low(self, group, view) -> bool:
         return self._low(group, "adherence", view) and self._low(group, "quality", view)
 
-    def _render_loras(self, entries, view) -> None:
+    def _render_loras(self, result, view) -> None:
+        self.models.set_rows(
+            tuple(self._rank_row(entry, entry.key[1], view, f"Checkpoint {entry.key[1]}") for entry in result.models),
+            "No saved outputs in this scope.",
+        )
+        self._clear_caps()
         rows = []
-        for entry in entries:
+        for entry in result.loras:
             group, name = entry.group, display_label(entry.key[1]) if entry.key[1] else "No LoRA"
             sparse = self._all_low(group, view)
             rows.append(
@@ -829,17 +897,42 @@ class RatingExplorer(QObject):
             )
         self.rank.set_rows(tuple(rows), "No saved outputs in this scope.")
 
+    def _rank_row(self, entry, name: str, view, title: str) -> Row:
+        group = entry.group
+        sparse = self._all_low(group, view)
+        return Row(
+            entry.key,
+            (
+                Cell(f"{name} ({_rated_text(group)})", grey=sparse, strong=not sparse),
+                self._bar_cell(group, view),
+                Cell(self._poor(group, view), grey=sparse),
+                Cell(self._means(group, view), grey=sparse),
+            ),
+            _tip(
+                title + f"\nA dimension with fewer than {view.min_samples} rated outputs is dark and has no mean.",
+                group,
+            ),
+        )
+
+    def _clear_caps(self) -> None:
+        self.caps.setText("")
+
+    def _cap_note(self, shown: int, total: int, what: str) -> None:
+        self.caps.setText(f"Showing {shown} of {total:,} {what}; the rest are not listed." if total > shown else "")
+
     def _render_weights(self, result, view) -> None:
         if not view.lora:
+            self._clear_caps()
             self.plot.set_data([], [], "Choose a LoRA in the scope bar to see its weight curve.")
             self.weight_title.setText("")
             self.weight_total.set_rows(())
             return
         series = [Series("Adherence (A)", self.colors["accent"]), Series("Quality (Q)", self.colors["runStart"])]
-        xs = []
+        xs, labels = [], []
         for item in result.bins:
             x = (item.low + item.high) / 2
             xs.append(x)
+            labels.append(f"{item.low:g}–{item.high:g}")  # the weight range of the bin, never its midpoint
             key = ("weight", view.lora, item.low, item.high)
             title = f"{display_label(view.lora)} weight [{item.low:g}, {item.high:g})"
             for entry, dimension in zip(series, ("adherence", "quality"), strict=True):
@@ -848,7 +941,8 @@ class RatingExplorer(QObject):
                 note = f"\nFewer than {view.min_samples} rated {dimension} outputs: no point drawn." if gap else ""
                 entry.points.append((x, mean(counts), rated(counts), gap, key, _tip(title + note, item.group)))
         self.weight_title.setText(f"{display_label(view.lora)} — bin width {result.width:g}; observed bins only")
-        self.plot.set_data(series, xs, "No saved outputs use this LoRA in this scope.")
+        self.plot.set_data(series, xs, "No saved outputs use this LoRA in this scope.", labels, result.width)
+        self._clear_caps()
         total = result.total
         self.weight_total.set_rows(
             (
@@ -884,10 +978,15 @@ class RatingExplorer(QObject):
                 ),
                 "Single" if diagonal else "",
             )
-        short = tuple(display_label(n) for n in result.names)
+        short = [display_label(n) for n in result.names]
+        short = tuple(  # two LoRAs with one short label stay distinguishable by their identifier
+            label if short.count(label) == 1 else f"{label} ({name})"
+            for label, name in zip(short, result.names, strict=True)
+        )
         for i in range(len(short)):
             cells.setdefault(
-                (i, i), (None, 0, True, ("single", short[i]), f"{short[i]} only: no saved outputs.", "Single")
+                (i, i),
+                (None, 0, True, ("single", result.names[i]), f"{short[i]} only: no rated outputs.", "Single"),
             )
         self.pairs.set_data(short, short, cells, "No LoRAs recorded in this scope.", 92)
         rows = []
@@ -907,11 +1006,15 @@ class RatingExplorer(QObject):
                 )
             )
         self.combos.set_rows(tuple(rows), "No saved outputs in this scope.")
+        notes = []
         if result.omitted:
-            self.selected_label.setText(
+            notes.append(
                 f"The matrix shows the {len(result.names)} LoRAs with the most rated {dimension} outputs; "
-                f"{result.omitted} more are not shown."
+                f"{result.omitted} more are not shown"
             )
+        if result.combo_total > len(result.combinations):
+            notes.append(f"the list shows {len(result.combinations)} of {result.combo_total:,} exact combinations")
+        self.caps.setText("; ".join(notes) + "." if notes else "")
 
     def _comparison_row(self, comparison, title: str, view, label_cells) -> Row:
         ok = (comparison.ok_a, comparison.ok_q)
@@ -949,6 +1052,7 @@ class RatingExplorer(QObject):
                 )
             )
         self.term_table.set_rows(tuple(rows), "No term reaches the minimum rated outputs in this scope.")
+        self._cap_note(len(rows), result.total, "terms")
         if not view.lora:
             self.term_matrix.set_data((), (), {}, "Choose a LoRA in the scope bar to see term × weight.")
             return
@@ -1000,6 +1104,7 @@ class RatingExplorer(QObject):
                         ),
                     )
                 )
+        self._cap_note(len(result.rows), result.total, "triggers")
         self.trigger_table.set_rows(
             tuple(rows),
             "No trigger metadata is recorded for the LoRAs in this scope."
@@ -1037,7 +1142,7 @@ class RatingExplorer(QObject):
                 None if grey else mean(group.counts(view.metric)),
                 count,
                 grey,
-                ("emphweight", view.lora, result.phrase, weight, low, high),
+                ("emphweight", view.lora, result.phrase, weight, low, high),  # weight: absent, plain or explicit
                 _tip(
                     f"{result.phrase} {result.matrix_rows[row][1]} · {display_label(view.lora)} weight [{low:g}, {high:g})",
                     group,
@@ -1062,8 +1167,8 @@ class RatingExplorer(QObject):
         self._select(key, keep_charts=True)
         if key is not None and key[0] in ("trigger", "emph", "emphweight") and key[2] != self._phrase:
             self._phrase = key[2]
+            self._reselect = key
             self._reproject()
-            self._select(key, keep_charts=True)
 
     def _select(self, key, keep_charts: bool = False) -> None:
         self.selection = key
@@ -1080,6 +1185,8 @@ class RatingExplorer(QObject):
         kind = key[0]
         if kind == "lora":
             return f"Selected: {display_label(key[1]) if key[1] else 'No LoRA'}"
+        if kind == "model":
+            return f"Selected: checkpoint {key[1]}"
         if kind == "weight":
             return f"Selected: {display_label(key[1])} weight [{key[2]:g}, {key[3]:g})"
         if kind == "pair":
@@ -1096,15 +1203,27 @@ class RatingExplorer(QObject):
             return f"Selected: {key[2]} · {key[3]}"
         if kind == "emph":
             return f"Selected: {key[2]} at explicit weight {key[3]:.2f}"
-        return f"Selected: {key[2]} · LoRA weight [{key[4]:g}, {key[5]:g})"
+        row = {"absent": "absent", "plain": "present, no explicit weight"}.get(key[3], f"explicit weight {key[3]:.2f}")
+        return f"Selected: {key[2]} {row} · LoRA weight [{key[4]:g}, {key[5]:g})"
 
     def inspect_selected(self) -> None:
         if self.selection is None or self.scan is None:
             return
-        view = self._view()
-        identities = select(list(self.scan.records), view, self.selection)
-        label = self._describe(self.selection).removeprefix("Selected: ")
-        if not identities:
-            self.selected_label.setText("No saved outputs are behind this selection.")
+        if self.gallery.runner.closed:
             return
-        self.gallery.inspect_identities(identities, label)
+        view, key, scan = self._view(), self.selection, self.scan
+        label = self._describe(key).removeprefix("Selected: ")
+        self.inspect.setEnabled(False)  # the selection is resolved on a worker; no second click meanwhile
+        self.selected_label.setText("Finding the outputs behind this selection…")
+
+        def done(identities, error):
+            if scan is not self.scan:
+                return
+            self.inspect.setEnabled(self.selection is not None)
+            self.selected_label.setText(self._describe(self.selection) if self.selection is not None else "")
+            if error is not None or not identities:
+                self.selected_label.setText("No saved outputs are behind this selection.")
+                return
+            self.gallery.inspect_identities(identities, label)
+
+        self.gallery.runner.submit(select_ratings(scan.records, view, key), done)

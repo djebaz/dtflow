@@ -112,7 +112,8 @@ def _group(tally: Tally) -> Group:
 
 _WEIGHTED = re.compile(r"\(([^():]+):[+-]?(?:\d+(?:\.\d*)?|\.\d+)\)")
 _CHUNKS = re.compile(r"[,;.\n|]+")
-_WORD = re.compile(r"[a-z][a-z'\-]{2,}")
+_WORD = re.compile(r"[^\W\d_](?:[^\W\d_]|['\-]){2,}")  # letters of any script; digits and underscores split words
+_TAGS = re.compile(r"<[^<>]*>")  # <lora:name:0.8>-style blocks are not prompt words
 _STOP = frozenset(
     "the and with for from into onto over under this that these those their its his her they them you your are was were "
     "has have had not but out off one two very more most than then also just like".split()
@@ -122,7 +123,7 @@ _STOP = frozenset(
 def tokenize(prompt: str) -> frozenset[str]:
     """Lower-cased words and adjacent two-word phrases of the recorded prompt; weight syntax and punctuation removed."""
     terms: set[str] = set()
-    for chunk in _CHUNKS.split(_WEIGHTED.sub(r"\1", prompt.casefold())):
+    for chunk in _CHUNKS.split(_WEIGHTED.sub(r"\1", _TAGS.sub(" ", prompt.casefold()))):
         words = [word.strip("'-") for word in _WORD.findall(chunk)]
         previous = ""
         for word in words:
@@ -268,6 +269,7 @@ class PairResult:
     cells: dict  # (row index, column index) -> Group; the diagonal counts outputs with exactly that one LoRA
     combinations: tuple[Entry, ...]  # key ("combo", ((name, weight), ...))
     omitted: int  # LoRAs not shown in the matrix
+    combo_total: int = 0  # distinct exact combinations before the display limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +301,7 @@ class TermResult:
     columns: tuple[tuple[float, float], ...]  # LoRA weight bins of the term × weight matrix
     matrix: dict  # (term, bin index) -> Group
     matrix_terms: tuple[str, ...]
+    total: int = 0  # terms with a row before the display limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,8 +319,9 @@ class TriggerResult:
     emphasis: tuple[Entry, ...]  # key ("emph", lora, phrase, explicit weight)
     phrase: str
     columns: tuple[tuple[float, float], ...]
-    matrix_rows: tuple[tuple[float | None, str], ...]  # explicit weight (None = absent) and its label
+    matrix_rows: tuple[tuple[object, str], ...]  # ("absent" | "plain" | explicit weight, label)
     matrix: dict  # (row index, bin index) -> Group
+    total: int = 0  # trigger rows before the display limit
 
 
 def summarize(records: list[Record], unreadable: int) -> Summary:
@@ -342,16 +346,27 @@ def lora_names(records: list[Record]) -> tuple[str, ...]:
     return tuple(name for name, _ in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0].casefold())))
 
 
-def rank_loras(records: list[Record], view: View) -> tuple[Entry, ...]:
-    tallies: dict[str, Tally] = {}
-    for record in records:
-        for name in names(record) or (NO_LORA,):
-            tallies.setdefault(name, Tally(True)).add(record)
-    entries = [Entry(("lora", name), _group(t)) for name, t in tallies.items()]
+@dataclass(frozen=True, slots=True)
+class RankResult:
+    loras: tuple[Entry, ...]
+    models: tuple[Entry, ...]  # one row per checkpoint of the scope
+
+
+def _ranked(tallies: dict, kind: str, view: View) -> tuple[Entry, ...]:
+    entries = [Entry((kind, name), _group(t)) for name, t in tallies.items()]
 
     def sparse(entry):
         group = entry.group
         return group.rated("adherence") < view.min_samples and group.rated("quality") < view.min_samples
+
+    def share(group):
+        # A dimension below the minimum rated sample does not decide the order.
+        values = [
+            poor_share(counts) or 0
+            for dim, counts in (("adherence", group.a), ("quality", group.q))
+            if group.rated(dim) >= view.min_samples
+        ]
+        return max(values, default=0)
 
     def order(entry):
         group = entry.group
@@ -362,11 +377,20 @@ def rank_loras(records: list[Record], view: View) -> tuple[Entry, ...]:
         elif view.sort == "mean_q":
             value = mean(group.q) if mean(group.q) is not None else 9
         else:  # highest poor share of either dimension first
-            share = max(poor_share(group.a) or 0, poor_share(group.q) or 0)
-            value = -share
+            value = -share(group)
         return (sparse(entry), value, -group.n, entry.key[1].casefold())
 
     return tuple(sorted(entries, key=order))
+
+
+def rank_loras(records: list[Record], view: View) -> RankResult:
+    by_lora: dict[str, Tally] = {}
+    by_model: dict[str, Tally] = {}
+    for record in records:
+        for name in names(record) or (NO_LORA,):
+            by_lora.setdefault(name, Tally(True)).add(record)
+        by_model.setdefault(record.model, Tally(True)).add(record)
+    return RankResult(_ranked(by_lora, "lora", view), _ranked(by_model, "model", view))
 
 
 def weight_curve(records: list[Record], view: View) -> WeightResult:
@@ -421,6 +445,7 @@ def pairs(records: list[Record], view: View) -> PairResult:
         {key: _group(t) for key, t in cells.items()},
         tuple(Entry(("combo", key), _group(t)) for key, t in ordered),
         len(ranked) - len(shown),
+        len(combos),
     )
 
 
@@ -433,8 +458,9 @@ def _compare(strata: dict, key: tuple, minimum: int) -> tuple[Comparison, set]:
     """``strata`` maps stratum -> (with tally, all tally).
 
     Each rating dimension is pooled independently over the strata that have the minimum rated outputs of that
-    dimension on both sides. A dimension with no such stratum shows its raw totals and is not comparable (shown dark).
-    The returned set is the union of qualifying strata, used to select the outputs behind the counts.
+    dimension on both sides. A dimension with no such stratum shows its raw totals over every stratum that contains
+    the term or trigger and is not comparable (shown dark). The returned set holds the strata behind the shown
+    counts (qualifying strata per comparable dimension, every stratum otherwise): drill-down selects from it.
     """
     pools = {}
     for dimension in ("adherence", "quality"):
@@ -465,17 +491,18 @@ def _compare(strata: dict, key: tuple, minimum: int) -> tuple[Comparison, set]:
         )
     ok_a, used_a, wa, oa, nwa, nowa = pools["a"]
     ok_q, used_q, wq, oq, nwq, nowq = pools["q"]
-    union = used_a | used_q
+    everything = set(strata)
+    chosen = (used_a if ok_a else everything) | (used_q if ok_q else everything)
     comparison = Comparison(
         key,
         Group(max(nwa, nwq), 0, wa, wq),
         Group(max(nowa, nowq), 0, oa, oq),
-        len(union),
+        len(used_a | used_q),
         len(strata),
         ok_a,
         ok_q,
     )
-    return comparison, union
+    return comparison, chosen
 
 
 def _term_strata(records: list[Record], minimum: int) -> dict[str, dict]:
@@ -493,6 +520,18 @@ def _term_strata(records: list[Record], minimum: int) -> dict[str, dict]:
     return result
 
 
+def _strata_of_term(records: list[Record], term: str) -> dict:
+    """The strata of one term, without tallying every other term (drill-down)."""
+    totals: dict[tuple, Tally] = {}
+    withs: dict[tuple, Tally] = {}
+    for record in records:
+        key = stratum(record)
+        totals.setdefault(key, Tally()).add(record)
+        if term in record.terms:
+            withs.setdefault(key, Tally()).add(record)
+    return {key: (t, totals[key]) for key, t in withs.items()}
+
+
 def _sorted_terms(rows: list[Comparison], view: View) -> list[Comparison]:
     def drop(row):
         values = [d for d in (row.delta("adherence"), row.delta("quality")) if d is not None]
@@ -507,10 +546,18 @@ def _sorted_terms(rows: list[Comparison], view: View) -> list[Comparison]:
     return sorted(rows, key=order)
 
 
+def _lora_weight(record: Record, lora: str) -> float | None:
+    """The recorded weight of ``lora`` (its first listing): the one weight every bin and drill-down agrees on."""
+    return next((w for n, w in record.loras if n == lora), None)
+
+
 def terms(records: list[Record], view: View) -> TermResult:
-    candidates = _term_strata(records, view.min_samples)
-    rows = [_compare(strata, ("term", term), view.min_samples)[0] for term, strata in candidates.items()]
-    rows = _sorted_terms(rows, view)[:MAX_TERM_ROWS]
+    compared = {
+        term: _compare(strata, ("term", term), view.min_samples)
+        for term, strata in _term_strata(records, view.min_samples).items()
+    }
+    ordered = _sorted_terms([row for row, _ in compared.values()], view)
+    rows = ordered[:MAX_TERM_ROWS]
     columns: tuple = ()
     matrix: dict = {}
     shown: tuple[str, ...] = ()
@@ -518,22 +565,24 @@ def terms(records: list[Record], view: View) -> TermResult:
         shown = tuple(row.key[1] for row in rows[:MAX_TERM_WEIGHT_ROWS])
         edges = {}
         for record in records:
-            for name, weight in record.loras:
-                if name == view.lora:
-                    edges.setdefault(_bin(weight, view.bin_width), len(edges))
+            weight = _lora_weight(record, view.lora)
+            if weight is not None:
+                edges.setdefault(_bin(weight, view.bin_width), len(edges))
         columns = tuple(sorted(edges))
         position = {edge: i for i, edge in enumerate(columns)}
         tallies: dict[tuple, Tally] = {}
-        wanted = set(shown)
+        chosen = {term: compared[term][1] for term in shown}
         for record in records:
-            weight = next((w for n, w in record.loras if n == view.lora), None)
+            weight = _lora_weight(record, view.lora)
             if weight is None:
                 continue
             column = position[_bin(weight, view.bin_width)]
-            for term in record.terms & wanted:
-                tallies.setdefault((term, column), Tally()).add(record)
+            key = stratum(record)
+            for term in record.terms.intersection(chosen):
+                if key in chosen[term]:  # the same strata the term row and its drill-down use
+                    tallies.setdefault((term, column), Tally()).add(record)
         matrix = {key: _group(t) for key, t in tallies.items()}
-    return TermResult(view.lora, tuple(rows), columns, matrix, shown)
+    return TermResult(view.lora, tuple(rows), columns, matrix, shown, len(ordered))
 
 
 def _trigger_strata(records: list[Record], lora: str, phrase: str):
@@ -554,6 +603,16 @@ def _trigger_strata(records: list[Record], lora: str, phrase: str):
     return {key: (withs.get(key, Tally()), total) for key, total in totals.items()}, unknown
 
 
+ABSENT, PLAIN = "absent", "plain"  # emphasis-matrix rows besides the explicit weights
+
+
+def _emphasis_row(state: str, weight: float | None):
+    """Row of one observation: absent, present without an explicit weight (plain or ambiguous), or its weight."""
+    if state == "absent":
+        return ABSENT
+    return PLAIN if weight is None else weight
+
+
 def triggers(records: list[Record], view: View) -> TriggerResult:
     wanted = (view.lora,) if view.lora else lora_names(records)
     pairs_seen: Counter = Counter()
@@ -567,10 +626,10 @@ def triggers(records: list[Record], view: View) -> TriggerResult:
             continue
         strata, unknown = _trigger_strata(records, name, phrase)
         comparison, used = _compare(strata, ("trigger", name, phrase), view.min_samples)
-        # Present/absent rows are pooled over the comparable strata only (same checkpoint and LoRA set).
         rows.append(TriggerRow(name, phrase, comparison, _group(unknown)))
         used_by[name, phrase] = used
     rows.sort(key=lambda r: (not r.comparison.comparable, -r.comparison.with_.n, r.lora, r.phrase))
+    total = len(rows)
     rows = rows[:MAX_TRIGGER_ROWS]
     phrase = (
         view.phrase
@@ -595,26 +654,34 @@ def triggers(records: list[Record], view: View) -> TriggerResult:
     if view.lora and phrase:
         used = used_by.get((view.lora, phrase), set())
         weights = sorted({k[3] for k in emphasis if k[1] == view.lora and k[2] == phrase})
-        matrix_rows = ((None, "absent"), *((w, f"w = {w:.2f}") for w in weights))
+        matrix_rows = (
+            (ABSENT, "absent"),
+            (PLAIN, "present, no explicit weight"),
+            *((w, f"w = {w:.2f}") for w in weights),
+        )
         edges = sorted(
-            {_bin(w, view.bin_width) for r in records for n, w in r.loras if n == view.lora and stratum(r) in used}
+            {
+                _bin(w, view.bin_width)
+                for r in records
+                if stratum(r) in used and (w := _lora_weight(r, view.lora)) is not None
+            }
         )
         columns = tuple(edges)
         position = {edge: i for i, edge in enumerate(columns)}
-        row_index = {w: i for i, (w, _) in enumerate(matrix_rows)}
+        row_index = {key: i for i, (key, _) in enumerate(matrix_rows)}
         tallies: dict[tuple, Tally] = {}
         for record in records:
             if stratum(record) not in used:
                 continue
-            weight = next((w for n, w in record.loras if n == view.lora), None)
+            weight = _lora_weight(record, view.lora)
             state = next((t for t in record.triggers if t[0] == view.lora and t[1] == phrase), None)
             if weight is None or state is None or state[2] == "unknown":
                 continue
-            row = None if state[2] == "absent" else state[3]
+            row = _emphasis_row(state[2], state[3])
             if row in row_index:
                 tallies.setdefault((row_index[row], position[_bin(weight, view.bin_width)]), Tally()).add(record)
         matrix = {key: _group(t) for key, t in tallies.items()}
-    return TriggerResult(view.lora, tuple(rows), entries, phrase, columns, matrix_rows, matrix)
+    return TriggerResult(view.lora, tuple(rows), entries, phrase, columns, matrix_rows, matrix, total)
 
 
 def project(records: list[Record], view: View):
@@ -634,22 +701,20 @@ def project(records: list[Record], view: View):
 # ------------------------------------------------------------------------------------------------- drill-down
 
 
-def _usable(records: list[Record], view: View, key: tuple) -> set:
-    if key[0] == "term":
-        strata = _term_strata(records, view.min_samples).get(key[1], {})
-        return _compare(strata, key, view.min_samples)[1]
-    strata, _ = _trigger_strata(records, key[1], key[2])
-    return _compare(strata, key, view.min_samples)[1]
-
-
 def select(records: list[Record], view: View, key: tuple) -> tuple[str, ...]:
-    """Identities of the saved outputs behind one bar, point, cell or row (counts in the charts match this set)."""
+    """Identities of the saved outputs behind one bar, point, cell or row.
+
+    Only rated outputs are ever scanned, so the set matches the charts: term and trigger rows select from the same
+    strata their counts were pooled over.
+    """
     scoped = in_scope(records, view)
     kind = key[0]
     if kind == "lora":
         picked = [r for r in scoped if (key[1] in names(r) if key[1] else not r.loras)]
+    elif kind == "model":
+        picked = [r for r in scoped if r.model == key[1]]
     elif kind == "weight":
-        picked = [r for r in scoped if any(n == key[1] and key[2] <= w < key[3] for n, w in r.loras)]
+        picked = [r for r in scoped if (w := _lora_weight(r, key[1])) is not None and key[2] <= w < key[3]]
     elif kind == "pair":
         picked = [r for r in scoped if key[1] in names(r) and key[2] in names(r)]
     elif kind == "single":
@@ -658,37 +723,43 @@ def select(records: list[Record], view: View, key: tuple) -> tuple[str, ...]:
         picked = [r for r in scoped if r.loras == key[1]]
     elif kind in ("term", "termweight"):
         term, side = key[1], key[2]
-        used = _usable(scoped, view, ("term", term))
+        chosen = _compare(_strata_of_term(scoped, term), ("term", term), view.min_samples)[1]
         picked = []
         for r in scoped:
-            if used and stratum(r) not in used:
-                continue
-            if (term in r.terms) != (side == "with"):
+            if stratum(r) not in chosen or (term in r.terms) != (side == "with"):
                 continue
             if kind == "termweight":
-                picked.append(r) if any(n == view.lora and key[3] <= w < key[4] for n, w in r.loras) else None
-            else:
-                picked.append(r)
+                weight = _lora_weight(r, view.lora)
+                if weight is None or not key[3] <= weight < key[4]:
+                    continue
+            picked.append(r)
     elif kind in ("trigger", "emph", "emphweight"):
         name, phrase, state = key[1], key[2], key[3]
-        used = _usable(scoped, view, ("trigger", name, phrase)) if state != "unknown" else set()
-        picked = []
-        for r in scoped:
-            observed = next((t for t in r.triggers if t[0] == name and t[1] in (phrase, "")), None)
-            if observed is None or (state == "unknown") != (observed[2] == "unknown"):
-                continue
-            if state != "unknown" and used and stratum(r) not in used:
-                continue
-            if kind == "trigger":
-                ok = observed[2] == state
-            elif kind == "emph":
-                ok = observed[2] == "present" and observed[3] == state
-            else:
-                ok = (
-                    observed[2] == "absent" if state is None else observed[2] == "present" and observed[3] == state
-                ) and any(n == view.lora and key[4] <= w < key[5] for n, w in r.loras)
-            if ok:
-                picked.append(r)
+        if state == "unknown":
+            picked = [
+                r for r in scoped if (t := next((t for t in r.triggers if t[0] == name), None)) and t[2] == "unknown"
+            ]
+        else:
+            strata, _ = _trigger_strata(scoped, name, phrase)
+            chosen = _compare(strata, ("trigger", name, phrase), view.min_samples)[1]
+            picked = []
+            for r in scoped:
+                observed = next((t for t in r.triggers if t[0] == name and t[1] in (phrase, "")), None)
+                if observed is None or observed[2] == "unknown" or stratum(r) not in chosen:
+                    continue
+                if kind == "trigger":
+                    ok = observed[2] == state
+                elif kind == "emph":
+                    ok = observed[2] == "present" and observed[3] == state
+                else:
+                    weight = _lora_weight(r, name)
+                    ok = (
+                        _emphasis_row(observed[2], observed[3]) == state
+                        and weight is not None
+                        and key[4] <= weight < key[5]
+                    )
+                if ok:
+                    picked.append(r)
     else:
         picked = []
     return tuple(r.identity for r in picked)

@@ -1,4 +1,4 @@
-"""Explicit, read-only scan of saved still images into compact typed records, plus worker-side projections.
+"""Explicit, read-only scan of the rated saved still images into compact typed records, plus worker-side projections.
 
 The scan reads only the execution database (request, ratings) and the exact-content LoRA trigger metadata. It never
 reads sidecar files, decodes images or contacts a provider. Rating filters of the Gallery are not part of the query.
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from threading import Event
 
 from dtflow.core.gallery import GalleryQuery
-from dtflow.core.rating_analysis import Record, View, parse_record, project
+from dtflow.core.rating_analysis import Record, View, parse_record, project, select
 from dtflow.persistence import gallery
 from dtflow.persistence.assets import read_lora_trigger_metadata
 from dtflow.persistence.store import PersistenceError
@@ -27,10 +27,12 @@ class AnalysisCancelled(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Scan:
-    records: tuple[Record, ...]
-    unreadable: int
-    total: int
+    records: tuple[Record, ...]  # rated outputs only
+    unreadable: int  # rated outputs whose recorded request could not be read
+    total: int  # every saved still image of the scope, counted without reading it
     trigger_metadata_unavailable: bool
+    rated_a: int = 0  # COUNTs over the whole scope, for the unrated figures
+    rated_q: int = 0
 
 
 def scope_query(models: tuple[str, ...], since: str | None, until: str | None) -> GalleryQuery:
@@ -47,12 +49,17 @@ def _scan(state, query: GalleryQuery, cancelled: Event, progress: Callable[[int,
     with gallery.reader(state, read_budget_seconds=READ_BUDGET_SECONDS) as db:
         if db is None:
             return Scan((), 0, 0, False)
-        total = gallery.rating_total(db, query)
+        every, rated_a, rated_q = gallery.rating_counts(db, query)
+        total = gallery.rating_total(db, query)  # rated outputs: the only ones read
         progress(0, total)
+        if cancelled.is_set():
+            raise AnalysisCancelled
         contents = sorted(gallery.rating_contents(db, query))
         try:
             # Unknown or unbound names never borrow another file's trigger words.
             for start in range(0, len(contents), CONTENT_BATCH):
+                if cancelled.is_set():
+                    raise AnalysisCancelled
                 triggers.update(read_lora_trigger_metadata(state, tuple(contents[start : start + CONTENT_BATCH])))
         except (PersistenceError, sqlite3.Error, OSError, ValueError):
             triggers, unavailable = {}, True
@@ -67,9 +74,14 @@ def _scan(state, query: GalleryQuery, cancelled: Event, progress: Callable[[int,
             if scanned % PROGRESS_STEP == 0:
                 progress(scanned, total)
         progress(total, total)
-    return Scan(tuple(records), unreadable, total, unavailable)
+    return Scan(tuple(records), unreadable, every, unavailable, rated_a, rated_q)
 
 
 async def project_ratings(records: tuple[Record, ...], view: View):
     """Projections of already scanned records run off the GUI thread; only the small result returns."""
     return await asyncio.to_thread(project, list(records), view)
+
+
+async def select_ratings(records: tuple[Record, ...], view: View, key: tuple) -> tuple[str, ...]:
+    """The identities behind one chart selection, resolved off the GUI thread."""
+    return await asyncio.to_thread(select, list(records), view, key)

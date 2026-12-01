@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QToolTip, QWidget
 
 from dtflow.ui.theme import load_tokens
 
-LEVELS = ("ratingLowMid", "ratingMid", "ratingHighMid", "runStart")  # between accent (5★) and runStart (1★)
+LEVELS = ("ratingLowMid", "ratingMid", "ratingHighMid", "runStart")  # between accent (1★) and runStart (5★)
 
 
 def palette() -> dict[str, QColor]:
@@ -29,8 +29,8 @@ def palette() -> dict[str, QColor]:
 
 
 def level_colors(colors: dict[str, QColor]) -> list[QColor]:
-    """Index 0 = 1★ (runStart) … 4 = 5★ (accent): the existing blue-to-purple rating sequence."""
-    return [colors["runStart"], colors["ratingHighMid"], colors["ratingMid"], colors["ratingLowMid"], colors["accent"]]
+    """Index 0 = 1★ (accent blue) … 4 = 5★ (runStart purple): the existing blue-to-purple rating sequence."""
+    return [colors["accent"], colors["ratingLowMid"], colors["ratingMid"], colors["ratingHighMid"], colors["runStart"]]
 
 
 def mean_color(colors: dict[str, QColor], value: float) -> QColor:
@@ -110,6 +110,31 @@ class _Hit(QWidget):
         self.current = key
         self.update()
 
+    def keys(self) -> list:
+        """Selectable keys in reading order, for keyboard navigation."""
+        return []
+
+    def keyPressEvent(self, event):
+        keys = [key for key in self.keys() if key is not None]
+        step = {Qt.Key.Key_Down: 1, Qt.Key.Key_Right: 1, Qt.Key.Key_Up: -1, Qt.Key.Key_Left: -1}.get(event.key())
+        if keys and (step is not None or event.key() in (Qt.Key.Key_Home, Qt.Key.Key_End)):
+            index = keys.index(self.current) if self.current in keys else None
+            if event.key() == Qt.Key.Key_Home:
+                index = 0
+            elif event.key() == Qt.Key.Key_End:
+                index = len(keys) - 1
+            elif index is None:
+                index = 0 if step > 0 else len(keys) - 1
+            else:
+                index = min(max(index + step, 0), len(keys) - 1)
+            self.current = keys[index]
+            self.update()
+            self.selected.emit(self.current)
+        elif keys and self.current is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.activated.emit(self.current)
+        else:
+            super().keyPressEvent(event)
+
     def mousePressEvent(self, event):
         found = self.hit(event.position())
         if found is not None and found[0] is not None:
@@ -167,6 +192,9 @@ class BarTable(_Hit):
             result.append((x, width * part / total))
             x += width * part / total
         return result
+
+    def keys(self):
+        return [row.key for row in self.rows]
 
     def hit(self, point):
         index = int((point.y() - self.HEAD) // self.ROW)
@@ -250,6 +278,14 @@ class Heatmap(_Hit):
     def sizeHint(self):
         return self.minimumSize()
 
+    def keys(self):
+        return [
+            self.cells[row, col][3]
+            for row in range(len(self.row_labels))
+            for col in range(len(self.col_labels))
+            if (row, col) in self.cells
+        ]
+
     def hit(self, point):
         col = int((point.x() - self.LABEL_W) // self.cell_w)
         row = int((point.y() - self.HEAD) // self.CELL_H)
@@ -320,27 +356,40 @@ class Series:
 
 
 class WeightPlot(_Hit):
-    """Straight lines between observed bins only; the line breaks at bins below the minimum sample."""
+    """Straight lines between neighbouring observed bins only. The line breaks at a bin below the minimum sample and
+    wherever bins are missing between two observed ones (a tick on the axis marks the unobserved weights)."""
+
+    TOP = 48  # legend row and the adherence count labels above the highest point
+    BOTTOM = 76  # quality count labels, axis labels and the axis title below the lowest point
+    SIDE = 40
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.series: list[Series] = []
         self.xs: list[float] = []
+        self.labels: list[str] = []
+        self.width_step = 0.0
         self.empty = ""
-        self.setMinimumHeight(300)
+        self.setMinimumHeight(320)
 
-    def set_data(self, series, xs, empty: str = "") -> None:
+    def set_data(self, series, xs, empty: str = "", labels=None, step: float = 0.0) -> None:
         self.series, self.xs, self.empty = series, xs, empty
+        self.labels = list(labels) if labels else [f"{x:g}" for x in xs]
+        self.width_step = step
         self.update()
 
+    def keys(self):
+        return [point[4] for point in (self.series[0].points if self.series else [])]
+
     def _area(self) -> QRectF:
-        return QRectF(48, 14, max(10, self.width() - 66), max(10, self.height() - 64))
+        return QRectF(48, self.TOP, max(10, self.width() - 66), max(10, self.height() - self.TOP - self.BOTTOM))
 
     def _x(self, value: float) -> float:
         area = self._area()
         low, high = min(self.xs), max(self.xs)
         span = (high - low) or 1.0
-        return area.left() + 18 + (area.width() - 36) * (value - low) / span
+        inner = area.width() - 2 * self.SIDE
+        return area.left() + self.SIDE + (inner * (value - low) / span if high != low else inner / 2)
 
     def _y(self, value: float) -> float:
         area = self._area()
@@ -356,6 +405,9 @@ class WeightPlot(_Hit):
                     best, distance = (key, tip), d
         return best
 
+    def _missing(self, left: float, right: float) -> bool:
+        return self.width_step > 0 and right - left > self.width_step * 1.5
+
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -365,6 +417,15 @@ class WeightPlot(_Hit):
             painter.drawText(QRectF(6, 0, self.width() - 12, 40), Qt.AlignmentFlag.AlignVCenter, self.empty)
             return
         area = self._area()
+        # Legend row above the plot, never over the data.
+        legend_x = area.left()
+        for series in self.series:
+            painter.setPen(QPen(series.color, 2))
+            painter.drawLine(QPointF(legend_x, 12), QPointF(legend_x + 18, 12))
+            painter.setPen(colors["text"])
+            width = painter.fontMetrics().horizontalAdvance(series.name)
+            painter.drawText(QRectF(legend_x + 24, 4, width + 4, 16), Qt.AlignmentFlag.AlignVCenter, series.name)
+            legend_x += 24 + width + 24
         painter.setPen(QPen(colors["border"], 1))
         for level in range(1, 6):
             y = self._y(level)
@@ -375,25 +436,30 @@ class WeightPlot(_Hit):
             )
             painter.setPen(QPen(colors["border"], 1))
         painter.setPen(colors["secondary"])
-        for x in self.xs:
-            painter.drawText(
-                QRectF(self._x(x) - 30, area.bottom() + 6, 60, 16), Qt.AlignmentFlag.AlignCenter, f"{x:.2f}"
-            )
+        label_top = area.bottom() + 30  # below the quality count labels
+        for x, text in zip(self.xs, self.labels, strict=False):
+            painter.drawText(QRectF(self._x(x) - 40, label_top, 80, 16), Qt.AlignmentFlag.AlignCenter, text)
+        for left, right in zip(self.xs, self.xs[1:], strict=False):
+            if self._missing(left, right):
+                mid = self._x((left + right) / 2)
+                painter.setPen(QPen(colors["borderStrong"], 1, Qt.PenStyle.DashLine))
+                painter.drawLine(QPointF(mid, area.bottom() - 8), QPointF(mid, area.bottom()))
         for series in self.series:
             line = QPen(series.color, 2)
-            previous = None
+            previous, previous_x = None, None
             for x, mean, _n, gap, _key, _tip in series.points:
                 px = self._x(x)
                 if gap or mean is None:
                     previous = None
                     painter.setPen(QPen(colors["borderStrong"], 2))
                     painter.drawLine(QPointF(px, area.bottom() - 6), QPointF(px, area.bottom()))
+                    previous_x = x
                     continue
                 point = QPointF(px, self._y(mean))
-                if previous is not None:
+                if previous is not None and not self._missing(previous_x, x):
                     painter.setPen(line)
                     painter.drawLine(previous, point)
-                previous = point
+                previous, previous_x = point, x
             for x, mean, _n, gap, key, _tip in series.points:
                 if gap or mean is None:
                     continue
@@ -401,25 +467,17 @@ class WeightPlot(_Hit):
                 painter.setPen(QPen(colors["text"] if key is not None and key == self.current else series.color, 2))
                 painter.setBrush(series.color)
                 painter.drawEllipse(point, 4, 4)
-        # Rated counts per series: adherence above its points, quality below.
-        painter.setPen(colors["secondary"])
+        # Rated counts per series: adherence above its points, quality below, kept inside the widget.
         for index, series in enumerate(self.series):
             for x, mean, n, gap, _key, _tip in series.points:
                 if not gap and mean is not None:
-                    top = self._y(mean) - 24 if index == 0 else self._y(mean) + 10
+                    top = max(self._y(mean) - 24, 20.0) if index == 0 else min(self._y(mean) + 10, label_top - 16)
                     painter.setPen(series.color.lighter(150))
                     painter.drawText(QRectF(self._x(x) - 30, top, 60, 14), Qt.AlignmentFlag.AlignCenter, f"n={n:,}")
         painter.setPen(colors["secondary"])
         painter.drawText(
             QRectF(area.left(), self.height() - 20, area.width(), 16), Qt.AlignmentFlag.AlignCenter, "LoRA weight"
         )
-        legend_x = area.right() - 150
-        for index, series in enumerate(self.series):
-            y = area.top() + 8 + index * 18
-            painter.setPen(QPen(series.color, 2))
-            painter.drawLine(QPointF(legend_x, y + 6), QPointF(legend_x + 18, y + 6))
-            painter.setPen(colors["text"])
-            painter.drawText(QRectF(legend_x + 24, y, 130, 14), Qt.AlignmentFlag.AlignVCenter, series.name)
 
 
 class Legend(QWidget):

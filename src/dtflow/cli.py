@@ -266,7 +266,10 @@ async def run_gallery(args: argparse.Namespace) -> int:
             )
         )
     else:
-        query = GalleryQuery(**{name: getattr(args, name) for name in GalleryQuery.__dataclass_fields__})
+        # Options a subcommand does not define keep the query's own defaults.
+        query = GalleryQuery(
+            **{name: getattr(args, name) for name in GalleryQuery.__dataclass_fields__ if hasattr(args, name)}
+        )
         page = await query_outputs(args.state, query)
         print(json.dumps(asdict(page), indent=2))
     return EXIT_OK
