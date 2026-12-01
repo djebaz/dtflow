@@ -16,18 +16,23 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication, QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
+from dtflow.core.rating_insights import size_band_label, size_group
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
     CombinationWeights,
-    MeanRatingComparison,
+    DistributionTable,
     RangeTrend,
     RatingHistogram,
+    ResolutionDistribution,
+    ResolutionMeans,
     WeightRangeComparison,
 )
-from dtflow.ui.rating_charts import BarTable, Cell, OverviewLegend, Row, Series, palette
+from dtflow.ui.rating_charts import Cell, Row, Series, palette
 from dtflow.ui.theme import apply_theme, load_tokens
 
 FORM = Path(__file__).resolve().parents[2] / "src" / "dtflow" / "ui" / "forms" / "insights_dashboard.ui"
+
+MINIMUM = 30  # illustrative minimum rated sample; --sparse puts some points below it
 
 # Presentation-only, fictional output counts, not a statistical acceptance fixture.
 WEIGHTS = (
@@ -125,41 +130,48 @@ def _table(root, name, rows, selected=0):
 
 def _trend(root, host, points, title, band, dimensions=("Fidelity", "Quality")):
     chart = _mount(root, host, RangeTrend())
-    chart.axis_title = title
     colors = palette()
     series = []
     for dimension in dimensions:
         index = 1 if dimension == "Fidelity" else 2
-        color = colors["accent" if index == 1 else "runStart"]
-        line = Series(dimension, color)
+        line = Series(
+            dimension, colors["accent" if index == 1 else "runStart"], marker="circle" if index == 1 else "diamond"
+        )
         for row in points:
             x, counts = row[0], row[index]
-            tip = f"{title} {x:g} · {dimension} {mean(counts):.2f} · n={rated(counts):,} (illustrative)"
-            line.points.append((x, mean(counts), rated(counts), False, ("preview", host, x), tip))
+            n = rated(counts)
+            tip = f"{title} {x:g} · {dimension} {mean(counts):.2f} · n={n:,} (illustrative)"
+            line.points.append((x, mean(counts) if n else None, n, n == 0, ("preview", host, x), tip))
         series.append(line)
-    xs = [row[0] for row in points]
-    chart.set_data(series, xs)
-    chart.set_band(band)
+    chart.configure(title, band, MINIMUM)
+    chart.set_data(series, [row[0] for row in points])
     return chart
 
 
 def _distributions(root, host, rows, heading):
-    chart = _mount(root, host, BarTable())
-    chart.configure((heading, "F / Q distribution"), (3, 5) if host == "guidanceRangeDistributionHost" else (2, 5))
+    chart = _mount(root, host, DistributionTable())
+    chart.configure((heading, ""), (3, 5) if host == "guidanceRangeDistributionHost" else (2, 5))
     chart.set_rows(
         tuple(Row(("preview", host, label), (Cell(label), Cell(f=f, q=q)), "Illustrative data") for label, f, q in rows)
     )
     return chart
 
 
-def populate(root):
+def populate(root, sparse=False):
+    if sparse:  # thin data: a few ratings per point, one dimension unrated, one resolution group missing
+        global WEIGHTS, GUIDANCE, STEPS, RESOLUTIONS
+        WEIGHTS = tuple(
+            (x, tuple(n // 12 for n in f), tuple(n // 12 for n in q) if x != 0.55 else (0,) * 6) for x, f, q in WEIGHTS
+        )
+        STEPS = tuple((x, f, q) for x, (_, f, q) in zip((8, 12, 16, 20, 24, 28, 36), WEIGHTS, strict=True))
+        GUIDANCE = tuple((x, f, q) for x, (_, f, q) in zip((2, 2.5, 3, 4, 5, 6, 7), WEIGHTS, strict=True))
+        RESOLUTIONS = RESOLUTIONS[:2]
     criterion = _widget(root, QComboBox, "overviewCriterion")
     criterion.addItems(("Balanced — paired F/Q", "Fidelity", "Quality"))
     _widget(root, QComboBox, "loraSelect").addItems(("CharacterPro", "DetailBoost", "LightFX", "StyleAnimeXL"))
     _widget(root, QComboBox, "samplerSelect").addItems(("DPM++ 2M SDE", "Euler a", "UniPC"))
-    _mount(root, "overviewLegendHost", OverviewLegend())
     _label(root, "overviewEvidence", "ILLUSTRATIVE DATA — DESIGN REVIEW ONLY · Observed ratings, not predictions")
-    _label(root, "weightRangeSummary", "Supported observed range 0.65–0.85 · CharacterPro")
+    _label(root, "weightRangeSummary", "Best observed weight: 0.65–0.85 (within 0.10★ of the best) · CharacterPro")
     _trend(root, "weightTrendHost", WEIGHTS, "LoRA weight", (0.65, 0.85))
     _table(
         root,
@@ -176,12 +188,21 @@ def populate(root):
     )
     ranges.set_rows(
         (
-            ("preview", "weight", name), name, "Example checkpoint · txt2img · DT+",
-            lo, hi,
-            tuple((x, "poor" if x <= 0.3 else "unknown" if x == 1.2 else "rated")
-                  for x in sorted({0.2, 0.3, lo, hi, 1.0, 1.2})),
-            ((0.2, 0.3),), len({0.2, 0.3, lo, hi, 1.0}),
-            f, q, f"Rated F / Q {counts}", f"{name} · {lo:g}–{hi:g} · F {f} · Q {q}",
+            ("preview", "weight", name),
+            name,
+            "Example checkpoint · txt2img · DT+",
+            lo,
+            hi,
+            tuple(
+                (x, "poor" if x <= 0.3 else "unknown" if x == 1.2 else "rated")
+                for x in sorted({0.2, 0.3, lo, hi, 1.0, 1.2})
+            ),
+            ((0.2, 0.3),),
+            len({0.2, 0.3, lo, hi, 1.0}),
+            f,
+            q,
+            f"Rated F / Q {counts}",
+            f"{name} · {lo:g}–{hi:g} · F {f} · Q {q}",
         )
         for name, lo, hi, f, q, counts in range_rows
     )
@@ -189,8 +210,10 @@ def populate(root):
     combos = _table(
         root,
         "combinationRankingTable",
-        [(name, _number(f), _number(q), _counts(f, q), count)
-         for (name, f, q), count in zip(COMBINATIONS, (8, 5, 1), strict=True)],
+        [
+            (name, _number(f), _number(q), _counts(f, q), count)
+            for (name, f, q), count in zip(COMBINATIONS, (8, 5, 1), strict=True)
+        ],
     )
     joint_weights = _mount(root, "combinationWeightsHost", CombinationWeights())
     fidelity = _mount(root, "combinationFidelityHost", RatingHistogram("Fidelity"))
@@ -204,10 +227,15 @@ def populate(root):
             quality.set_distribution(q, maximum)
             joint_weights.set_rows(
                 (
-                    (part.rsplit(" ", 1)[0], *(
-                        (float(bounds[0]), float(bounds[-1]))
-                        if (bounds := part.rsplit(" ", 1)[1].split("–")) else (0.0, 0.0)
-                    ), (0.25, 1.25))
+                    (
+                        part.rsplit(" ", 1)[0],
+                        *(
+                            (float(bounds[0]), float(bounds[-1]))
+                            if (bounds := part.rsplit(" ", 1)[1].split("–"))
+                            else (0.0, 0.0)
+                        ),
+                        (0.25, 1.25),
+                    )
                     for part in name.split(" + ")
                 )
             )
@@ -216,21 +244,27 @@ def populate(root):
 
     combos.currentCellChanged.connect(select_combination)
     select_combination(0, 0, -1, -1)
-    _label(root, "resolutionSummary", "Best observed resolution: 1024×1536 (2:3)")
-    _table(
-        root,
-        "resolutionRankingTable",
-        [(name, aspect, mp, _number(f), _number(q), _counts(f, q)) for name, aspect, mp, f, q in RESOLUTIONS],
-    )
-    resolution_means = _mount(root, "resolutionMeanHost", MeanRatingComparison())
-    resolution_means.configure(("Resolution", "Mean rating · 0–5"), (2, 5))
-    resolution_means.set_rows(
-        tuple(
-            Row(("preview", "resolution", name), (Cell(name), Cell(f=f, q=q)), f"Rated F / Q {_counts(f, q)}")
-            for name, _, _, f, q in RESOLUTIONS
+    _label(root, "resolutionSummary", "Best group: 2:3 · medium")
+    labels = [
+        f"{ratio} · {size_band_label(band)}"
+        for ratio, band in (size_group(*map(int, name.split("×"))) for name, *_ in RESOLUTIONS)
+    ]
+    sizes = [(*map(int, name.split("×")), rated(f) < MINIMUM) for name, _, _, f, _ in RESOLUTIONS]
+    resolution_rows = tuple(
+        Row(
+            ("preview", "resolution", name),
+            (Cell(label), Cell(f=f, q=q)),
+            f"Grouped sizes: {name} · rated F / Q {_counts(f, q)}",
         )
+        for label, (name, _, _, f, q) in zip(labels, RESOLUTIONS, strict=True)
     )
-    _distributions(root, "resolutionDistributionHost", [(name, f, q) for name, _, _, f, q in RESOLUTIONS], "Resolution")
+    resolution_means = _mount(root, "resolutionMeanHost", ResolutionMeans())
+    resolution_means.configure(("Image size group", "Mean rating · 1–5"), (2, 5))
+    resolution_dist = _mount(root, "resolutionDistributionHost", ResolutionDistribution())
+    resolution_dist.configure(("Image size group", ""), (2, 5))
+    for chart in (resolution_means, resolution_dist):
+        chart.set_sizes(sizes)
+        chart.set_rows(resolution_rows)
     _table(
         root,
         "samplerRankingTable",
@@ -240,7 +274,7 @@ def populate(root):
             ("UniPC", "16–28", "3–6", "4.36", "4.44", "4.8 s", "388 / 380"),
         ],
     )
-    _label(root, "stepsSummary", "Supported observed steps: 20–28 · DPM++ 2M SDE")
+    _label(root, "stepsSummary", "Best observed steps: 20–28 (within 0.10★ of the best) · DPM++ 2M SDE")
     _trend(root, "stepTrendHost", STEPS, "Sampling steps", (20, 28))
     timing = _mount(root, "stepTimeHost", CallTimeTrend())
     times = (2.1, 3.2, 4.1, 5.2, 6.1, 7.0, 9.0)
@@ -256,28 +290,27 @@ def populate(root):
         [x for x, _, _ in STEPS],
         (20, 28),
     )
-    _label(root, "samplingBestSampler", "DPM++ 2M SDE")
-    _label(root, "samplingSupportedSteps", "20–28")
-    _label(root, "samplingDurationRange", "5.2–7.0 s/call")
     _label(root, "samplingTradeoff", "20 vs 28 steps: 1.8 s/call less time · F 4.43 vs 4.41 · Q 4.51 vs 4.47")
     _label(
         root,
         "samplingEvidenceSummary",
         "Shading marks the rating-supported steps, not a timing optimum. Recorded backend call time, once per attempt.",
     )
-    _label(root, "guidanceSupportedRange", "4–6")
-    _label(root, "guidanceBestFidelity", f"{max(mean(f) for _, f, _ in GUIDANCE):.2f}")
-    _label(root, "guidanceBestQuality", f"{max(mean(q) for _, _, q in GUIDANCE):.2f}")
-    _label(root, "guidanceSummary", "Supported observed guidance: 4–6 · DPM++ 2M SDE")
+    _label(root, "guidanceSummary", "Best observed CFG: 4–6 (within 0.10★ of the best) · DPM++ 2M SDE")
     _trend(root, "guidanceFidelityHost", GUIDANCE, "Guidance (CFG)", (4, 6), ("Fidelity",))
     _trend(root, "guidanceQualityHost", GUIDANCE, "Guidance (CFG)", (4, 6), ("Quality",))
-    _table(
-        root,
-        "guidanceEvidenceTable",
-        [(f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q), "5.1 s") for x, f, q in GUIDANCE],
-        selected=4,
+    cfg_table = _mount(root, "guidanceDistributionHost", DistributionTable())
+    cfg_table.configure(("CFG", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (2, 3, 2, 2, 7))
+    cfg_table.set_rows(
+        tuple(
+            Row(
+                ("preview", "cfg", x),
+                (Cell(f"{x:g}"), Cell(_counts(f, q)), Cell(_number(f)), Cell(_number(q)), Cell(f=f, q=q)),
+                "Illustrative data",
+            )
+            for x, f, q in GUIDANCE
+        )
     )
-    _distributions(root, "guidanceDistributionHost", [(f"{x:g}", f, q) for x, f, q in GUIDANCE], "CFG")
     range_groups = []
     for inside in (True, False):
         group = [row for row in GUIDANCE if (4 <= row[0] <= 6) == inside]
@@ -294,6 +327,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("tmp/ui-previews/insights-dashboard"))
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
+    parser.add_argument("--sparse", action="store_true", help="Thin, partly unrated illustrative data")
     parser.add_argument("--interactive", action="store_true", help="Keep the native preview window open after capture")
     args = parser.parse_args()
     app = QApplication([])
@@ -308,7 +342,7 @@ def main():
     if root is None:
         raise RuntimeError(f"Cannot load {FORM}")
     root.setWindowTitle("DTFlow — Insights design review (illustrative data)")
-    populate(root)
+    populate(root, args.sparse)
     root.resize(args.width, args.height)
     root.show()
     app.processEvents()

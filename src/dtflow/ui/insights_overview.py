@@ -9,16 +9,19 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
+from dtflow.core.rating_insights import SIZE_BANDS, TOLERANCE, size_band_label
 from dtflow.services.lora_naming import display_label
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
     CombinationWeights,
-    MeanRatingComparison,
+    DistributionTable,
     RangeTrend,
     RatingHistogram,
+    ResolutionDistribution,
+    ResolutionMeans,
     WeightRangeComparison,
 )
-from dtflow.ui.rating_charts import BarTable, Cell, OverviewLegend, Row, Series, palette
+from dtflow.ui.rating_charts import Cell, Row, Series, palette
 from dtflow.ui.theme import load_tokens
 
 
@@ -31,13 +34,7 @@ def _percent(value):
 
 
 def _range(values):
-    return (
-        "Unknown"
-        if not values
-        else f"{values[0]:g}"
-        if len(values) == 1
-        else f"{min(values):g}–{max(values):g}"
-    )
+    return "Unknown" if not values else f"{values[0]:g}" if len(values) == 1 else f"{min(values):g}–{max(values):g}"
 
 
 def combination_weights(setting):
@@ -54,13 +51,10 @@ def setting_label(setting):
         value = f"{display_label(setting.name)} · {_range(values)}"
     elif feature == "combination":
         value = " + ".join(
-            f"{name} {lo:g}" if lo == hi else f"{name} {lo:g}–{hi:g}"
-            for name, lo, hi in combination_weights(setting)
+            f"{name} {lo:g}" if lo == hi else f"{name} {lo:g}–{hi:g}" for name, lo, hi in combination_weights(setting)
         )
     elif feature == "resolution":
-        width, height = values[0]
-        divisor = math.gcd(width, height)
-        value = f"{width}×{height} · {width // divisor}:{height // divisor} · {width * height / 1e6:.2f} MP"
+        value = f"{values[0][0]} · {size_band_label(values[0][1])}"
     elif feature == "sampler":
         value = values[0]
     else:
@@ -81,6 +75,7 @@ class InsightsOverview(QObject):
         self.tokens = load_tokens()
         self.result = None
         self._setting = False
+        self._objects = {}
         source = QFile(str(Path(__file__).with_name("forms") / "insights_dashboard.ui"))
         if not source.open(QIODevice.OpenModeFlag.ReadOnly):
             raise OSError("Cannot open Insights dashboard")
@@ -98,7 +93,6 @@ class InsightsOverview(QObject):
         self.criterion.currentIndexChanged.connect(owner._persist)
         self.lora = self.widget.findChild(QComboBox, "loraSelect")
         self.sampler = self.widget.findChild(QComboBox, "samplerSelect")
-        self._mount("overviewLegendHost", OverviewLegend(), False)
         self.weights = self._mount("weightRangeComparisonHost", WeightRangeComparison())
         self.weight_plot = self._mount("weightTrendHost", RangeTrend())
         self.steps_plot = self._mount("stepTrendHost", RangeTrend())
@@ -108,20 +102,17 @@ class InsightsOverview(QObject):
         self.combination_weights = self._mount("combinationWeightsHost", CombinationWeights(), False)
         self.hist_f = self._mount("combinationFidelityHost", RatingHistogram("Fidelity"), False)
         self.hist_q = self._mount("combinationQualityHost", RatingHistogram("Quality"), False)
-        self.res_means = self._mount("resolutionMeanHost", MeanRatingComparison())
-        self.res_means.configure(("Resolution", "Mean rating · 0–5"), (2, 5))
-        self.res_dist = self._mount("resolutionDistributionHost", BarTable())
-        self.res_dist.configure(("Resolution", "F / Q distribution"), (2, 5))
-        self.cfg_dist = self._mount("guidanceDistributionHost", BarTable())
-        self.cfg_dist.configure(("CFG", "F / Q distribution"), (2, 5))
-        self.cfg_range = self._mount("guidanceRangeDistributionHost", BarTable())
-        self.cfg_range.configure(("CFG range", "F / Q ratings"), (3, 5))
+        self.res_means = self._mount("resolutionMeanHost", ResolutionMeans())
+        self.res_means.configure(("Image size group", "Mean rating · 1–5"), (2, 5))
+        self.res_dist = self._mount("resolutionDistributionHost", ResolutionDistribution())
+        self.res_dist.configure(("Image size group", ""), (2, 5))
+        self.cfg_table = self._mount("guidanceDistributionHost", DistributionTable())
+        self.cfg_table.configure(("CFG", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (2, 3, 2, 2, 7))
+        self.cfg_range = self._mount("guidanceRangeDistributionHost", DistributionTable())
+        self.cfg_range.configure(("CFG range", ""), (3, 5))
         self.table_keys = {}
         self.tables = {}
-        for name in (
-            "weightEvidenceTable", "combinationRankingTable", "resolutionRankingTable",
-            "samplerRankingTable", "guidanceEvidenceTable",
-        ):
+        for name in ("weightEvidenceTable", "combinationRankingTable", "samplerRankingTable"):
             table = self.widget.findChild(QTableWidget, name)
             self.tables[name] = table
             self.table_keys[name] = ()
@@ -132,12 +123,29 @@ class InsightsOverview(QObject):
         self.lora.currentIndexChanged.connect(self._lora_detail)
         self.sampler.currentIndexChanged.connect(self._sampler_detail)
         self.weights.selected.connect(self._selected_weight)
-        for chart in (self.weights, self.weight_plot, self.steps_plot, self.guidance_f, self.guidance_q,
-                      self.timing, self.res_means, self.res_dist, self.cfg_dist, self.cfg_range):
+        for chart in (
+            self.weights,
+            self.weight_plot,
+            self.steps_plot,
+            self.guidance_f,
+            self.guidance_q,
+            self.timing,
+            self.res_means,
+            self.res_dist,
+            self.cfg_table,
+            self.cfg_range,
+        ):
             chart.selected.connect(self._clear_table_selection)
-        for name in ("weightTrendHost", "stepTrendHost", "stepTimeHost", "guidanceFidelityHost",
-                     "guidanceQualityHost", "guidanceRangeHeading", "guidanceRangeDistributionHost"):
-            self.widget.findChild(QWidget, name).hide()
+        for name in (
+            "weightTrendHost",
+            "stepTrendHost",
+            "stepTimeHost",
+            "guidanceFidelityHost",
+            "guidanceQualityHost",
+            "guidanceRangeHeading",
+            "guidanceRangeDistributionHost",
+        ):
+            self._find(QWidget, name).hide()
         self._label("overviewEvidence", "Analyze rated images to see observed settings.")
 
     def _mount(self, name, chart, selectable=True):
@@ -146,8 +154,15 @@ class InsightsOverview(QObject):
             self.owner._chart(chart)
         return chart
 
+    def _find(self, cls, name):
+        """Designer objects never change after load: look each up once."""
+        key = (cls, name)
+        if key not in self._objects:
+            self._objects[key] = self.widget.findChild(cls, name)
+        return self._objects[key]
+
     def _label(self, name, text, tip=""):
-        label = self.widget.findChild(QLabel, name)
+        label = self._find(QLabel, name)
         label.setText(text)
         label.setToolTip(tip or text)
 
@@ -171,8 +186,16 @@ class InsightsOverview(QObject):
             f"Balanced {_number(ev.balanced) if ev.paired >= self.result.minimum else '—'} "
             f"· paired n={ev.paired:,}\n"
             f"Mean call time {_number(ev.duration)} s · {ev.timed_attempts:,} timed attempts"
-            + (f"\n{setting.joint_weight_set_count:,} distinct weight sets tested across rated images in this context."
-               if setting.feature == "combination" else "")
+            + (
+                f"\n{setting.joint_weight_set_count:,} distinct weight sets tested across rated images in this context."
+                if setting.feature == "combination"
+                else ""
+            )
+            + (
+                "\nGrouped sizes: " + ", ".join(f"{w}×{h} ×{n:,}" for w, h, n in setting.sizes)
+                if setting.feature == "resolution"
+                else ""
+            )
         )
 
     def _table(self, name, rows):
@@ -183,9 +206,10 @@ class InsightsOverview(QObject):
             table.clearContents()
             table.setRowCount(len(rows))
             for i, (setting, values) in enumerate(rows):
+                tip = self._tip(setting)
                 for j, value in enumerate(values):
                     item = QTableWidgetItem(str(value))
-                    item.setToolTip(self._tip(setting))
+                    item.setToolTip(tip)
                     if j:
                         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     header = table.horizontalHeaderItem(j).text()
@@ -236,12 +260,15 @@ class InsightsOverview(QObject):
         combo.setCurrentIndex(max(0, index))
         self.owner._widen(combo)
 
+    def _bars(self, ev):
+        f, q = ev.group.f, ev.group.q
+        return Cell(f=f, q=q, grey=rated(f) < self.result.minimum, grey_q=rated(q) < self.result.minimum)
+
     def _dist_row(self, setting, label, ev=None, key=None):
         ev = ev or setting.evidence
-        f, q = ev.group.f, ev.group.q
         return Row(
             key if key is not None else setting.key,
-            (Cell(label), Cell(f=f, q=q, grey=rated(f) < self.result.minimum, grey_q=rated(q) < self.result.minimum)),
+            (Cell(label), self._bars(ev)),
             self._tip(setting) if ev is setting.evidence else f"{label} · rated F / Q {self._counts(ev)}",
         )
 
@@ -254,68 +281,111 @@ class InsightsOverview(QObject):
             self._combo(self.sampler, tuple(item.setting for item in result.sampling), keep_sampler)
             self.weights.set_rows(
                 (
-                    setting.key, display_label(setting.name),
+                    setting.key,
+                    display_label(setting.name),
                     f"{setting.context[0]} · {setting.context[2]} · {setting.context[1]}",
-                    setting.values[0], setting.values[-1],
-                    setting.weight_marks, setting.poor_weight_runs, setting.supported_values,
-                    self._mean(setting.evidence.group.f), self._mean(setting.evidence.group.q),
+                    setting.values[0],
+                    setting.values[-1],
+                    setting.weight_marks,
+                    setting.poor_weight_runs,
+                    setting.supported_values,
+                    self._mean(setting.evidence.group.f),
+                    self._mean(setting.evidence.group.q),
                     (
                         f"Balanced {_number(setting.evidence.balanced)} · {setting.evidence.paired:,} rated"
                         if result.metric == "balanced"
                         else f"Rated F / Q {self._counts(setting.evidence)}"
                     ),
-                    self._tip(setting) + "\n"
+                    self._tip(setting)
+                    + "\n"
                     + f"{len(setting.weight_marks)} observed weights; {setting.supported_values} sufficiently rated.\n"
                     + "Poor (mean ≤2★): "
-                    + (", ".join(f"{a:g}" if a == b else f"{a:g}–{b:g}"
-                                 for a, b in setting.poor_weight_runs) or "None supported"),
+                    + (
+                        ", ".join(f"{a:g}" if a == b else f"{a:g}–{b:g}" for a, b in setting.poor_weight_runs)
+                        or "None supported"
+                    ),
                 )
                 for setting in result.weights
             )
-            self._table("combinationRankingTable", [
-                (s, (f"{i}. {setting_label(s)}", self._mean(s.evidence.group.f),
-                     self._mean(s.evidence.group.q), self._counts(s.evidence), s.joint_weight_set_count))
-                for i, s in enumerate(result.combinations, 1)
-            ])
+            self._table(
+                "combinationRankingTable",
+                [
+                    (
+                        s,
+                        (
+                            f"{i}. {setting_label(s)}",
+                            self._mean(s.evidence.group.f),
+                            self._mean(s.evidence.group.q),
+                            self._counts(s.evidence),
+                            s.joint_weight_set_count,
+                        ),
+                    )
+                    for i, s in enumerate(result.combinations, 1)
+                ],
+            )
             self._combination_detail(result.combinations[0] if result.combinations else None)
             if result.combinations:
                 table = self.tables["combinationRankingTable"]
                 blocked = table.blockSignals(True)
                 table.setCurrentCell(0, 0)
                 table.blockSignals(blocked)
-            resolution_rows = []
             distributions = []
+            sizes = []
             for s in result.resolutions:
-                w, h = s.values[0]
-                divisor = math.gcd(w, h)
-                label = f"{w}×{h} · {s.context[0]}"
+                ratio, band = s.values[0]
+                label = f"{ratio} · {size_band_label(band)} · {s.context[0]}"
                 ev = s.evidence
-                resolution_rows.append((s, (
-                    label, f"{w // divisor}:{h // divisor}", f"{w * h / 1e6:.2f}",
-                    self._mean(ev.group.f), self._mean(ev.group.q), self._counts(ev),
-                )))
                 distributions.append(self._dist_row(s, label))
-            self._table("resolutionRankingTable", resolution_rows)
-            self.res_means.set_rows(tuple(distributions), "No observed resolutions")
-            self.res_dist.set_rows(tuple(distributions), "No observed resolutions")
-            best = next((s for s in result.resolutions if s.evidence.score(result.metric, result.minimum) is not None), None)
-            self._label("resolutionSummary", f"Best resolution: {setting_label(best)}" if best else "Not enough ratings")
-            self._table("samplerRankingTable", [
-                (s.setting, (
-                    setting_label(s.setting), _range(s.observed_steps), _range(s.observed_guidance),
-                    self._mean(s.setting.evidence.group.f), self._mean(s.setting.evidence.group.q),
-                    f"{_number(s.setting.evidence.duration)} s" if s.setting.evidence.duration is not None else "Unknown",
-                    self._counts(s.setting.evidence),
-                ))
-                for s in result.sampling
-            ])
+                aspect = float(ratio.split(":")[0]) / float(ratio.split(":")[1])
+                # Glyph: the group's ratio at its mean pixel count.
+                sizes.append(
+                    (
+                        math.sqrt(s.mean_pixels * aspect),
+                        math.sqrt(s.mean_pixels / aspect),
+                        min(rated(ev.group.f), rated(ev.group.q)) < self.result.minimum,
+                    )
+                )
+            for chart in (self.res_means, self.res_dist):
+                chart.set_sizes(sizes)
+                chart.set_rows(tuple(distributions), "No observed resolutions")
+            best = next(
+                (s for s in result.resolutions if s.evidence.score(result.metric, result.minimum) is not None), None
+            )
+            self._label(
+                "resolutionSummary",
+                f"Best group: {best.values[0][0]} · {SIZE_BANDS[best.values[0][1]].lower()}"
+                if best
+                else "Not enough ratings",
+            )
+            self._table(
+                "samplerRankingTable",
+                [
+                    (
+                        s.setting,
+                        (
+                            setting_label(s.setting),
+                            _range(s.observed_steps),
+                            _range(s.observed_guidance),
+                            self._mean(s.setting.evidence.group.f),
+                            self._mean(s.setting.evidence.group.q),
+                            f"{_number(s.setting.evidence.duration)} s"
+                            if s.setting.evidence.duration is not None
+                            else "Unknown",
+                            self._counts(s.setting.evidence),
+                        ),
+                    )
+                    for s in result.sampling
+                ],
+            )
             omitted = ", ".join(
-                f"{n} {name}" for name, n in zip(("weights", "combinations", "resolutions", "samplers"), result.omitted, strict=True) if n
+                f"{n} {name}"
+                for name, n in zip(("weights", "combinations", "resolutions", "samplers"), result.omitted, strict=True)
+                if n
             )
             self._label(
                 "overviewEvidence",
-                "Based on your rated images"
-                + (f" · {result.unknown:,} images missing settings" if result.unknown else "")
+                f"{result.images:,} images · {result.rated_f:,} rated Fidelity · {result.rated_q:,} rated Quality"
+                + (f" · {result.unknown:,} missing settings" if result.unknown else "")
                 + (" · More results available in Analysis" if omitted else ""),
                 "Observed ratings, not predictions. Balanced uses images rated in both dimensions. "
                 "Checkpoint, backend and editing semantics stay separate; other settings may vary. "
@@ -337,39 +407,29 @@ class InsightsOverview(QObject):
         selected_score = setting.evidence.score(self.result.metric, self.result.minimum) if setting else None
         selected_is_poor = selected_score is not None and selected_score <= 2
         self.combination_weights.set_rows(
-            (
-                (*row, poor)
-                for row, poor in zip(combination_weights(setting), setting.joint_poor_weights, strict=True)
-            )
-            if setting else (),
+            ((*row, poor) for row, poor in zip(combination_weights(setting), setting.joint_poor_weights, strict=True))
+            if setting
+            else (),
             selected_is_poor=selected_is_poor,
         )
-        self.widget.findChild(QWidget, "combinationWeightsHost").setVisible(setting is not None)
+        self._find(QWidget, "combinationWeightsHost").setVisible(setting is not None)
         if setting is None:
             self._label("combinationWeightsTitle", "Not enough ratings")
-            self._label("combinationDistributionCardSubtitle", "Weights and ratings")
             self._label("combinationEvidenceSummary", "")
             return
         index = next(i for i, row in enumerate(self.result.combinations, 1) if row.key == setting.key)
         ev = setting.evidence
+        checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
         self._label(
             "combinationWeightsTitle",
-            f"Combination #{index} · F {self._mean(f)} · Q {self._mean(q)}"
+            f"Combination #{index} · {checkpoint} · {setting.context[2]}"
             + (" · Poor result" if selected_is_poor else ""),
             self._tip(setting),
         )
         self._label(
-            "combinationDistributionCardSubtitle",
-            ("Outline: selected poor result" if selected_is_poor else "Blue: selected weights")
-            + (" · Red: poor alternatives" if any(setting.joint_poor_weights) else " · No poor alternatives found"),
-            "Poor alternatives change one LoRA weight while the other weights stay fixed. "
-            "No poor alternatives found does not establish that other weights are good.",
-        )
-        checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
-        self._label(
             "combinationEvidenceSummary",
-            f"{checkpoint} · {setting.context[2]} · {setting.context[1]} · Ratings F / Q {self._counts(ev)}"
-            f" · {setting.joint_weight_set_count:,} weight sets tested",
+            f"{setting.context[1]} · Ratings F / Q {self._counts(ev)}"
+            f" · {setting.joint_weight_set_count:,} distinct weight sets",
             self._tip(setting),
         )
 
@@ -389,30 +449,44 @@ class InsightsOverview(QObject):
         for dimension in dimensions:
             supported = [p for p in points if p.evidence.group.rated(dimension) >= self.result.minimum]
             span = supported[-1].values[0] - supported[0].values[0] if supported else 0
-            if len(supported) < 3 or (setting.feature == "guidance" and span <= 0.10) or (setting.feature == "steps" and span < 4):
+            if (
+                len(supported) < 3
+                or (setting.feature == "guidance" and span <= 0.10)
+                or (setting.feature == "steps" and span < 4)
+            ):
                 continue
-            entry = Series(dimension.capitalize(), self.colors["accent" if dimension == "fidelity" else "runStart"])
+            fidelity = dimension == "fidelity"
+            entry = Series(
+                dimension.capitalize(),
+                self.colors["accent" if fidelity else "runStart"],
+                marker="circle" if fidelity else "diamond",
+            )
             for p in points:
                 counts = p.evidence.group.counts(dimension)
-                entry.points.append((p.values[0], mean(counts), rated(counts), rated(counts) < self.result.minimum, p.key, self._tip(p)))
+                n = rated(counts)
+                entry.points.append((p.values[0], mean(counts) if n else None, n, n == 0, p.key, self._tip(p)))
             series.append(entry)
-        plot.axis_title = title
-        plot.set_band(setting.values if setting and len(setting.values) == 2 else None)
+        plot.configure(title, setting.values if setting and len(setting.values) == 2 else None, self.result.minimum)
         plot.set_data(series, xs if series else [], step=setting.step if setting else 0)
-        self.widget.findChild(QWidget, host).setVisible(bool(series))
+        self._find(QWidget, host).setVisible(bool(series))
 
-    def _point_rows(self, setting, best=False):
+    def _point_rows(self, setting):
         rows = []
         for p in setting.points if setting else ():
-            ev = p.evidence
-            f, q = ev.group.f, ev.group.q
-            values = (
-                _range(p.values), self._counts(ev), self._mean(f), self._mean(q),
-                f"{self._share(f)} / {self._share(q)}",
-                f"{self._share(f, True)} / {self._share(q, True)}" if best else
-                (f"{ev.duration:.2f} s" if ev.duration is not None else "Unknown"),
+            f, q = p.evidence.group.f, p.evidence.group.q
+            rows.append(
+                (
+                    p,
+                    (
+                        _range(p.values),
+                        self._counts(p.evidence),
+                        self._mean(f),
+                        self._mean(q),
+                        f"{self._share(f)} / {self._share(q)}",
+                        f"{self._share(f, True)} / {self._share(q, True)}",
+                    ),
+                )
             )
-            rows.append((p, values))
         return rows
 
     def _summary(self, setting):
@@ -420,9 +494,10 @@ class InsightsOverview(QObject):
             return "Not enough ratings"
         ev = setting.evidence
         label = {"weight": "weight", "steps": "steps", "guidance": "CFG"}[setting.feature]
-        prefix = "Best tested" if setting.point_total > 1 else "Tested"
+        prefix = "Best observed" if setting.point_total > 1 else "Observed"
+        span = f" (within {TOLERANCE:.2f}★ of the best)" if setting.values[0] != setting.values[-1] else ""
         return (
-            f"{prefix} {label}: {_range(setting.values)}"
+            f"{prefix} {label}: {_range(setting.values)}{span}"
             f" · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)}"
         )
 
@@ -432,32 +507,33 @@ class InsightsOverview(QObject):
         s = self._choice(self.lora, self.result.weights)
         self._label("weightRangeSummary", self._summary(s), self._tip(s) if s else "")
         self._curve(self.weight_plot, "weightTrendHost", s, "LoRA weight")
-        self._table("weightEvidenceTable", self._point_rows(s, best=True))
+        self._table("weightEvidenceTable", self._point_rows(s))
 
     def _sampler_detail(self, *_):
         if self._setting or self.result is None:
             return
         item = self._choice(self.sampler, self.result.sampling)
         steps, cfg = (item.steps, item.guidance) if item else (None, None)
-        best = self.result.sampling[0].setting if self.result.sampling else None
-        self._label("samplingBestSampler", setting_label(best) if best else "—")
         self._label(
-            "samplingEvidenceSummary", "Average time per call",
+            "samplingEvidenceSummary",
+            "Average time per call",
             "Shading marks the rating-supported steps, not a timing optimum. "
             "Mean backend call time is counted once per attempt; missing timings are omitted.",
         )
-        self._label("samplingSupportedSteps", _range(steps.values) if steps else "—")
-        bounds = steps.duration_bounds if steps else ()
-        self._label("samplingDurationRange", f"{_range(tuple(dict.fromkeys(bounds)))} s/call" if bounds else "Unknown")
-        self._label("stepsSummary", self._summary(steps) + (f" · CFG {steps.context[-1]:g}" if steps else ""), self._tip(steps) if steps else "")
+        self._label(
+            "stepsSummary",
+            self._summary(steps) + (f" · CFG {steps.context[-1]:g}" if steps else ""),
+            self._tip(steps) if steps else "",
+        )
         self._curve(self.steps_plot, "stepTrendHost", steps, "Sampling steps")
         points = steps.points if steps else ()
         self.timing.set_points(
-            points, [p.values[0] for p in points],
+            points,
+            [p.values[0] for p in points],
             steps.values if steps and len(steps.values) == 2 else None,
             step=steps.step if steps else 0,
         )
-        self.widget.findChild(QWidget, "stepTimeHost").setVisible(sum(p.evidence.duration is not None for p in points) > 1)
+        self._find(QWidget, "stepTimeHost").setVisible(sum(p.evidence.duration is not None for p in points) > 1)
         endpoints = [p for p in points if p.values[0] in steps.values] if steps else []
         tradeoff = ""
         if len(endpoints) == 2 and all(p.evidence.duration is not None for p in endpoints):
@@ -469,23 +545,52 @@ class InsightsOverview(QObject):
                 f"Q {self._mean(first.evidence.group.q)} → {self._mean(last.evidence.group.q)}"
             )
         self._label("samplingTradeoff", tradeoff)
-        self.widget.findChild(QLabel, "samplingTradeoff").setVisible(bool(tradeoff))
-        self._label("guidanceSupportedRange", _range(cfg.values) if cfg else "—")
-        self._label("guidanceBestFidelity", _number(cfg.best_f) if cfg else "—")
-        self._label("guidanceBestQuality", _number(cfg.best_q) if cfg else "—")
-        self._label("guidanceSummary", self._summary(cfg) + (f" · steps {cfg.context[-1]:g}" if cfg else ""), self._tip(cfg) if cfg else "")
+        self._find(QLabel, "samplingTradeoff").setVisible(bool(tradeoff))
+        self._label(
+            "guidanceSummary",
+            self._summary(cfg) + (f" · steps {cfg.context[-1]:g}" if cfg else ""),
+            self._tip(cfg) if cfg else "",
+        )
         self._curve(self.guidance_f, "guidanceFidelityHost", cfg, "Guidance (CFG)", ("fidelity",))
         self._curve(self.guidance_q, "guidanceQualityHost", cfg, "Guidance (CFG)", ("quality",))
-        self._table("guidanceEvidenceTable", self._point_rows(cfg))
-        self.cfg_dist.set_rows(tuple(self._dist_row(p, _range(p.values)) for p in cfg.points) if cfg else (), "No guidance observations")
+        self.cfg_table.set_rows(
+            tuple(
+                Row(
+                    p.key,
+                    (
+                        Cell(_range(p.values)),
+                        Cell(self._counts(p.evidence)),
+                        Cell(self._mean(p.evidence.group.f)),
+                        Cell(self._mean(p.evidence.group.q)),
+                        self._bars(p.evidence),
+                    ),
+                    self._tip(p),
+                )
+                for p in cfg.points
+            )
+            if cfg
+            else (),
+            "No guidance observations",
+        )
         range_rows = []
         if cfg and cfg.outside is not None:
             ev = cfg.evidence
-            range_rows.append(self._dist_row(cfg, f"Within · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)} · n={self._counts(ev)}"))
+            range_rows.append(
+                self._dist_row(
+                    cfg, f"Within · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)} · n={self._counts(ev)}"
+                )
+            )
             if cfg.outside.group.n:
                 outside_key = (*cfg.key[:-1], "outside")
                 ev = cfg.outside
-                range_rows.append(self._dist_row(cfg, f"Outside · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)} · n={self._counts(ev)}", ev, outside_key))
+                range_rows.append(
+                    self._dist_row(
+                        cfg,
+                        f"Outside · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)} · n={self._counts(ev)}",
+                        ev,
+                        outside_key,
+                    )
+                )
         self.cfg_range.set_rows(tuple(range_rows))
         for name in ("guidanceRangeHeading", "guidanceRangeDistributionHost"):
-            self.widget.findChild(QWidget, name).setVisible(bool(range_rows))
+            self._find(QWidget, name).setVisible(bool(range_rows))

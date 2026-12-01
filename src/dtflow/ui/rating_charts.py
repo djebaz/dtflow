@@ -65,8 +65,12 @@ def _text_on(color: QColor) -> QColor:
     return QColor(tokens["color.onAccent"]) if color.lightness() < 170 else QColor(tokens["color.background"])
 
 
-def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, kind: str = "Fidelity") -> None:
-    """Normalized five-level stacked bar of rated outputs; neutral grey when the sample is insufficient."""
+def paint_distribution(
+    painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, kind: str = "Fidelity", outline: bool = False
+) -> None:
+    """Normalized five-level stacked bar of rated outputs; neutral grey when the sample is insufficient.
+
+    ``outline`` frames the whole bar so its extent stays visible when the low-star tones are dark."""
     total = sum(counts[1:])
     painter.setPen(Qt.PenStyle.NoPen)
     if total == 0:
@@ -90,6 +94,35 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
     for edge, tone in separators:  # drawn last so the next segment never covers them
         painter.setBrush(tone)
         painter.drawRect(QRectF(round(edge) - SPLIT_WIDTH / 2, rect.top(), SPLIT_WIDTH, rect.height()))
+    if outline:
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(colors["borderStrong"], 1))
+        painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+
+
+def paint_rating_key(painter: QPainter, rect: QRectF, colors) -> None:
+    """The distribution-bar key: F and Q 1★–5★ swatches, then the meaning of the bright tick.
+
+    Painted left to right in the current font; the tick note is dropped when it does not fit."""
+    line = painter.fontMetrics().height()
+    top = rect.top() + (rect.height() - line) / 2
+    x = rect.left()
+    for letter, kind in (("F", "Fidelity"), ("Q", "Quality")):
+        painter.setPen(colors["text"])
+        painter.drawText(QRectF(x, top, line, line), Qt.AlignmentFlag.AlignCenter, letter)
+        x += line
+        for level, tone in enumerate(shades(kind), 1):
+            painter.fillRect(QRectF(x, top, line, line), tone)
+            painter.setPen(_text_on(tone))
+            painter.drawText(QRectF(x, top, line, line), Qt.AlignmentFlag.AlignCenter, str(level))
+            x += line + 2
+        x += line
+    note = "Tick: end of 1–2★ (poor)"
+    width = painter.fontMetrics().horizontalAdvance(note) + SPLIT_WIDTH + 6
+    if x + width <= rect.right():
+        painter.fillRect(QRectF(x, top, SPLIT_WIDTH, line), QColor(_tokens()["color.ratingFidelitySplit"]))
+        painter.setPen(colors["secondary"])
+        painter.drawText(QRectF(x + SPLIT_WIDTH + 6, top, width, line), Qt.AlignmentFlag.AlignVCenter, note)
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +238,8 @@ class BarTable(_Hit):
 
     ROW = 46
     HEAD = 26
+    OUTLINE = False  # frame every distribution bar
+    LEADING = 0  # width reserved left of the first column for a glyph
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -254,9 +289,7 @@ class BarTable(_Hit):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         colors, columns = self.colors, self._columns()
-        painter.setPen(colors["secondary"])
-        for (x, width), text in zip(columns, self.headers, strict=False):
-            painter.drawText(QRectF(x, 0, width - 6, self.HEAD), Qt.AlignmentFlag.AlignVCenter, text)
+        self._paint_headers(painter, columns)
         painter.setPen(QPen(colors["border"], 1))
         painter.drawLine(6, self.HEAD - 1, self.width() - 6, self.HEAD - 1)
         if not self.rows:
@@ -273,6 +306,9 @@ class BarTable(_Hit):
                 painter.drawRoundedRect(QRectF(2, top + 1, self.width() - 4, self.ROW - 2), 4, 4)
             for (x, width), cell in zip(columns, row.cells, strict=False):
                 area = QRectF(x, top, width - 8, self.ROW)
+                if self.LEADING and x == columns[0][0]:
+                    self._glyph(painter, index, QRectF(x, top, self.LEADING, self.ROW))
+                    area.adjust(self.LEADING, 0, 0, 0)
                 if cell.f is not None or cell.q is not None:
                     self._bars(painter, area, cell)
                     continue
@@ -288,6 +324,19 @@ class BarTable(_Hit):
                 font.setBold(False)
                 painter.setFont(font)
 
+    def select(self, key) -> None:
+        # Keyboard and screen-reader path to the hover detail (e.g. exact sizes of a group).
+        self.setAccessibleDescription(next((r.tooltip for r in self.rows if r.key is not None and r.key == key), ""))
+        super().select(key)
+
+    def _glyph(self, painter, index, rect) -> None:
+        """Hook: draw a row glyph in the reserved leading space."""
+
+    def _paint_headers(self, painter, columns) -> None:
+        painter.setPen(self.colors["secondary"])
+        for (x, width), text in zip(columns, self.headers, strict=False):
+            painter.drawText(QRectF(x, 0, width - 6, self.HEAD), Qt.AlignmentFlag.AlignVCenter, text)
+
     def _bars(self, painter, area, cell) -> None:
         painter.setPen(self.colors["secondary"])
         for offset, letter, counts, grey, kind in (
@@ -299,7 +348,9 @@ class BarTable(_Hit):
                 QRectF(area.left(), area.top() + offset - 3, 12, 14), Qt.AlignmentFlag.AlignVCenter, letter
             )
             bar = QRectF(area.left() + 14, area.top() + offset, max(10.0, area.width() - 14), 10)
-            paint_distribution(painter, bar, counts or (0,) * 6, self.colors, grey=grey, kind=kind)
+            paint_distribution(
+                painter, bar, counts or (0,) * 6, self.colors, grey=grey, kind=kind, outline=self.OUTLINE
+            )
 
 
 class Heatmap(_Hit):
@@ -409,6 +460,7 @@ class Series:
     name: str
     color: QColor
     points: list = field(default_factory=list)  # (x, mean | None, n, gap, key, tooltip)
+    marker: str = "circle"  # "diamond" tells a second series apart without relying on colour
 
 
 class WeightPlot(_Hit):
@@ -468,7 +520,7 @@ class WeightPlot(_Hit):
         if not self.size_by_count:
             return 4.0
         # Area grows with count, with a readable minimum and bounded maximum.
-        return min(13.0, max(3.0, 3.0 * count ** 0.5))
+        return min(13.0, max(3.0, 3.0 * count**0.5))
 
     def _missing(self, left: float, right: float) -> bool:
         return self.width_step > 0 and right - left > self.width_step * 1.5
@@ -495,7 +547,8 @@ class WeightPlot(_Hit):
             painter.setPen(colors["secondary"])
             painter.drawText(
                 QRectF(legend_x, 4, max(0, area.right() - legend_x), 16),
-                Qt.AlignmentFlag.AlignVCenter, "Larger dots = more ratings",
+                Qt.AlignmentFlag.AlignVCenter,
+                "Larger dots = more ratings",
             )
         painter.setPen(QPen(colors["border"], 1))
         for level in range(1, 6):
@@ -922,31 +975,6 @@ class InsightComparison(_Hit):
             )
             painter.setPen(QPen(colors["border"], 1))
             painter.drawLine(QPointF(rect.left(), rect.bottom()), QPointF(rect.right(), rect.bottom()))
-
-
-class OverviewLegend(QWidget):
-    """One horizontal, token-backed legend for all Overview distribution bars."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.colors = palette()
-        line = self.fontMetrics().height()
-        self.setMinimumSize(14 * line + 24, line + 8)
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        line = self.fontMetrics().height()
-        x = 4
-        for letter, kind in (("F", "Fidelity"), ("Q", "Quality")):
-            painter.setPen(self.colors["text"])
-            painter.drawText(QRectF(x, 0, line, self.height()), Qt.AlignmentFlag.AlignVCenter, letter)
-            x += line
-            for level, tone in enumerate(shades(kind), 1):
-                painter.fillRect(QRectF(x, (self.height() - line) / 2, line, line), tone)
-                painter.setPen(_text_on(tone))
-                painter.drawText(QRectF(x, 0, line, self.height()), Qt.AlignmentFlag.AlignCenter, str(level))
-                x += line + 2
-            x += line
 
 
 class CallTimePlot(_Hit):

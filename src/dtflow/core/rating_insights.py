@@ -11,6 +11,12 @@ from dataclasses import dataclass, replace
 from dtflow.core.rating_analysis import Group, Record, Tally, mean, names
 
 TOLERANCE = 0.10
+# Resolutions are grouped, not listed by exact size: the nearest common ratio within RATIO_TOLERANCE
+# (relative), else the exact ratio; then a size band by megapixels. One place, no user setting.
+RATIOS = ((1, 1), (4, 5), (5, 4), (2, 3), (3, 2), (3, 4), (4, 3), (9, 16), (16, 9))
+RATIO_TOLERANCE = 0.03
+SIZE_CUTS_MP = (0.7, 1.4)
+SIZE_BANDS = ("Small", "Medium", "Large")
 MAX_ROWS = 12
 
 
@@ -55,6 +61,8 @@ class Setting:
     poor_weight_runs: tuple = ()
     joint_poor_weights: tuple = ()
     joint_weight_set_count: int = 0
+    sizes: tuple = ()  # resolution groups: the most frequent exact (width, height, images)
+    mean_pixels: float = 0.0  # resolution groups: mean pixel count of the group's images
 
     @property
     def key(self) -> tuple:
@@ -90,6 +98,9 @@ class Overview:
     omitted: tuple[int, int, int, int]
     metric: str
     minimum: int
+    images: int = 0  # records in the scope
+    rated_f: int = 0
+    rated_q: int = 0
 
 
 def evidence(records: list[Record]) -> Evidence:
@@ -154,6 +165,29 @@ def _context_note(records: list[Record]) -> str:
     )
 
 
+def size_group(width: int, height: int) -> tuple[str, int]:
+    """(ratio label, size band index) of an image size; the ratio snaps to a common one within the tolerance."""
+    ratio = width / height
+    near = min(RATIOS, key=lambda r: abs(ratio * r[1] / r[0] - 1))
+    if abs(ratio * near[1] / near[0] - 1) <= RATIO_TOLERANCE:
+        label = f"{near[0]}:{near[1]}"
+    else:
+        label = f"{ratio:.2f}:1"
+    return label, sum(width * height / 1e6 >= cut for cut in SIZE_CUTS_MP)
+
+
+def size_band_label(band: int) -> str:
+    low, high = SIZE_CUTS_MP[0], SIZE_CUTS_MP[-1]
+    span = (
+        f"under {low:g} MP"
+        if band == 0
+        else f"above {high:g} MP"
+        if band == len(SIZE_CUTS_MP)
+        else f"{SIZE_CUTS_MP[band - 1]:g}–{SIZE_CUTS_MP[band]:g} MP"
+    )
+    return f"{SIZE_BANDS[band]} · {span}"
+
+
 def context(record: Record, feature: str, name: str = "") -> tuple | None:
     """Descriptive aggregation: checkpoint/backend/editing semantics stay separate; nuisance settings may vary."""
     if not (record.backend and record.operation and record.conditioning):
@@ -196,6 +230,8 @@ def matching(record: Record, key: tuple) -> bool:
     value = value_of(record, feature, name)
     if value is None:
         return False
+    if feature == "resolution":
+        value = size_group(*value)
     if mode == "outside":
         return not values[0] <= value <= values[1]
     if mode == "span":
@@ -302,18 +338,31 @@ def _numeric(points: dict, feature: str, scoped: tuple, name: str, metric: str, 
     durations = [row.evidence.duration for row in chosen if row.evidence.duration is not None]
     best_means = tuple(
         max(
-            (mean(row.evidence.group.counts(dimension)) for row in rows
-             if row.evidence.group.rated(dimension) >= minimum),
+            (
+                mean(row.evidence.group.counts(dimension))
+                for row in rows
+                if row.evidence.group.rated(dimension) >= minimum
+            ),
             default=None,
         )
         for dimension in ("fidelity", "quality")
     )
     return Setting(
-        feature, scoped, name, values, evidence(selected), rows, note, tied,
+        feature,
+        scoped,
+        name,
+        values,
+        evidence(selected),
+        rows,
+        note,
+        tied,
         outside=outside,
         duration_bounds=(min(durations), max(durations)) if durations else (),
-        best_f=best_means[0], best_q=best_means[1],
-        supported_values=len(supported), weight_marks=weight_marks, poor_weight_runs=tuple(poor_runs),
+        best_f=best_means[0],
+        best_q=best_means[1],
+        supported_values=len(supported),
+        weight_marks=weight_marks,
+        poor_weight_runs=tuple(poor_runs),
     )
 
 
@@ -357,22 +406,20 @@ def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | 
     # multi-coordinate change to an individual LoRA.
     selected_vectors = set(chosen.values)
     fixed_contexts = [
-        {vector[:axis] + vector[axis + 1:] for vector in selected_vectors}
-        for axis in range(len(chosen.values[0]))
+        {vector[:axis] + vector[axis + 1 :] for vector in selected_vectors} for axis in range(len(chosen.values[0]))
     ]
     poor = [set() for _ in fixed_contexts]
     for vector, ev in supported:
         if vector in selected_vectors or ev.score(metric, minimum) > 2:
             continue
         for axis, contexts in enumerate(fixed_contexts):
-            if vector[:axis] + vector[axis + 1:] in contexts:
+            if vector[:axis] + vector[axis + 1 :] in contexts:
                 poor[axis].add(vector[axis])
     return replace(
         chosen,
         joint_poor_weights=tuple(tuple(sorted(values)) for values in poor),
         joint_weight_set_count=len(points),
     )
-
 
 
 def overview(records: list[Record], view) -> Overview:
@@ -405,9 +452,23 @@ def overview(records: list[Record], view) -> Overview:
     )
     resolutions = []
     for scoped, points in _points(records, "resolution").items():
-        resolutions.extend(
-            Setting("resolution", scoped, "", (value,), evidence(items)) for value, items in points.items()
-        )
+        groups = defaultdict(list)
+        for size, items in points.items():
+            groups[size_group(*size)].append((size, items))
+        for group, parts in groups.items():
+            images = sum(len(items) for _, items in parts)
+            sizes = sorted(((w, h, len(items)) for (w, h), items in parts), key=lambda x: -x[2])
+            resolutions.append(
+                Setting(
+                    "resolution",
+                    scoped,
+                    "",
+                    (group,),
+                    evidence([r for _, items in parts for r in items]),
+                    sizes=tuple(sizes[:8]),
+                    mean_pixels=sum(w * h * n for w, h, n in sizes) / images,
+                )
+            )
     resolutions.sort(key=lambda r: _order(r, metric, minimum))
     samplers = []
     sampler_points = _points(records, "sampler")
@@ -473,6 +534,9 @@ def overview(records: list[Record], view) -> Overview:
         ),
         metric,
         minimum,
+        len(records),
+        sum(1 for r in records if r.fidelity),
+        sum(1 for r in records if r.quality),
     )
 
 
