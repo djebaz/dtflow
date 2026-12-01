@@ -41,6 +41,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QSizePolicy,
     QAbstractItemView,
     QAbstractSlider,
     QAbstractSpinBox,
@@ -473,6 +474,7 @@ class GalleryPage(QObject):
         self._recycle_callback = recycle_callback
         self._ratings = ratings
         self.explorer = None
+        self._inspect: tuple[tuple[str, ...], str] | None = None
         self._permanent_callback = None
         self.removal_mode = "trash"
         self.removal_ready = True
@@ -686,10 +688,10 @@ class GalleryPage(QObject):
         self._setup_selection_actions()
         self._restore_preferences()
         self._clear_detail()
+        self.explorer = RatingExplorer(self)
         self.show_view(self.mode, persist=False)
         self._sync_auto_refresh()
         self._restoring = False
-        self.explorer = RatingExplorer(self)
 
     def _widget(self, name: str, cls=QWidget):
         value = self.page.findChild(cls, name)
@@ -765,9 +767,12 @@ class GalleryPage(QObject):
 
     def _setup_views(self) -> None:
         self.modes: dict[str, QWidget] = {}
+        self._widget("galleryInspectBack", QPushButton).clicked.connect(self.end_inspection)
+        self._widget("galleryInspectBar").layout().setStretch(0, 1)
+        self._widget("galleryInspectBack").setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.mode_buttons = QButtonGroup(self)
         self.mode_buttons.setExclusive(True)
-        for mode in ("Grid", "List", "Detail"):
+        for mode in ("Grid", "List", "Detail", "Analysis"):
             button = self._widget(f"gallery{mode}Button", QPushButton)
             self.mode_buttons.addButton(button)
             button.clicked.connect(lambda checked=False, name=mode: self.show_view(name))
@@ -1441,7 +1446,7 @@ class GalleryPage(QObject):
         if self.mode not in self.modes:
             self.mode = "Grid"
         self._restore_thumbnail_percents(document)
-        self.slider.setValue(self._thumbnail_percents[self.mode])
+        self.slider.setValue(self._thumbnail_percents.get(self.mode, 100))
         selected = document.get("selected")
         self.selected_id = selected if isinstance(selected, str) and selected else None
         auto = bool(document.get("auto_refresh", True))
@@ -1482,8 +1487,6 @@ class GalleryPage(QObject):
         returning = active and not self._active
         self._active = active
         if not active:
-            if self.explorer is not None:
-                self.explorer.invalidate("Navigation changed. Refresh comparisons when returning to Images.")
             self.video_player.release(show_play=True)
             self.slideshow.stop()
             self._cancel_open_output()
@@ -1499,6 +1502,8 @@ class GalleryPage(QObject):
             self._auto_refresh_tick()
         if returning and self.mode == "Detail" and self.video_player.autoplay and not self.video_player.playing:
             self._play_video()
+        if active and self.mode == "Analysis" and self.explorer is not None:
+            self.explorer.page_shown()
         if active and self._pending_page_jump is not None:
             self._pending_jump_timer.start()
 
@@ -1759,8 +1764,6 @@ class GalleryPage(QObject):
             feedback(self.page).dismiss()
         if self._restoring:
             return
-        if self.explorer is not None:
-            self.explorer.invalidate()
         self.filter_timer.start()
         self._schedule_save()
 
@@ -1784,6 +1787,11 @@ class GalleryPage(QObject):
         return _date_bounds(self.date_filter.currentText())
 
     def _query(self, *, offset: int | None = None) -> GalleryQuery:
+        if self._inspect is not None:
+            # Analysis drill-down: exactly the saved outputs behind the selected bar, point or cell.
+            return GalleryQuery(
+                identities=self._inspect[0], offset=self.offset if offset is None else offset, limit=_read_limit()
+            )
         since, until = self._date_query()
         dimensions_text = self.dimensions.currentText().strip()
         width = height = None
@@ -2051,8 +2059,6 @@ class GalleryPage(QObject):
         if error is not None:
             if opening:
                 self._open_output_failed("query_failed")
-            if self.explorer is not None:
-                self.explorer.invalidate("Live Gallery read failed. Retry refresh before comparing ratings.")
             # Auto-refresh retries every few seconds; report a failure streak once.
             detail = str(error) if isinstance(error, PersistenceError) else type(error).__name__
             (log.debug if self._refresh_failing else log.warning)("gallery refresh failed reason=%s", detail)
@@ -2101,9 +2107,6 @@ class GalleryPage(QObject):
             elif self._snapshot_live_since is None:
                 self._snapshot_live_since = now
         self._snapshot_at = page.snapshot_at
-        if self._snapshot_at:
-            if self.explorer is not None:
-                self.explorer.invalidate("Comparisons require live ratings; the browsing snapshot has no rating data.")
         self._sync_snapshot_warning()
         status = self._widget("gallerySnapshotStatus", QLabel)
         status.setVisible(bool(self._snapshot_at))
@@ -2280,6 +2283,8 @@ class GalleryPage(QObject):
             combo.addItems(values)
             combo.setCurrentText(current or placeholder)
             combo.blockSignals(False)
+        if self.explorer is not None and self.mode == "Analysis":
+            self.explorer.page_shown()
 
     def _set_grid_message(self, text: str) -> None:
         """Show one wrapped status line in place of Grid cards."""
@@ -4081,12 +4086,32 @@ class GalleryPage(QObject):
             self.video_player.release(show_play=True)
         if mode not in self.modes:
             return
+        if mode == "Analysis" and self._inspect is not None:
+            self._inspect = None  # leaving an inspection by the mode button ends it; the analysis keeps its result
+            self._sync_inspection()
+            self.refresh(reset=True, preserve=False, trigger="filter")
         if mode != self.mode:
             self._prefetch_zone_hint = None
         self.mode = mode
-        self.slider.setValue(self._thumbnail_percents[mode])
         self.stack.setCurrentWidget(self.modes[mode])
         self._widget(f"gallery{mode}Button", QPushButton).setChecked(True)
+        analysis = mode == "Analysis"
+        self._widget("galleryNavigationRow").setVisible(not analysis and self._inspect is None)
+        for name in (
+            "gallerySelectionBar",
+            "galleryPagerBar",
+            "galleryThumbnailSizeLabel",
+            "galleryThumbnailSizeSlider",
+            "galleryThumbnailSizeValue",
+        ):
+            self._widget(name).setVisible(not analysis)
+        if analysis:
+            self.explorer.page_shown()
+            self.canvas_loading.ensure_front()
+            if persist:
+                self._schedule_save()
+            return
+        self.slider.setValue(self._thumbnail_percents[mode])
         if mode == "Detail":
             selected = next((item for item in self.items if item.identity == self.selected_id), None)
             if selected is None and self.items:
@@ -4120,6 +4145,30 @@ class GalleryPage(QObject):
         if persist:
             self._schedule_save()
 
+    def inspect_identities(self, identities: tuple[str, ...], label: str) -> None:
+        """Show exactly these saved outputs in Grid; Back returns to the unchanged Analysis result."""
+        self._inspect = (tuple(identities), label)
+        self._sync_inspection()
+        self.show_view("Grid", persist=False)
+        self.refresh(reset=True, preserve=False, trigger="filter")
+
+    def end_inspection(self) -> None:
+        self._inspect = None
+        self._sync_inspection()
+        self.refresh(reset=True, preserve=False, trigger="filter")
+        self.show_view("Analysis", persist=False)
+
+    def _sync_inspection(self) -> None:
+        inspecting = self._inspect is not None
+        bar = self._widget("galleryInspectBar")
+        bar.setVisible(inspecting)
+        if inspecting:
+            count, label = len(self._inspect[0]), self._inspect[1]
+            self._widget("galleryInspectLabel", QLabel).setText(
+                f"Inspecting {count:,} saved image{'s' if count != 1 else ''} from Analysis: {label}"
+            )
+        self._widget("galleryNavigationRow").setVisible(not inspecting and self.mode != "Analysis")
+
     def _focus_grid_origin(self, button: QPushButton) -> None:
         if self.runner.closed:
             return
@@ -4136,6 +4185,8 @@ class GalleryPage(QObject):
         return max(1, round(STANDARD_THUMBNAIL_PX * scale_percent / 100))
 
     def _density_changed(self, *_args) -> None:
+        if self.mode not in self._thumbnail_percents:
+            return
         scale_percent = self.slider.value()
         self._thumbnail_percents[self.mode] = scale_percent
         self._widget("galleryThumbnailSizeValue", QLabel).setText(f"{scale_percent}%")

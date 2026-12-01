@@ -1,179 +1,922 @@
-"""Window-owned, explicitly refreshed rating comparison projection inside Images."""
+"""Window-owned Analysis page in Images: one explicit scan, then in-memory projections on a worker."""
 
 from datetime import datetime
-from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QFile, QIODevice, QObject, Qt
-from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QComboBox, QHeaderView, QLabel, QPushButton, QTableView
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from dtflow.core.models import ValidationError
-from dtflow.core.rating_analysis import GROUPS, group_path
-from dtflow.services.rating_analysis import analyze_ratings
+from dtflow.core.rating_analysis import (
+    NO_LORA,
+    View,
+    lora_names,
+    mean,
+    poor_share,
+    rated,
+    select,
+    summarize,
+)
+from dtflow.services.catalogue import FAMILY_LABELS, FAMILY_ORDER, checkpoint_family
+from dtflow.services.rating_analysis import project_ratings, scan_ratings, scope_query
+from dtflow.ui.rating_charts import BarTable, Cell, Heatmap, Legend, Row, Series, WeightPlot, palette
+
+TABS = (
+    ("loras", "LoRAs"),
+    ("weights", "Weights"),
+    ("combinations", "Combinations"),
+    ("terms", "Prompt Terms"),
+    ("triggers", "Triggers"),
+)
+UNCLASSIFIED = "__unclassified__"
+ALL_CHECKPOINTS = "All checkpoints"
+ALL_LORAS = "All LoRAs"
+SORTS = {
+    "loras": (
+        ("Poor share (high → low)", "poor"),
+        ("Mean adherence (low → high)", "mean_a"),
+        ("Mean quality (low → high)", "mean_q"),
+        ("Rated outputs (high → low)", "n"),
+    ),
+    "terms": (("Biggest drop", "drop"), ("Biggest gain", "gain"), ("Most outputs", "n")),
+}
+BIN_WIDTHS = ("0.05", "0.10", "0.25", "0.50")
+EMPTY = "Choose a scope and click Analyze. Nothing is read until you do."
 
 
-class ComparisonModel(QAbstractTableModel):
-    HEADERS = (
-        "Setting",
-        "Outputs",
-        "Attempts",
-        "Adherence 1–5",
-        "Quality 1–5",
-        "Unrated A / Q",
-        "Missing sidecar",
-        "Evidence",
-    )
+def _mean(value) -> str:
+    return "—" if value is None else f"{value:.2f}"
 
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.rows = ()
-        self.controlled = ""
 
-    def replace(self, rows, controlled=""):
-        self.beginResetModel()
-        self.rows = rows
-        self.controlled = controlled
-        self.endResetModel()
+def _pct(value) -> str:
+    return "—" if value is None else f"{value * 100:.1f}%"
 
-    def rowCount(self, parent=None):
-        return 0 if parent is not None and parent.isValid() else len(self.rows)
 
-    def columnCount(self, parent=None):
-        return 0 if parent is not None and parent.isValid() else len(self.HEADERS)
+def _signed(value) -> str:
+    return "—" if value is None else f"{value:+.2f}"
 
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
-            return self.HEADERS[section] if 0 <= section < len(self.HEADERS) else None
-        return None
 
-    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if not index.isValid() or not 0 <= index.row() < len(self.rows):
-            return None
-        row = self.rows[index.row()]
-        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole, Qt.ItemDataRole.AccessibleTextRole):
-            sparse = min(sum(row.adherence[1:]), sum(row.quality[1:])) < 10
-            values = (
-                row.label,
-                str(row.outputs),
-                str(row.attempts),
-                " · ".join(str(n) for n in row.adherence[1:]),
-                " · ".join(str(n) for n in row.quality[1:]),
-                f"{row.adherence[0]} / {row.quality[0]}",
-                str(row.missing_metadata),
-                "Sparse (<10 rated)"
-                if sparse
-                else (f"Controlled ({self.controlled})" if self.controlled else "Observational"),
-            )
-            if role == Qt.ItemDataRole.ToolTipRole and index.column() in (3, 4):
-                counts = row.adherence if index.column() == 3 else row.quality
-                return "\n".join(f"{level}/5: {counts[level]}" for level in range(1, 6)) + f"\nUnrated: {counts[0]}"
-            return values[index.column()] if 0 <= index.column() < len(values) else None
-        return None
+def _counts(label: str, counts) -> str:
+    stars = " · ".join(f"{level}★ {counts[level]:,}" for level in range(5, 0, -1))
+    return f"{label}: {stars} · unrated {counts[0]:,}"
+
+
+def _tip(title: str, group) -> str:
+    lines = [title, f"Outputs {group.n:,}" + (f" · distinct attempts {group.attempts:,}" if group.attempts else "")]
+    lines += [_counts("Adherence", group.a), _counts("Quality", group.q)]
+    return "\n".join(lines)
 
 
 class RatingExplorer(QObject):
+    progress = Signal(int, int)
+
     def __init__(self, gallery):
         super().__init__(gallery.page)
         self.gallery = gallery
-        self._revision = 0
-        self._running = False
+        self.colors = palette()
+        self.scan = None
+        self.scan_models = ()
+        self.stale = ""
+        self.as_of = ""
+        self.selection = None
+        self.result = None
+        self._scan_revision = 0
+        self._view_revision = 0
+        self._scanning = False
         self._cancel = Event()
-        self.host = gallery._widget("galleryAnalysisHost")
-        self.toggle = gallery._widget("galleryAnalysisButton", QPushButton)
-        source = QFile(str(Path(__file__).with_name("forms") / "rating_explorer.ui"))
-        if not source.open(QIODevice.OpenModeFlag.ReadOnly):
-            raise OSError("Cannot open rating comparison form")
-        try:
-            self.form = QUiLoader().load(source, self.host)
-        finally:
-            source.close()
-        if self.form is None:
-            raise OSError("Cannot load rating comparison form")
-        self.host.layout().addWidget(self.form)
-        self.grouping = self.form.findChild(QComboBox, "comparisonGrouping")
-        self.refresh = self.form.findChild(QPushButton, "comparisonRefresh")
-        self.cancel = self.form.findChild(QPushButton, "comparisonCancel")
-        self.status = self.form.findChild(QLabel, "comparisonStatus")
-        self.table = self.form.findChild(QTableView, "comparisonTable")
-        self.grouping.addItems(tuple(GROUPS))
-        self.model = ComparisonModel(self.table)
-        self.table.setModel(self.model)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        for column, width in ((0, 260), (3, 150), (4, 150), (7, 150)):
-            self.table.setColumnWidth(column, width)
-        self.table.verticalHeader().hide()
-        self.refresh.clicked.connect(self.start)
-        self.cancel.clicked.connect(lambda: self.invalidate("Cancelled. Refresh to start a new comparison."))
-        self.grouping.currentTextChanged.connect(lambda: self.invalidate("Parameter changed. Refresh comparisons."))
-        self.toggle.toggled.connect(self._toggle)
-        self.form.installEventFilter(self)
+        self._setting = False
+        self._family_models: dict = {}
+        self.scope_text = ""
+        self.host = gallery._widget("galleryAnalysisContent")
+        self.charts: list = []
+        self._build()
+        self.progress.connect(self._progress)
         gallery.runner.shutdown_started.connect(self.shutdown)
+        saved = getattr(gallery._ratings, "saved", None)
+        if saved is not None:
+            saved.connect(lambda *_: self.mark_stale("Ratings changed after this analysis."))
 
-    def eventFilter(self, watched, event):
-        if watched is self.form and event.type() == QEvent.Type.Hide:
-            self.invalidate("Comparison hidden. Refresh to read current data.")
-        return False
+    # ----------------------------------------------------------------------------------------------- building
 
-    def _toggle(self, checked):
-        self.host.setVisible(checked)
-        if checked:
-            self.start()
-        else:
-            self.invalidate("Refresh to compare the current filters.")
+    def _build(self) -> None:
+        layout = self.host.layout()
+        scope = QHBoxLayout()
+        scope.setSpacing(8)
+        self.family = QComboBox()
+        self.checkpoint = QComboBox()
+        self.lora = QComboBox()
+        self.date = QComboBox()
+        self.date.setEditable(True)
+        self.date.addItems(["All time", "Today", "Last 7 days", "Last 30 days"])
+        self.date.setToolTip("Local calendar date or range. Examples: 2026-10-06 or 2026-10-01..2026-10-06.")
+        self.minimum = QSpinBox()
+        self.minimum.setRange(1, 1000)
+        self.minimum.setValue(10)
+        self.minimum.setToolTip("Groups with fewer rated outputs than this are shown grey and are not compared.")
+        self.analyze = QPushButton("Analyze")
+        self.analyze.setProperty("role", "primary")
+        self.cancel = QPushButton("Cancel")
+        self.cancel.setVisible(False)
+        self.family.setAccessibleName("Model family")
+        self.checkpoint.setAccessibleName("Checkpoint")
+        self.lora.setAccessibleName("LoRA")
+        self.date.setAccessibleName("Date range")
+        self.minimum.setAccessibleName("Minimum rated samples")
+        for text, widget in (
+            ("Model family", self.family),
+            ("Checkpoint", self.checkpoint),
+            ("LoRA", self.lora),
+            ("Date", self.date),
+            ("Min. rated samples", self.minimum),
+        ):
+            label = QLabel(text)
+            label.setProperty("textRole", "caption")
+            scope.addWidget(label)
+            scope.addWidget(widget)
+        scope.addStretch(1)
+        scope.addWidget(self.cancel)
+        scope.addWidget(self.analyze)
+        scope.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._row(scope))
 
-    def shutdown(self):
-        self.invalidate("Closing.")
+        strip = QHBoxLayout()
+        strip.setContentsMargins(0, 0, 0, 0)
+        self.info = QLabel(EMPTY)
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
+        self.info.setProperty("textRole", "supporting")
+        self.bar = QProgressBar()
+        self.bar.setVisible(False)
+        self.bar.setMaximumWidth(220)
+        strip.addWidget(self.info, 1)
+        strip.addWidget(self.bar)
+        layout.addWidget(self._row(strip))
 
-    def invalidate(self, message="Gallery filters changed. Refresh comparisons."):
-        self._revision += 1
+        tabs = QHBoxLayout()
+        tabs.setContentsMargins(0, 0, 0, 0)
+        self.tab_group = QButtonGroup(self)
+        self.tab_buttons = {}
+        for key, text in TABS:
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setProperty("role", "galleryMode")
+            button.setMinimumHeight(30)
+            self.tab_group.addButton(button)
+            self.tab_buttons[key] = button
+            tabs.addWidget(button)
+            button.clicked.connect(lambda _=False, name=key: self._tab(name))
+        tabs.addStretch(1)
+        layout.addWidget(self._row(tabs))
+        self.tab_buttons["loras"].setChecked(True)
+        self.tab = "loras"
+
+        self.pages = QStackedWidget()
+        layout.addWidget(self.pages, 1)
+        self.page = {}
+        for key, _text in TABS:
+            self.page[key] = getattr(self, f"_page_{key}")()
+
+        foot = QHBoxLayout()
+        foot.setContentsMargins(0, 0, 0, 0)
+        self.selected_label = QLabel("Click a bar, point, cell or row to select it.")
+        self.selected_label.setProperty("textRole", "supporting")
+        self.selected_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.inspect = QPushButton("Inspect in Gallery (selected)")
+        self.inspect.setProperty("role", "primary")
+        self.inspect.setEnabled(False)
+        foot.addWidget(self.selected_label, 1)
+        foot.addWidget(self.inspect)
+        layout.addWidget(self._row(foot))
+
+        self.analyze.clicked.connect(self.start)
+        self.cancel.clicked.connect(self.cancel_scan)
+        self.inspect.clicked.connect(self.inspect_selected)
+        self.family.currentIndexChanged.connect(self._family_changed)
+        self.checkpoint.currentIndexChanged.connect(self._scope_changed)
+        self.date.currentTextChanged.connect(self._scope_changed)
+        self.lora.currentIndexChanged.connect(self._reproject)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(250)
+        self.timer.timeout.connect(self._reproject)
+        self.minimum.valueChanged.connect(lambda _=0: self.timer.start())
+
+    @staticmethod
+    def _row(layout) -> QWidget:
+        """A fixed-height row: extra page height goes to the chart area, never between the controls."""
+        holder = QWidget()
+        holder.setLayout(layout)
+        holder.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        return holder
+
+    def _card(self, title: str, *widgets, note: str = "") -> QGroupBox:
+        box = QGroupBox()
+        box.setProperty("role", "sectionCard")
+        inner = QVBoxLayout(box)
+        inner.setContentsMargins(12, 10, 12, 10)
+        inner.setSpacing(8)
+        heading = QLabel(title)
+        heading.setProperty("textRole", "section")
+        inner.addWidget(heading)
+        for widget in widgets:
+            inner.addWidget(widget)
+        if note:
+            label = QLabel(note)
+            label.setWordWrap(True)
+            label.setProperty("textRole", "supporting")
+            inner.addWidget(label)
+        return box
+
+    def _scroll(self, *rows) -> QScrollArea:
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        for row in rows:
+            if isinstance(row, QWidget):
+                column.addWidget(row)
+            else:
+                holder = QWidget()
+                holder.setLayout(row)
+                row.setContentsMargins(0, 0, 0, 0)
+                column.addWidget(holder)
+        column.addStretch(1)
+        area.setWidget(content)
+        self.pages.addWidget(area)
+        return area
+
+    def _combo(self, items, handler) -> QComboBox:
+        combo = QComboBox()
+        for text, data in items:
+            combo.addItem(text, data)
+        combo.currentIndexChanged.connect(handler)
+        return combo
+
+    def _chart(self, widget):
+        widget.selected.connect(self._chart_selected)
+        self.charts.append(widget)
+        return widget
+
+    def _toolbar(self, *pairs) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        for text, widget in pairs:
+            label = QLabel(text)
+            label.setProperty("textRole", "caption")
+            row.addWidget(label)
+            row.addWidget(widget)
+        row.addStretch(1)
+        return row
+
+    def _page_loras(self):
+        self.rank_sort = self._combo(SORTS["loras"], self._reproject)
+        self.rank = self._chart(BarTable())
+        self.rank.configure(("LoRA (rated n)", "Adherence (A) / Quality (Q)", "Poor 1–2★", "Mean"), (3, 6, 3, 3))
+        side = self._card(
+            "Rating distribution (per bar)",
+            Legend(),
+            note="A = Adherence, Q = Quality. Bars show the share of rated outputs at each level. Poor = 1–2★ of "
+            "rated outputs. Dark grey bars: fewer rated outputs than the minimum, so not comparable. "
+            "LoRA groups overlap: an output using two LoRAs appears in both.",
+        )
+        side.setMaximumWidth(300)
+        body = QHBoxLayout()
+        body.addWidget(self._card("LoRA ranking", self.rank), 1)
+        body.addWidget(side, 0, Qt.AlignmentFlag.AlignTop)
+        return self._scroll(self._toolbar(("Sort by", self.rank_sort)), body)
+
+    def _page_weights(self):
+        self.bin_width = self._combo([(text, float(text)) for text in BIN_WIDTHS], self._reproject)
+        self.bin_width.setCurrentIndex(2)
+        self.plot = self._chart(WeightPlot())
+        self.weight_total = BarTable()
+        self.weight_total.configure(("Rated outputs of this LoRA", "A / Q"), (2, 5))
+        self.weight_legend = Legend()
+        side = self._card(
+            "Weight distribution (rated)",
+            self.weight_total,
+            self.weight_legend,
+            note="Points are observed bins only: straight lines join neighbouring bins, the line breaks at a bin with "
+            "fewer rated outputs than the minimum (marked on the axis), and nothing is extrapolated. n = rated outputs.",
+        )
+        side.setMaximumWidth(320)
+        self.weight_title = QLabel("")
+        body = QHBoxLayout()
+        body.addWidget(self._card("Rating by LoRA weight", self.weight_title, self.plot), 1)
+        body.addWidget(side, 0, Qt.AlignmentFlag.AlignTop)
+        return self._scroll(self._toolbar(("Bin width", self.bin_width)), body)
+
+    def _page_combinations(self):
+        self.metric = self._combo((("Adherence (mean)", "adherence"), ("Quality (mean)", "quality")), self._reproject)
+        self.pairs = self._chart(Heatmap())
+        self.combos = self._chart(BarTable())
+        self.combos.configure(("Combination (weights)", "Adherence (A) / Quality (Q)", "Mean A / Q"), (5, 5, 3))
+        left = self._card(
+            "LoRA pair matrix",
+            self._h_scroll(self.pairs),
+            note="Pair cells count every saved output that contains both LoRAs, including larger combinations. The "
+            "diagonal (Single) counts outputs with exactly that one LoRA. Dark cells: fewer rated outputs than the minimum.",
+        )
+        right = self._card("Exact combinations (with weights)", self.combos)
+        body = QHBoxLayout()
+        body.addWidget(left, 3)
+        body.addWidget(right, 2)
+        return self._scroll(self._toolbar(("Metric", self.metric)), body)
+
+    def _page_terms(self):
+        self.term_sort = self._combo(SORTS["terms"], self._reproject)
+        self.term_metric = self._combo(
+            (("Adherence (mean)", "adherence"), ("Quality (mean)", "quality")), self._reproject
+        )
+        self.term_table = self._chart(BarTable())
+        self.term_table.configure(
+            ("Term (type)", "Without term (A / Q)", "With term (A / Q)", "Δ mean (with − without)"), (3, 4, 4, 3)
+        )
+        self.term_matrix = self._chart(Heatmap())
+        left = self._card(
+            "Prompt terms",
+            self.term_table,
+            note="Each term is compared only inside the same checkpoint and LoRA set, then pooled across the sets "
+            "where both sides have at least the minimum rated outputs. Dark rows: no comparison possible. "
+            "Terms appear with a rating pattern; they do not cause it.",
+        )
+        right = self._card(
+            "Term × weight",
+            self._h_scroll(self.term_matrix),
+            note="Mean rating of outputs containing the term, by weight of the selected LoRA.",
+        )
+        body = QHBoxLayout()
+        body.addWidget(left, 3)
+        body.addWidget(right, 2)
+        return self._scroll(self._toolbar(("Sort by", self.term_sort), ("Matrix metric", self.term_metric)), body)
+
+    def _page_triggers(self):
+        self.trigger_metric = self._combo(
+            (("Adherence (mean)", "adherence"), ("Quality (mean)", "quality")), self._reproject
+        )
+        self.trigger_table = self._chart(BarTable())
+        self.trigger_table.configure(("Trigger", "State", "Adherence (A) / Quality (Q)", "Mean A / Q"), (3, 3, 6, 3))
+        self.emphasis_table = self._chart(BarTable())
+        self.emphasis_table.configure(
+            ("Trigger", "Explicit weight", "Adherence (A) / Quality (Q)", "Mean A / Q"), (3, 3, 6, 3)
+        )
+        self.emphasis_matrix = self._chart(Heatmap())
+        left = self._card(
+            "Triggers",
+            self.trigger_table,
+            QLabel("Emphasis (explicit weight)"),
+            self.emphasis_table,
+            note="Trigger words are the LoRA's current metadata. Present and absent are compared inside the same "
+            "checkpoint and LoRA set; unknown metadata is its own row and is never counted as absent. Only an "
+            "explicit (phrase:number) weight is classified as emphasis; other syntax stays unclassified.",
+        )
+        right = self._card("Emphasis × weight", self._h_scroll(self.emphasis_matrix))
+        body = QHBoxLayout()
+        body.addWidget(left, 3)
+        body.addWidget(right, 2)
+        return self._scroll(self._toolbar(("Matrix metric", self.trigger_metric)), body)
+
+    def _h_scroll(self, widget) -> QScrollArea:
+        area = QScrollArea()
+        area.setWidgetResizable(False)
+        area.setFrameShape(QScrollArea.Shape.NoFrame)
+        area.setWidget(widget)
+        area.setMinimumHeight(240)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        return area
+
+    # ----------------------------------------------------------------------------------------------- scope
+
+    def page_shown(self) -> None:
+        """Offer the recorded checkpoints, grouped by catalogue family; no analysis runs here."""
+        models = tuple(getattr(self.gallery, "_facet_models", ()))
+        groups: dict[str, list[str]] = {}
+        for model in models:
+            groups.setdefault(checkpoint_family(model) or UNCLASSIFIED, []).append(model)
+        order = [f for f in FAMILY_ORDER if f in groups]
+        order += sorted(set(groups) - set(order) - {UNCLASSIFIED})
+        order += [UNCLASSIFIED] if UNCLASSIFIED in groups else []
+        current = self.family.currentData()
+        self._setting = True
+        self.family.clear()
+        self._family_models = {key: tuple(sorted(value, key=str.casefold)) for key, value in groups.items()}
+        for key in order:
+            self.family.addItem(FAMILY_LABELS.get(key, "Other / unclassified" if key == UNCLASSIFIED else key), key)
+        index = self.family.findData(current)
+        self.family.setCurrentIndex(index if index >= 0 else 0)
+        self._setting = False
+        self._fill_checkpoints()
+        if not order:
+            self.info.setText("No saved still images have been recorded yet.")
+        elif self.scan is None:
+            self.info.setText(EMPTY)
+
+    def _fill_checkpoints(self) -> None:
+        keep = self.checkpoint.currentData()
+        self._setting = True
+        self.checkpoint.clear()
+        self.checkpoint.addItem(ALL_CHECKPOINTS, "")
+        for model in self._family_models.get(self.family.currentData(), ()):
+            self.checkpoint.addItem(model, model)
+        index = self.checkpoint.findData(keep)
+        self.checkpoint.setCurrentIndex(index if index >= 0 else 0)
+        self._setting = False
+
+    def _family_changed(self, *_args) -> None:
+        if self._setting:
+            return
+        self._fill_checkpoints()
+        self._scope_changed()
+
+    def _scope_changed(self, *_args) -> None:
+        if not self._setting and self.scan is not None:
+            self.mark_stale("The scope changed after this analysis. Click Analyze to read it again.")
+
+    def mark_stale(self, reason: str) -> None:
+        if self.scan is None:
+            return
+        self.stale = reason
+        self._sync_info()
+
+    def shutdown(self) -> None:
         self._cancel.set()
-        self.model.replace(())
-        self.status.setText(message)
+        self._scan_revision += 1
+        self._view_revision += 1
 
-    def start(self):
+    # ----------------------------------------------------------------------------------------------- scan
+
+    def start(self) -> None:
         gallery = self.gallery
-        if self._running or gallery.runner.closed or not gallery._active or not self.form.isVisible():
+        if self._scanning or gallery.runner.closed or not gallery._active:
             return
-        if gallery._snapshot_at or gallery._refresh_failing:
-            self.invalidate("Comparisons require live state, not the browsing snapshot. Retry Gallery refresh first.")
+        family = self.family.currentData()
+        if family is None:
+            self.info.setText("No saved still images have been recorded yet.")
             return
+        checkpoint = self.checkpoint.currentData() or ""
+        models = (checkpoint,) if checkpoint else self._family_models.get(family, ())
         try:
-            query, mode = gallery._query(offset=0), group_path(self.grouping.currentText())
+            from dtflow.ui.gallery_page import _date_bounds
+
+            since, until = _date_bounds(self.date.currentText())
+            query = scope_query(models, since, until)
         except ValidationError as exc:
-            self.invalidate(str(exc))
+            self.info.setText(str(exc))
             return
-        self.invalidate("Reading saved configurations and ratings…")
-        revision = self._revision
+        self._scan_revision += 1
+        revision = self._scan_revision
         self._cancel = Event()
-        self._running = True
-        self.refresh.setEnabled(False)
-        self.cancel.setEnabled(True)
-
-        def done(report, error):
-            self._running = False
-            self.refresh.setEnabled(True)
-            self.cancel.setEnabled(False)
-            if revision != self._revision or not gallery._active or not self.form.isVisible():
-                return
-            if error is not None:
-                self.status.setText("Comparisons unavailable. No complete result was produced; refresh to retry.")
-                return
-            self.model.replace(report.rows, report.controlled_basis)
-            timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
-            text = (
-                f"As of {timestamp}: {report.scanned:,} saved still-image outputs analyzed across the current filters "
-                f"(not just the loaded page); {report.missing_metadata:,} missing sidecars. "
-                "LoRA groups can overlap; counts are not independent trials. Refresh after rating edits."
+        self._scanning = True
+        self.scope_text = " · ".join(
+            part
+            for part in (
+                self.family.currentText(),
+                checkpoint,
+                self.date.currentText() if self.date.currentText().casefold() != "all time" else "",
             )
-            if report.partial:
-                text = "PARTIAL — " + report.partial + " " + text
-            if mode == "trigger":
-                text += " Trigger words are current exact-content metadata, not historical declarations; unbound/empty metadata is unknown."
-                if report.trigger_metadata_unavailable:
-                    text += " Trigger metadata could not be read; trigger classifications are unknown."
-            if mode in ("trigger", "prefix"):
-                text += " Only explicit (phrase:number) weights are classified; other emphasis syntax is unclassified."
-            self.status.setText(text)
+            if part
+        )
+        self.analyze.setEnabled(False)
+        self.cancel.setVisible(True)
+        self.bar.setRange(0, 0)
+        self.bar.setVisible(True)
+        self.info.setText("Reading saved configurations and ratings…")
 
-        gallery.runner.submit(analyze_ratings(gallery.state_dir, query, mode, self._cancel), done)
+        def done(scan, error):
+            if revision != self._scan_revision:
+                return
+            self._scanning = False
+            self.analyze.setEnabled(True)
+            self.cancel.setVisible(False)
+            self.bar.setVisible(False)
+            if error is not None:
+                self.info.setText("Analysis unavailable. No complete result was produced; click Analyze to retry.")
+                return
+            self.scan, self.scan_models, self.stale = scan, models, ""
+            self.as_of = datetime.now().astimezone().strftime("%H:%M")
+            self._fill_loras()
+            self._sync_info()
+            self._reproject()
+
+        gallery.runner.submit(scan_ratings(gallery.state_dir, query, self._cancel, self.progress.emit), done)
+
+    def cancel_scan(self) -> None:
+        self._cancel.set()
+        self._scan_revision += 1
+        self._scanning = False
+        self.analyze.setEnabled(True)
+        self.cancel.setVisible(False)
+        self.bar.setVisible(False)
+        self._sync_info("Cancelled. " if self.scan is not None else "")
+        if self.scan is None:
+            self.info.setText("Cancelled. Click Analyze to start again.")
+
+    def _progress(self, done: int, total: int) -> None:
+        if not self._scanning:
+            return
+        self.bar.setRange(0, max(total, 1))
+        self.bar.setValue(min(done, total))
+        self.bar.setFormat(f"{done:,} of {total:,}")
+        self.info.setText(f"Reading saved configurations and ratings… {done:,} of {total:,} outputs")
+
+    def _fill_loras(self) -> None:
+        keep = self.lora.currentData()
+        self._setting = True
+        self.lora.clear()
+        self.lora.addItem(ALL_LORAS, NO_LORA)
+        label = getattr(self.gallery, "_lora_labels", None)
+        names = lora_names(list(self.scan.records))
+        shown = label(names) if callable(label) and names else names
+        for text, name in zip(shown, names, strict=False):
+            self.lora.addItem(text, name)
+        index = self.lora.findData(keep)
+        self.lora.setCurrentIndex(index if index >= 0 else 0)
+        self._setting = False
+
+    def _sync_info(self, prefix: str = "") -> None:
+        scan = self.scan
+        if scan is None:
+            return
+        view = self._view()
+        records = [r for r in scan.records if not view.lora or view.lora in {n for n, _ in r.loras}]
+        summary = summarize(records, scan.unreadable)
+        parts = [
+            f"Scope: {self.scope_text}" + (f" · {self.lora.currentText()}" if view.lora else ""),
+            f"Analyzed {summary.analyzed:,}",
+            f"Rated (A) {summary.rated_a:,}",
+            f"Rated (Q) {summary.rated_q:,}",
+            f"Unrated {summary.unrated_a:,} A / {summary.unrated_q:,} Q",
+            f"{summary.attempts:,} attempts",
+            f"As of {self.as_of}",
+            "Gallery rating filters not applied",
+        ]
+        if scan.unreadable:
+            parts.append(f"{scan.unreadable:,} outputs lack readable generation metadata")
+        if scan.trigger_metadata_unavailable:
+            parts.append("trigger metadata could not be read; triggers are unknown")
+        text = " · ".join(parts)
+        if self.stale:
+            text = self.stale + " " + text
+        self.info.setText(prefix + text)
+
+    # ----------------------------------------------------------------------------------------- projections
+
+    def _tab(self, key: str) -> None:
+        self.tab = key
+        self.pages.setCurrentIndex([k for k, _ in TABS].index(key))
+        self._reproject()
+
+    def _view(self) -> View:
+        return View(
+            tab=self.tab,
+            lora=self.lora.currentData() or "",
+            bin_width=self.bin_width.currentData(),
+            min_samples=self.minimum.value(),
+            sort=(self.term_sort if self.tab == "terms" else self.rank_sort).currentData(),
+            metric={"combinations": self.metric, "terms": self.term_metric, "triggers": self.trigger_metric}.get(
+                self.tab, self.metric
+            ).currentData(),
+            phrase=self._phrase,
+        )
+
+    _phrase = ""
+
+    def _reproject(self, *_args) -> None:
+        if self._setting or self.scan is None:
+            return
+        view = self._view()
+        self._view_revision += 1
+        revision = self._view_revision
+        self._sync_info()
+
+        def done(result, error):
+            if revision != self._view_revision or error is not None:
+                return
+            self.result, self.result_view = result, view
+            self._select(None)
+            getattr(self, f"_render_{view.tab}")(result, view)
+
+        self.gallery.runner.submit(project_ratings(self.scan.records, view), done)
+
+    # ----------------------------------------------------------------------------------------- rendering
+
+    def _bar_cell(self, group, view, grey=None) -> Cell:
+        sparse = group.sample < view.min_samples if grey is None else grey
+        return Cell(a=group.a, q=group.q, grey=sparse)
+
+    def _means(self, group) -> str:
+        return f"A {_mean(mean(group.a))} · Q {_mean(mean(group.q))}"
+
+    def _render_loras(self, entries, view) -> None:
+        rows = []
+        for entry in entries:
+            group, name = entry.group, entry.key[1] or "No LoRA"
+            sparse = group.sample < view.min_samples
+            rows.append(
+                Row(
+                    entry.key,
+                    (
+                        Cell(f"{name} (n={group.sample:,})", grey=sparse, strong=not sparse),
+                        self._bar_cell(group, view),
+                        Cell(f"A {_pct(poor_share(group.a))} · Q {_pct(poor_share(group.q))}", grey=sparse),
+                        Cell(self._means(group), grey=sparse),
+                    ),
+                    _tip(
+                        name + (f"\nFewer than {view.min_samples} rated outputs: not comparable." if sparse else ""),
+                        group,
+                    ),
+                )
+            )
+        self.rank.set_rows(tuple(rows), "No saved outputs in this scope.")
+
+    def _render_weights(self, result, view) -> None:
+        if not view.lora:
+            self.plot.set_data([], [], "Choose a LoRA in the scope bar to see its weight curve.")
+            self.weight_title.setText("")
+            self.weight_total.set_rows(())
+            return
+        series = [Series("Adherence (A)", self.colors["accent"]), Series("Quality (Q)", self.colors["runStart"])]
+        xs = []
+        for item in result.bins:
+            x = (item.low + item.high) / 2
+            xs.append(x)
+            key = ("weight", view.lora, item.low, item.high)
+            gap = item.group.sample < view.min_samples
+            title = f"{view.lora} weight [{item.low:g}, {item.high:g})" + (
+                f"\nFewer than {view.min_samples} rated outputs: no point drawn." if gap else ""
+            )
+            for entry, dimension in zip(series, ("adherence", "quality"), strict=True):
+                counts = item.group.counts(dimension)
+                entry.points.append((x, mean(counts), rated(counts), gap, key, _tip(title, item.group)))
+        self.weight_title.setText(f"{view.lora} — bin width {result.width:g}; observed bins only")
+        self.plot.set_data(series, xs, "No saved outputs use this LoRA in this scope.")
+        total = result.total
+        self.weight_total.set_rows(
+            (
+                Row(
+                    None,
+                    (
+                        Cell(f"n={total.sample:,} rated"),
+                        Cell(a=total.a, q=total.q, grey=total.sample < view.min_samples),
+                    ),
+                    "",
+                ),
+            )
+        )
+
+    def _render_combinations(self, result, view) -> None:
+        dimension = view.metric
+        cells = {}
+        for (i, j), group in result.cells.items():
+            diagonal = i == j
+            key = ("single", result.names[i]) if diagonal else ("pair", result.names[i], result.names[j])
+            counts = group.counts(dimension)
+            grey = group.sample < view.min_samples
+            cells[i, j] = (
+                mean(counts),
+                group.n,
+                grey,
+                key,
+                _tip(
+                    (
+                        f"{result.names[i]} only"
+                        if diagonal
+                        else f"{result.names[i]} + {result.names[j]} (any other LoRAs too)"
+                    )
+                    + (f"\nFewer than {view.min_samples} rated outputs." if grey else ""),
+                    group,
+                ),
+                "Single" if diagonal else "",
+            )
+        short = tuple(result.names)
+        for i in range(len(short)):
+            cells.setdefault(
+                (i, i), (None, 0, True, ("single", short[i]), f"{short[i]} only: no saved outputs.", "Single")
+            )
+        self.pairs.set_data(short, short, cells, "No LoRAs recorded in this scope.", 92)
+        rows = []
+        for entry in result.combinations:
+            group = entry.group
+            text = " + ".join(f"{name} {weight:g}" for name, weight in entry.key[1]) or "No LoRA"
+            rows.append(
+                Row(
+                    entry.key,
+                    (
+                        Cell(f"{text} (n={group.sample:,})", grey=group.sample < view.min_samples),
+                        self._bar_cell(group, view),
+                        Cell(self._means(group), grey=group.sample < view.min_samples),
+                    ),
+                    _tip(text, group),
+                )
+            )
+        self.combos.set_rows(tuple(rows), "No saved outputs in this scope.")
+        if result.omitted:
+            self.selected_label.setText(
+                f"The matrix shows the {len(result.names)} most used LoRAs; {result.omitted} more are not shown."
+            )
+
+    def _comparison_row(self, comparison, title: str, view, label_cells) -> Row:
+        grey = not comparison.comparable
+        cells = (
+            *label_cells,
+            Cell(a=comparison.without.a, q=comparison.without.q, grey=True)
+            if grey
+            else self._bar_cell(comparison.without, view, False),
+            self._bar_cell(comparison.with_, view, grey),
+            Cell(
+                "no comparison"
+                if grey
+                else f"A {_signed(comparison.delta('adherence'))} · Q {_signed(comparison.delta('quality'))}",
+                grey=grey,
+            ),
+        )
+        tip = (
+            f"{title}\nSets compared: {comparison.used} of {comparison.strata} (same checkpoint and LoRA set, both sides "
+            f"at least {view.min_samples} rated).\nWith: n={comparison.with_.n:,}  Without: n={comparison.without.n:,}"
+            + ("\nNo set has both sides above the minimum, so counts shown are not compared." if grey else "")
+        )
+        return Row(comparison.key + ("with",), cells, tip)
+
+    def _render_terms(self, result, view) -> None:
+        rows = []
+        for comparison in result.rows:
+            term = comparison.key[1]
+            kind = "phrase" if " " in term else "word"
+            rows.append(
+                self._comparison_row(
+                    comparison, term, view, (Cell(f"{term} ({kind})", strong=True, grey=not comparison.comparable),)
+                )
+            )
+        self.term_table.set_rows(tuple(rows), "No term reaches the minimum rated outputs in this scope.")
+        if not view.lora:
+            self.term_matrix.set_data((), (), {}, "Choose a LoRA in the scope bar to see term × weight.")
+            return
+        cells = {}
+        dimension = view.metric
+        for (term, column), group in result.matrix.items():
+            low, high = result.columns[column]
+            grey = group.sample < view.min_samples
+            row = result.matrix_terms.index(term)
+            cells[row, column] = (
+                mean(group.counts(dimension)),
+                group.n,
+                grey,
+                ("termweight", term, "with", low, high),
+                _tip(f"{term} · {view.lora} weight [{low:g}, {high:g})", group),
+                "",
+            )
+        labels = tuple(f"{low:g}–{high:g}" for low, high in result.columns)
+        self.term_matrix.set_data(result.matrix_terms, labels, cells, "No terms to show.", 64)
+
+    def _render_triggers(self, result, view) -> None:
+        rows = []
+        for item in result.rows:
+            comparison = item.comparison
+            name = item.phrase if view.lora else f"{item.phrase} ({item.lora})"
+            grey = not comparison.comparable
+            states = (
+                ("present", "Present", comparison.with_),
+                ("absent", "Absent", comparison.without),
+                ("unknown", "Unknown metadata", item.unknown),
+            )
+            for index, (state, label, group) in enumerate(states):
+                if state == "unknown" and group.n == 0:
+                    continue
+                dark = grey and state != "unknown"
+                rows.append(
+                    Row(
+                        ("trigger", item.lora, item.phrase, state),
+                        (
+                            Cell(name if index == 0 else "", strong=True),
+                            Cell(f"{label} (n={group.sample:,})", grey=dark),
+                            self._bar_cell(group, view, dark or group.sample < view.min_samples),
+                            Cell(self._means(group), grey=dark),
+                        ),
+                        _tip(
+                            f"{name} · {label}"
+                            + ("\nNo comparison: no set has both sides above the minimum." if dark else ""),
+                            group,
+                        ),
+                    )
+                )
+        self.trigger_table.set_rows(
+            tuple(rows),
+            "No trigger metadata is recorded for the LoRAs in this scope."
+            if self.scan is not None and not self.scan.trigger_metadata_unavailable
+            else "Trigger metadata could not be read.",
+        )
+        emphasis = []
+        for entry in result.emphasis:
+            _kind, lora, phrase, weight = entry.key
+            group = entry.group
+            sparse = group.sample < view.min_samples
+            emphasis.append(
+                Row(
+                    entry.key,
+                    (
+                        Cell(phrase, strong=True),
+                        Cell(f"w = {weight:.2f} (n={group.sample:,})", grey=sparse),
+                        self._bar_cell(group, view),
+                        Cell(self._means(group), grey=sparse),
+                    ),
+                    _tip(f"{phrase} explicit weight {weight:.2f}", group),
+                )
+            )
+        self.emphasis_table.set_rows(tuple(emphasis), "No explicit (phrase:number) emphasis is recorded.")
+        if not view.lora or not result.matrix_rows:
+            self.emphasis_matrix.set_data((), (), {}, "Choose a LoRA in the scope bar to see emphasis × weight.")
+            return
+        cells = {}
+        for (row, column), group in result.matrix.items():
+            low, high = result.columns[column]
+            weight = result.matrix_rows[row][0]
+            grey = group.sample < view.min_samples
+            cells[row, column] = (
+                mean(group.counts(view.metric)),
+                group.n,
+                grey,
+                ("emphweight", view.lora, result.phrase, weight, low, high),
+                _tip(f"{result.phrase} {result.matrix_rows[row][1]} · {view.lora} weight [{low:g}, {high:g})", group),
+                "",
+            )
+        self.emphasis_matrix.set_data(
+            tuple(label for _w, label in result.matrix_rows),
+            tuple(f"{low:g}–{high:g}" for low, high in result.columns),
+            cells,
+            "",
+            64,
+        )
+
+    # ----------------------------------------------------------------------------------------- inspection
+
+    def _chart_selected(self, key) -> None:
+        sender = self.sender()
+        for chart in self.charts:
+            if chart is not sender:
+                chart.select(None)
+        self._select(key, keep_charts=True)
+        if key is not None and key[0] in ("trigger", "emph", "emphweight") and key[2] != self._phrase:
+            self._phrase = key[2]
+            self._reproject()
+            self._select(key, keep_charts=True)
+
+    def _select(self, key, keep_charts: bool = False) -> None:
+        self.selection = key
+        if not keep_charts:
+            for chart in self.charts:
+                chart.select(None)
+        self.inspect.setEnabled(key is not None and self.scan is not None)
+        self.selected_label.setText(
+            "Click a bar, point, cell or row to select it." if key is None else self._describe(key)
+        )
+
+    @staticmethod
+    def _describe(key) -> str:
+        kind = key[0]
+        if kind == "lora":
+            return f"Selected: {key[1] or 'No LoRA'}"
+        if kind == "weight":
+            return f"Selected: {key[1]} weight [{key[2]:g}, {key[3]:g})"
+        if kind == "pair":
+            return f"Selected: outputs with both {key[1]} and {key[2]}"
+        if kind == "single":
+            return f"Selected: outputs with only {key[1]}"
+        if kind == "combo":
+            return "Selected: " + " + ".join(f"{n} {w:g}" for n, w in key[1])
+        if kind in ("term", "termweight"):
+            return f"Selected: outputs with the term “{key[1]}”" + (
+                f" at weight [{key[3]:g}, {key[4]:g})" if kind == "termweight" else ""
+            )
+        if kind == "trigger":
+            return f"Selected: {key[2]} · {key[3]}"
+        if kind == "emph":
+            return f"Selected: {key[2]} at explicit weight {key[3]:.2f}"
+        return f"Selected: {key[2]} · LoRA weight [{key[4]:g}, {key[5]:g})"
+
+    def inspect_selected(self) -> None:
+        if self.selection is None or self.scan is None:
+            return
+        view = self._view()
+        identities = select(list(self.scan.records), view, self.selection)
+        label = self._describe(self.selection).removeprefix("Selected: ")
+        if not identities:
+            self.selected_label.setText("No saved outputs are behind this selection.")
+            return
+        self.gallery.inspect_identities(identities, label)

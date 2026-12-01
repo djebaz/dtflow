@@ -46,8 +46,15 @@ class GalleryQuery:
     limit: int = 100
     adherence: str = ""
     quality: str = ""
+    # Exact recorded checkpoints (a model family) and saved-output identities (Analysis drill-down); empty = no limit.
+    models: tuple[str, ...] = ()
+    identities: tuple[str, ...] = ()
 
     def __post_init__(self):
+        for field in ("models", "identities"):
+            value = getattr(self, field)
+            if not isinstance(value, tuple) or any(not isinstance(x, str) for x in value):
+                raise ValidationError("Gallery model and identity sets must be tuples of text.")
         if self.adherence not in RATING_FILTERS or self.quality not in RATING_FILTERS:
             raise ValidationError("Rating filters must be unrated, rated or a level from 1 to 5.")
         for field in ("prompt", "negative", "model", "lora", "ratio"):

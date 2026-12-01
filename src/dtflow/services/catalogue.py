@@ -182,6 +182,11 @@ def _bundled_families() -> dict[str, str]:
     return families
 
 
+def checkpoint_family(model_id: str) -> str | None:
+    """Catalogue family of a bundled checkpoint file; None for a checkpoint the catalogue does not classify."""
+    return _bundled_families().get(model_id)
+
+
 def single_family_version(base_model: str | None) -> str | None:
     """The one exact version a catalogue family stands for; None when it has several or is unknown."""
     if base_model in _EXACT_BUNDLED_FAMILIES:
