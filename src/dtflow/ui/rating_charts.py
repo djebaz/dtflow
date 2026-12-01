@@ -546,11 +546,15 @@ class ObservedRange(_Hit):
         super().__init__(parent)
         self.setting = None
         self._rating_metric = "balanced"
+        self._minimum_samples = 1
         self.setMinimumHeight(72)
 
-    def set_setting(self, setting, metric):
+    def set_setting(self, setting, metric, minimum=1):
         self.setting, self._rating_metric = setting, metric
-        self.setAccessibleName("Observed supported range; each marker is a recorded value")
+        self._minimum_samples = minimum
+        self.setMinimumHeight(self.fontMetrics().height() * 2 if setting and len(setting.values) == 1 else 72)
+        self.setAccessibleName("Observed supported setting or range")
+        self.updateGeometry()
         self.update()
 
     def keys(self):
@@ -576,6 +580,20 @@ class ObservedRange(_Hit):
             painter.setBrush(colors["selection"])
             painter.setPen(QPen(colors["focus"], 2))
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 4, 4)
+        if len(setting.values) == 1 and setting.point_total <= 1:
+            from dtflow.core.rating_analysis import mean, poor_share
+
+            parts = [f"Observed {setting.feature}: {setting.values[0]:g}"]
+            for label, counts in (("F", setting.evidence.group.f), ("Q", setting.evidence.group.q)):
+                n = sum(counts[1:])
+                parts.append(
+                    f"{label} {mean(counts):.2f} · n={n} · {100 * poor_share(counts):.0f}% poor"
+                    if n >= self._minimum_samples and n > 0
+                    else f"{label} — · n={n}"
+                )
+            painter.setPen(colors["text"])
+            painter.drawText(QRectF(self.rect()).adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, "   |   ".join(parts))
+            return
         values = [point.values[0] for point in setting.points]
         if not values:
             values = list(setting.values)
@@ -613,6 +631,8 @@ class InsightComparison(_Hit):
         super().__init__(parent)
         self.kind, self.items, self.empty = kind, (), ""
         self.minimum = 10
+        self.common_scope = ()
+        self.common_context = ""
         self._gutter = int(_tokens()["size.workspaceGutter"].removesuffix("px"))
         self._radius = int(_tokens()["size.radiusSm"].removesuffix("px"))
 
@@ -630,6 +650,10 @@ class InsightComparison(_Hit):
 
     def set_items(self, items, minimum, empty=""):
         self.items, self.minimum, self.empty = tuple(items), minimum, empty
+        scopes = {item[0].context[:3] for item in self.items}
+        contexts = {item[0].evidence.context_note for item in self.items}
+        self.common_scope = next(iter(scopes)) if len(scopes) == 1 else ()
+        self.common_context = next(iter(contexts)) if len(contexts) == 1 else ""
         # A readable minimum based on the actual font; the enclosing Designer scroll area
         # can scroll horizontally on narrow windows rather than overlapping text.
         metrics = self.fontMetrics()
@@ -824,14 +848,19 @@ class InsightComparison(_Hit):
                 painter.setPen(QPen(colors["selectionBorder"], 1))
                 painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), self._radius, self._radius)
             name, feature, ratings, score = self._columns(rect)
-            self._text(painter, QRectF(name.left(), rect.center().y() - self._line, name.width(), self._line), title, bold=True)
-            # Keep full exact context in the tooltip; the short row context is only
-            # shown when the panel does not have a single common context.
-            context = setting.context[0].removesuffix(".ckpt").replace("_", " ")
-            self._text(
-                painter, QRectF(name.left(), rect.center().y(), name.width(), self._line),
-                f"{context} · {setting.context[2]} · {setting.context[1]}", secondary=True,
-            )
+            if not self.common_scope:
+                model = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+                context = f"{model} · {setting.context[2]} · {setting.context[1]}"
+            elif not self.common_context:
+                parts = setting.evidence.context_note.split(" · ")
+                context = " · ".join(part for part in parts if part.startswith(("Sampler ", "steps ", "CFG ", "resolution ")))
+            else:
+                context = ""
+            if context:
+                self._text(painter, QRectF(name.left(), rect.center().y() - self._line, name.width(), self._line), title, bold=True)
+                self._text(painter, QRectF(name.left(), rect.center().y(), name.width(), self._line), context, secondary=True)
+            else:
+                self._text(painter, name, title, bold=True)
             self._feature(painter, feature, setting, domain, maximum, extra)
             self._ratings(painter, ratings, setting)
             ev = setting.evidence
@@ -852,7 +881,7 @@ class OverviewLegend(QWidget):
         super().__init__(parent)
         self.colors = palette()
         line = self.fontMetrics().height()
-        self.setMinimumSize(self.fontMetrics().horizontalAdvance("F 1 2 3 4 5   Q 1 2 3 4 5") + line * 10, line + 8)
+        self.setMinimumSize(14 * line + 24, line + 8)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
