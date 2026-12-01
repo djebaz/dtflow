@@ -41,3 +41,7 @@ uv run --frozen python -m tools.ui.preview_insights_dashboard --interactive
 ````
 
 The preview writes a viewport, full dashboard and five panel PNGs to `tmp/ui-previews/insights-dashboard/`. It opens no real Gallery state and calls no provider. This is a standalone design review command, not a test suite or a newly registered Preview Action state. The local agent environment lacks PySide6 and cannot download packages, so native captures have not been executed or visually approved. Do not bind the live projection or claim Windows acceptance before reviewing the native layout. No design-system values have changed.
+
+### Shared analytical design roles
+
+The owner approved extending the design system before production binding. Added opt-in analytical cards, icon headers, summary frames, chart hosts and compact evidence tables in the shared QSS, with 13pt heading and 12pt metric typography tokens documented in DESIGN.md. Existing palettes, default widget roles and live analysis bindings are unchanged. The candidate preview uses these roles, supported-range annotations when they do not obscure data, counts in chart tooltips/evidence tables, five-star shares and duration labels. Designer hosts own chart height. Further analytical content and real-data binding remain pending design approval; no new native render or lint result is claimed for this revision.

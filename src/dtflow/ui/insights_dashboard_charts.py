@@ -24,9 +24,11 @@ class RangeTrend(WeightPlot):
         tokens = load_tokens()
         self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
         self._radius = int(tokens["size.radiusSm"].removesuffix("px"))
-        self.TOP = 36
-        self.BOTTOM = 48
-        self.setMinimumHeight(260)
+        line = self.fontMetrics().height()
+        self.TOP = 2 * line + self._gutter
+        self.BOTTOM = 3 * line + self._gutter
+        # Designer chart hosts own the dashboard height, not the original WeightPlot minimum.
+        self.setMinimumHeight(0)
 
     def set_band(self, bounds):
         self._band = bounds
