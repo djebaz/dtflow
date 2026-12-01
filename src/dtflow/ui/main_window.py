@@ -97,6 +97,7 @@ from dtflow.ui.video_encoding_panel import VideoEncodingPanel
 from dtflow.ui.workflow_defaults_panel import WorkflowDefaultsPanel
 from dtflow.ui.gallery_page import GalleryPage
 from dtflow.ui.generation_page import GenerationPage
+from dtflow.ui.image_ratings import ImageRatings
 from dtflow.ui.image_export_panel import ImageExportPanel
 from dtflow.ui.image_preview import ImagePreview
 from dtflow.ui.image_recycle_panel import ImageRecyclePanel
@@ -310,6 +311,9 @@ class MainWindow:
         startup.mark("shell form and mounting")
         self.gallery_detail = load_ui(FORMS_DIR / "gallery_detail_page.ui", self.shell.centerStack)
         startup.mark("images form")
+        ratings = ImageRatings(form, self.runner, self.state_dir)
+        gallery_ratings = load_ui(FORMS_DIR / "image_ratings.ui", self.gallery_detail)
+        self.gallery_detail.galleryRatingsHost.addWidget(gallery_ratings)
         self.gallery = GalleryPage(
             self.gallery_detail,
             runner=self.runner,
@@ -319,6 +323,7 @@ class MainWindow:
             edit_callback=self._edit_output,
             export_callback=self._open_checked_export,
             recycle_callback=self._request_gallery_recycle if trash_supported() else None,
+            ratings=ratings.attach(gallery_ratings, self.gallery_detail),
         )
         startup.mark("images page controller")
         self.gallery.delete_button.setToolTip(f"Move eligible checked originals to {TRASH_NAME} after confirmation.")
@@ -449,6 +454,8 @@ class MainWindow:
         self._gallery_chrome_active = False
         self._gallery_previous_sizes = None
         startup.mark("workspace chrome and navigation ready")
+        generation_ratings = load_ui(FORMS_DIR / "image_ratings.ui", self.generation_page.generationWorkspace)
+        self.generation_page.generationRatingsHost.addWidget(generation_ratings)
         self.generation = GenerationPage(
             self.generation_page,
             runner=self.runner,
@@ -460,6 +467,9 @@ class MainWindow:
             no_cache=no_cache,
             cache_changed=self.refresh_cache,
             retire_dispatch_inventory=lambda: self.queue.invalidate_cloud_inventory(),
+            ratings=ratings.attach(
+                generation_ratings, self.generation_page.generationWorkspace, self.generation_page.resultList
+            ),
         )
         startup.mark("generate controller")
         self.image_export = ImageExportPanel(

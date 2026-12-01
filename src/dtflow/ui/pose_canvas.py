@@ -73,15 +73,16 @@ class PoseCanvas(ImagePreview):
         self._result = pixmap
         self._show()
 
+    def showing_result(self) -> bool:
+        return self._view == "Result" and self.has_result()
+
     def has_result(self):
         return not self._result.isNull()
 
     def clear_all(self):
         self._source, self._pose, self._result = QPixmap(), QPixmap(), QPixmap()
         self._people, self._selected = (), None
-        self._view = "Source"
-        self._view_buttons["Source"].setChecked(True)
-        self._show()
+        self.set_view("Source")
 
     def has_pose(self):
         return not self._pose.isNull()

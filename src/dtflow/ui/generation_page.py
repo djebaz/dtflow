@@ -18,7 +18,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, QSignalBlocker
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap, QStandardItemModel, QStandardItem
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImage, QPixmap, QStandardItemModel, QStandardItem
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidgetItem,
@@ -291,6 +291,7 @@ class GenerationPage:
         no_cache: bool = False,
         cache_changed: Callable[[], None] | None = None,
         retire_dispatch_inventory: Callable[[], Awaitable[None]] | None = None,
+        ratings=None,
         choose_save: Callable[[QWidget, Path], str] = _choose_save,
         choose_open: Callable[[QWidget, Path], str] = _choose_open,
     ):
@@ -300,6 +301,10 @@ class GenerationPage:
         self._saved = saved_source
         self._active_credential = active_credential
         self._state = Path(state_dir)
+        self._ratings = ratings
+        self._rating_preview_path = None
+        self._rating_preview_requested = None
+        self._result_is_video = False
         self._activity = activity or Activity()
         self._no_cache = no_cache
         self._cache_changed = cache_changed or (lambda: None)
@@ -519,6 +524,13 @@ class GenerationPage:
         startup.mark("generate: controlnet editor")
         page.controlnetModeButton.toggled.connect(self._pose_mode_toggled)
         self.video = VideoPanel(page, self._state, runner, self._backend)
+        if self._ratings is not None:
+            self.grid.ratingSelectionChanged.connect(self._sync_result_rating)
+            page.resultList.currentItemChanged.connect(self._sync_result_rating)
+            self.inpaint.canvas.viewChanged.connect(self._sync_result_rating)
+            self.controlnet.canvas.viewChanged.connect(self._sync_result_rating)
+            for button in (page.textToImageModeButton, page.inpaintModeButton, page.controlnetModeButton):
+                button.toggled.connect(self._sync_result_rating)
         self.advanced = AdvancedPanel(page)
         self.advanced.changed.connect(self._update_compute_units)
         self.video.state_changed.connect(self._sync_generate)
@@ -1351,15 +1363,16 @@ class GenerationPage:
             return
         self._show_queued_stage()
 
-    def _show_image(self, encoded: bytes, designation: str, backend_id: str | None = None) -> None:
+    def _show_image(self, encoded: bytes, designation: str, backend_id: str | None = None) -> bool:
         pixmap = QPixmap()
         if not pixmap.loadFromData(encoded):
-            return
+            return False
         label = self.page.resultPreviewLabel
         label.setPixmap(pixmap)
         label.set_designation(
             designation, fixture=(backend_id or self._submitted_backend or self._backend()[0]) == "fake"
         )
+        return True
 
     # -- the multi-result grid (#560) ------------------------------------------------------------------------------
     def show_grid(self, queue_id: str, items: list) -> None:
@@ -1377,6 +1390,7 @@ class GenerationPage:
                 widget.hide()
         self.grid.begin(queue_id, items)
         self.grid.show()
+        self._sync_result_rating()
 
     def dismiss_grid(self) -> None:
         """Another Generate run, or another mode, takes the output panel back: the grid goes, the batch runs on."""
@@ -1388,6 +1402,7 @@ class GenerationPage:
         for widget in self._grid_hid:
             widget.show()
         self._grid_hid = []
+        self._sync_result_rating()
 
     def grid_dismissed(self) -> None:
         """Replaced by the window to tell the Queues page to stop feeding the grid."""
@@ -1918,6 +1933,7 @@ class GenerationPage:
             if outcome.request is not None and outcome.request.num_frames is not None and outcome.output_paths
             else ()
         )
+        self._result_is_video = bool(videos)
         poster = "Poster" if videos else "Output"
         for label, path in (
             *videos,
@@ -1935,11 +1951,13 @@ class GenerationPage:
         if len(outcome.output_paths) > 1:
             self.page.detailsToggle.setChecked(True)  # the output chooser lives in the details
         if outcome.final_image:
-            self._show_image(outcome.final_image, "final", outcome.backend_id)
+            if self._show_image(outcome.final_image, "final", outcome.backend_id) and outcome.output_paths:
+                self._rating_preview_path = str(outcome.output_paths[0])
             if self._run_edit:  # only an edit's result belongs on the Inpaint canvas, whatever the mode is now
                 self.inpaint.show_result(outcome.final_image, outcome.output_paths[0] if outcome.output_paths else None)
             elif self._run_pose:  # and a pose run's result on the Controlnet canvas
                 self.controlnet.show_result(outcome.final_image)
+        self._sync_result_rating()
 
     def _quality_text(self, outcome) -> str:
         """Development mode: the export noise/blank detector's verdict on each saved output, also written to the log."""
@@ -1995,6 +2013,61 @@ class GenerationPage:
         if not available:
             self._metadata_path = None
             self._saved_output_identities.clear()
+            self._rating_preview_path = None
+            self._rating_preview_requested = None
+            if self._ratings is not None:
+                self._ratings.select(None)
+
+    def _sync_result_rating(self, *_) -> None:
+        if self._ratings is None:
+            return
+        if self.grid.queue_id is not None:
+            self._ratings.select(self.grid.rating_identity)
+            return
+        path = self._result_path()
+        identity = self._saved_output_identities.get(path) if not self._result_is_video else None
+        if identity is None:
+            self._rating_preview_requested = None
+            self._ratings.select(None)
+            return
+        if self.inpaint.active:
+            shown = self._run_edit and self.inpaint.canvas.showing_result()
+        elif self.controlnet.active:
+            shown = self._run_pose and self.controlnet.canvas.showing_result()
+        else:
+            shown = path == self._rating_preview_path
+            if not shown:
+                self._load_rating_preview(path, identity)
+        self._ratings.select(identity if shown else None)
+
+    def _load_rating_preview(self, path: str, identity: str) -> None:
+        if identity == self._rating_preview_requested or self._runner.closed:
+            return
+        self._rating_preview_requested = identity
+
+        async def read():
+            return await asyncio.to_thread(QImage, path)
+
+        def loaded(image, failure):
+            if (
+                identity != self._rating_preview_requested
+                or self.export_identity() != identity
+                or self.grid.queue_id is not None
+                or self.inpaint.active
+                or self.controlnet.active
+            ):
+                return
+            self._rating_preview_requested = None
+            if failure is None and not image.isNull():
+                self.page.resultPreviewLabel.setPixmap(QPixmap.fromImage(image))
+                self.page.resultPreviewLabel.set_designation("final", fixture=self._submitted_backend == "fake")
+                self._rating_preview_path = path
+                self._ratings.select(identity)
+            else:
+                self.page.resultPreviewLabel.clear()
+                self._rating_preview_path = None
+
+        self._runner.submit(read(), loaded)
 
     def export_identity(self) -> str | None:
         """Selected committed output only; metadata/preview selections are not images."""

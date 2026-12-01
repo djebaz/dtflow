@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>ImageRatings</class>
+ <widget class="QWidget" name="ImageRatings">
+  <property name="accessibleName"><string>Image ratings</string></property>
+  <layout class="QGridLayout" name="ratingLayout" columnstretch="0,0,0,0,0,1">
+   <property name="leftMargin"><number>0</number></property>
+   <property name="topMargin"><number>0</number></property>
+   <property name="rightMargin"><number>0</number></property>
+   <property name="bottomMargin"><number>0</number></property>
+   <property name="horizontalSpacing"><number>6</number></property>
+   <property name="verticalSpacing"><number>4</number></property>
+   <item row="0" column="0">
+    <widget class="QLabel" name="adherenceLabel">
+     <property name="text"><string>Instruction adherence</string></property>
+     <property name="toolTip"><string>How closely the image follows the prompt and any source image, mask or ControlNet input. For inpainting, include areas intended to stay unchanged.</string></property>
+     <property name="textRole" stdset="0"><string>caption</string></property>
+    </widget>
+   </item>
+   <item row="0" column="1">
+    <widget class="QPushButton" name="adherence0Button">
+     <property name="text"><string>Unrated</string></property>
+     <property name="accessibleName"><string>Instruction adherence: Unrated</string></property>
+     <property name="toolTip"><string>Clear instruction adherence</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="0" column="2">
+    <widget class="QPushButton" name="adherence1Button">
+     <property name="text"><string>Poor</string></property>
+     <property name="accessibleName"><string>Instruction adherence: Poor</string></property>
+     <property name="toolTip"><string>Instruction adherence: Poor (key 1)</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="0" column="3">
+    <widget class="QPushButton" name="adherence2Button">
+     <property name="text"><string>Acceptable</string></property>
+     <property name="accessibleName"><string>Instruction adherence: Acceptable</string></property>
+     <property name="toolTip"><string>Instruction adherence: Acceptable (key 2)</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="0" column="4">
+    <widget class="QPushButton" name="adherence3Button">
+     <property name="text"><string>Good</string></property>
+     <property name="accessibleName"><string>Instruction adherence: Good</string></property>
+     <property name="toolTip"><string>Instruction adherence: Good (key 3)</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="1" column="0">
+    <widget class="QLabel" name="qualityLabel">
+     <property name="text"><string>Image quality</string></property>
+     <property name="toolTip"><string>Visual coherence, aesthetics and unwanted artifacts.</string></property>
+     <property name="textRole" stdset="0"><string>caption</string></property>
+    </widget>
+   </item>
+   <item row="1" column="1">
+    <widget class="QPushButton" name="quality0Button">
+     <property name="text"><string>Unrated</string></property>
+     <property name="accessibleName"><string>Image quality: Unrated</string></property>
+     <property name="toolTip"><string>Clear image quality</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="1" column="2">
+    <widget class="QPushButton" name="quality1Button">
+     <property name="text"><string>Poor</string></property>
+     <property name="accessibleName"><string>Image quality: Poor</string></property>
+     <property name="toolTip"><string>Image quality: Poor (key 4)</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="1" column="3">
+    <widget class="QPushButton" name="quality2Button">
+     <property name="text"><string>Acceptable</string></property>
+     <property name="accessibleName"><string>Image quality: Acceptable</string></property>
+     <property name="toolTip"><string>Image quality: Acceptable (key 5)</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="1" column="4">
+    <widget class="QPushButton" name="quality3Button">
+     <property name="text"><string>Good</string></property>
+     <property name="accessibleName"><string>Image quality: Good</string></property>
+     <property name="toolTip"><string>Image quality: Good (key 6)</string></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="2" column="0" colspan="5">
+    <widget class="QLabel" name="ratingStatus">
+     <property name="textRole" stdset="0"><string>supporting</string></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

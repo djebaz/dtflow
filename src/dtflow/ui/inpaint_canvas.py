@@ -145,6 +145,9 @@ class InpaintCanvas(ImagePreview):
         self._result = pixmap
         self.viewport().update()
 
+    def showing_result(self) -> bool:
+        return self._view == "Result" and self.has_result()
+
     def has_result(self):
         return not self._result.isNull()
 

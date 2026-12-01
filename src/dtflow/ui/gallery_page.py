@@ -457,6 +457,7 @@ class GalleryPage(QObject):
         edit_callback=None,
         export_callback=None,
         recycle_callback=None,
+        ratings=None,
     ):
         super().__init__(page)
         self.page = page
@@ -468,6 +469,7 @@ class GalleryPage(QObject):
         self.recycle_scope_revision = 0
         self._export_callback = export_callback
         self._recycle_callback = recycle_callback
+        self._ratings = ratings
         self._permanent_callback = None
         self.removal_mode = "trash"
         self.removal_ready = True
@@ -3432,14 +3434,16 @@ class GalleryPage(QObject):
         self._widget("galleryPositionOverlay", QLabel).setText(f"{position} / {self.total}")
         previous = self._presented_item
         selected_video_entry = previous is None or previous.identity != item.identity
+        request = self._request(item)
+        clip = clip_summary(request)
+        if self._ratings is not None:
+            self._ratings.select(item.identity if not (clip or item.issue or self._snapshot_at) else None)
         if previous == item:
             return
         image_changed = (
             previous is None or previous.identity != item.identity or self._image_key(previous) != self._image_key(item)
         )
         self._presented_item = item
-        request = self._request(item)
-        clip = clip_summary(request)
         if image_changed:
             # A poster alone does not establish that its clip is available. A clip that will autoplay keeps the
             # stopped video panel on screen, so the video widget does not blink between two clips.
@@ -4740,6 +4744,8 @@ class GalleryPage(QObject):
         return next((item for item in self.items if item.identity == self.selected_id), None)
 
     def _clear_detail(self) -> None:
+        if self._ratings is not None:
+            self._ratings.select(None)
         self._cancel_pending_load()
         self.surface_painter.hide_image = False
         self.video_player.show_for_video(False)

@@ -4,11 +4,12 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from dtflow.core.output_layout import output_key, parse_final
 from dtflow.core.gallery import SIZE_CLASSES, GalleryQuery
+from dtflow.core.models import ValidationError
 from dtflow.persistence.image_recycle import attach_read_only
 from dtflow.persistence.store import SCHEMA_VERSION, PersistenceError, patched_sqlite
 
@@ -210,6 +211,81 @@ def get_record(state: Path, identity: str) -> dict | None:
             return None
         row = db.execute(BASE + "SELECT * FROM records WHERE identity=?", (identity,)).fetchone()
         return dict(row) if row else None
+
+
+_RATINGS_SCHEMA = """CREATE TABLE IF NOT EXISTS output_ratings (
+    identity TEXT PRIMARY KEY NOT NULL,
+    adherence INTEGER CHECK (adherence BETWEEN 1 AND 3),
+    quality INTEGER CHECK (quality BETWEEN 1 AND 3)
+)"""
+
+
+def _require_rating_output(db: sqlite3.Connection, identity: str) -> None:
+    attempt, _, ordinal = identity.partition(":")
+    if len(ordinal) > 10 or not ordinal.isascii() or not ordinal.isdecimal() or str(int(ordinal)) != ordinal:
+        raise ValidationError("This saved image is unavailable for rating.")
+    row = db.execute(
+        BASE
+        + """SELECT 1 FROM records WHERE attempt_id=? AND ordinal=?
+                  AND NOT (json_type(request_json, '$.num_frames') IS 'integer'
+                       AND json_type(request_json, '$.model_id') IS 'text')""",
+        (attempt, int(ordinal)),
+    ).fetchone()
+    if row is None:
+        raise ValidationError("This saved image is unavailable for rating.")
+
+
+def _read_ratings(db: sqlite3.Connection, identity: str) -> tuple[int | None, int | None]:
+    row = db.execute("SELECT adherence, quality FROM output_ratings WHERE identity=?", (identity,)).fetchone()
+    return (row[0], row[1]) if row else (None, None)
+
+
+def read_output_ratings(state: Path, identity: str) -> tuple[int | None, int | None]:
+    """Read the selected output from live state, including pre-rating databases."""
+    with reader(state) as db:
+        if db is None:
+            raise ValidationError("This saved image is unavailable for rating.")
+        _require_rating_output(db, identity)
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='output_ratings'").fetchone():
+            return _read_ratings(db, identity)
+        return None, None
+
+
+def write_output_rating(state: Path, identity: str, dimension: str, value: int | None) -> tuple[int | None, int | None]:
+    """Commit one field over a short shared connection without taking dispatch ownership."""
+    if dimension not in ("adherence", "quality") or (
+        value is not None and (type(value) is not int or value not in (1, 2, 3))
+    ):
+        raise ValidationError("Invalid image rating.")
+    if not patched_sqlite(sqlite3.sqlite_version):
+        raise PersistenceError("SQLite needs an official WAL-reset fix (3.51.3+ or a supported backport).")
+    path = Path(state).resolve() / "attempts.sqlite3"
+    try:
+        # Open an existing database only. Do not initialize, migrate or recover execution state.
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] not in range(1, SCHEMA_VERSION + 1):
+                raise PersistenceError("Unsupported execution-state schema; ratings were not changed.")
+            db.execute("PRAGMA synchronous=FULL")
+            attach_read_only(db, state)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                _require_rating_output(db, identity)
+                db.execute(_RATINGS_SCHEMA)
+                if value is None:
+                    db.execute(f"UPDATE output_ratings SET {dimension}=NULL WHERE identity=?", (identity,))
+                    db.execute(
+                        "DELETE FROM output_ratings WHERE identity=? AND adherence IS NULL AND quality IS NULL",
+                        (identity,),
+                    )
+                else:
+                    db.execute(
+                        f"""INSERT INTO output_ratings (identity, {dimension}) VALUES (?, ?)
+                            ON CONFLICT(identity) DO UPDATE SET {dimension}=excluded.{dimension}""",
+                        (identity, value),
+                    )
+                return _read_ratings(db, identity)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise PersistenceError("Image rating could not be saved.") from exc
 
 
 def recorded_video_identities(state: Path, identities: tuple[str, ...]) -> frozenset[str]:
