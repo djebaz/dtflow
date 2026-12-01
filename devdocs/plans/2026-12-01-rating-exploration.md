@@ -23,6 +23,7 @@ Decisions made while implementing:
 - Trigger metadata: no record for the exact LoRA content is "unknown"; a record with an empty trigger list has nothing to observe. Trigger classification uses current LoRA metadata, so re-preparing a LoRA later changes past results.
 - One minimum rated-sample control, applied to each dimension on its own rated count: a cell, bar or point for adherence is judged on rated adherence outputs and one for quality on rated quality outputs. Displayed `n` is that rated count, never the matching-output total (tooltips give both). Term and trigger comparisons pool strata per dimension.
 - Model family: the catalogue's family of the recorded checkpoint file; checkpoints it does not classify (for example custom ones) appear as Other / unclassified. No separate list was invented.
+- Analysis selections persist in the existing viewer preferences (`viewer.json`, `analysis` key), selections only; the temporary Inspect query is never saved.
 - Results are no longer cleared when the page is hidden; they are marked stale when the scope changes or a rating is saved.
 
 No tests were added or modified. The development session rendered every tab and the Gallery hand-off offscreen with synthetic records; real-library timing, native Windows/DPI and packaged acceptance remain separate and need owner smoke or CI.

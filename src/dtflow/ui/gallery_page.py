@@ -475,6 +475,7 @@ class GalleryPage(QObject):
         self._ratings = ratings
         self.explorer = None
         self._inspect: tuple[tuple[str, ...], str] | None = None
+        self._analysis_document: dict = {}
         self._permanent_callback = None
         self.removal_mode = "trash"
         self.removal_ready = True
@@ -689,6 +690,7 @@ class GalleryPage(QObject):
         self._restore_preferences()
         self._clear_detail()
         self.explorer = RatingExplorer(self)
+        self.explorer.restore_preferences(self._analysis_document)
         self.show_view(self.mode, persist=False)
         self._sync_auto_refresh()
         self._restoring = False
@@ -1442,6 +1444,8 @@ class GalleryPage(QObject):
         self.sort.setCurrentText(str(filters.get("sort", SORT_NAMES.get(stored_query.sort, "Newest first"))))
         self.adherence.setCurrentIndex(max(0, self.adherence.findData(stored_query.adherence)))
         self.quality.setCurrentIndex(max(0, self.quality.findData(stored_query.quality)))
+        analysis = document.get("analysis")
+        self._analysis_document = analysis if isinstance(analysis, dict) else {}
         self.mode = str(document.get("view", "Grid"))
         if self.mode not in self.modes:
             self.mode = "Grid"
@@ -1786,8 +1790,8 @@ class GalleryPage(QObject):
     def _date_query(self) -> tuple[str | None, str | None]:
         return _date_bounds(self.date_filter.currentText())
 
-    def _query(self, *, offset: int | None = None) -> GalleryQuery:
-        if self._inspect is not None:
+    def _query(self, *, offset: int | None = None, inspect: bool = True) -> GalleryQuery:
+        if self._inspect is not None and inspect:
             # Analysis drill-down: exactly the saved outputs behind the selected bar, point or cell.
             return GalleryQuery(
                 identities=self._inspect[0], offset=self.offset if offset is None else offset, limit=_read_limit()
@@ -4901,11 +4905,12 @@ class GalleryPage(QObject):
 
     def _state_document(self) -> dict:
         try:
-            query = self._query(offset=self.offset)
+            # A temporary Analysis drill-down never overwrites the saved Gallery filters.
+            query = self._query(offset=self.offset, inspect=False)
         except ValidationError:
             query = GalleryQuery(offset=self.offset, limit=_read_limit())
         return {
-            "query": asdict(query),
+            "query": {k: v for k, v in asdict(query).items() if k not in ("models", "identities")},
             "filters": {
                 "prompt": self.prompt.text(),
                 "model": self.model.currentText(),
@@ -4916,6 +4921,7 @@ class GalleryPage(QObject):
                 "sort": self.sort.currentText(),
             },
             "view": self.mode,
+            "analysis": self.explorer.preferences() if self.explorer is not None else self._analysis_document,
             "thumbnail_scale_percents": dict(self._thumbnail_percents),
             "slideshow": self.slideshow.preferences(),
             "video_autoplay": self.video_player.autoplay,

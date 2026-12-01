@@ -111,6 +111,8 @@ class RatingExplorer(QObject):
         self._cancel = Event()
         self._setting = False
         self._family_models: dict = {}
+        self._restoring = True
+        self._pending: dict = {}  # saved selections not yet present in a combo (family, checkpoint, LoRA)
         self.scope_text = ""
         self.host = gallery._widget("galleryAnalysisContent")
         self.charts: list = []
@@ -225,6 +227,21 @@ class RatingExplorer(QObject):
         self.checkpoint.currentIndexChanged.connect(self._scope_changed)
         self.date.currentTextChanged.connect(self._scope_changed)
         self.lora.currentIndexChanged.connect(self._reproject)
+        for signal in (
+            self.family.currentIndexChanged,
+            self.checkpoint.currentIndexChanged,
+            self.lora.currentIndexChanged,
+            self.date.currentTextChanged,
+            self.minimum.valueChanged,
+            self.tab_group.buttonClicked,
+            self.rank_sort.currentIndexChanged,
+            self.bin_width.currentIndexChanged,
+            self.metric.currentIndexChanged,
+            self.term_sort.currentIndexChanged,
+            self.term_metric.currentIndexChanged,
+            self.trigger_metric.currentIndexChanged,
+        ):
+            signal.connect(self._persist)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(250)
@@ -418,6 +435,64 @@ class RatingExplorer(QObject):
         area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         return area
 
+    # ------------------------------------------------------------------------------------------ preferences
+
+    def _persist(self, *_args) -> None:
+        """Selections only, through the Gallery's existing viewer preferences; never computed results."""
+        if not self._restoring and not self._setting:
+            self.gallery._schedule_save()
+
+    def preferences(self) -> dict:
+        scanned = self.scan is not None
+        return {
+            "family": self.family.currentData() or self._pending.get("family", ""),
+            "checkpoint": (self.checkpoint.currentData() or "")
+            if self.family.currentData()
+            else self._pending.get("checkpoint", ""),
+            "lora": (self.lora.currentData() or "") if scanned else self._pending.get("lora", ""),
+            "date": self.date.currentText(),
+            "min_samples": self.minimum.value(),
+            "bin_width": self.bin_width.currentData(),
+            "tab": self.tab,
+            "rank_sort": self.rank_sort.currentData(),
+            "term_sort": self.term_sort.currentData(),
+            "metric": self.metric.currentData(),
+            "term_metric": self.term_metric.currentData(),
+            "trigger_metric": self.trigger_metric.currentData(),
+        }
+
+    def restore_preferences(self, document: dict) -> None:
+        """Apply saved selections without scanning; Analyze stays an explicit action."""
+        self._setting = True
+        try:
+            if isinstance(document.get("date"), str) and document["date"]:
+                self.date.setCurrentText(document["date"])
+            value = document.get("min_samples")
+            if type(value) is int and 1 <= value <= 1000:
+                self.minimum.setValue(value)
+            for combo, key in (
+                (self.bin_width, "bin_width"),
+                (self.rank_sort, "rank_sort"),
+                (self.term_sort, "term_sort"),
+                (self.metric, "metric"),
+                (self.term_metric, "term_metric"),
+                (self.trigger_metric, "trigger_metric"),
+            ):
+                index = combo.findData(document.get(key))
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+            tab = document.get("tab")
+            if tab in self.tab_buttons:
+                self.tab = tab
+                self.tab_buttons[tab].setChecked(True)
+                self.pages.setCurrentIndex([k for k, _, _i in TABS].index(tab))
+            self._pending = {
+                key: document[key] for key in ("family", "checkpoint", "lora") if isinstance(document.get(key), str)
+            }
+        finally:
+            self._setting = False
+            self._restoring = False
+
     # ----------------------------------------------------------------------------------------------- scope
 
     def page_shown(self) -> None:
@@ -429,16 +504,24 @@ class RatingExplorer(QObject):
         order = [f for f in FAMILY_ORDER if f in groups]
         order += sorted(set(groups) - set(order) - {UNCLASSIFIED})
         order += [UNCLASSIFIED] if UNCLASSIFIED in groups else []
-        current = self.family.currentData()
+        current = self.family.currentData() or self._pending.get("family")
         self._setting = True
         self.family.clear()
         self._family_models = {key: tuple(sorted(value, key=str.casefold)) for key, value in groups.items()}
         for key in order:
             self.family.addItem(FAMILY_LABELS.get(key, "Other / unclassified" if key == UNCLASSIFIED else key), key)
         index = self.family.findData(current)
+        if index >= 0:
+            self._pending.pop("family", None)
         self.family.setCurrentIndex(index if index >= 0 else 0)
         self._setting = False
         self._fill_checkpoints()
+        if self._pending.get("checkpoint") and self.family.count():
+            index = self.checkpoint.findData(self._pending.pop("checkpoint"))
+            if index >= 0:
+                self._setting = True
+                self.checkpoint.setCurrentIndex(index)
+                self._setting = False
         if not order:
             self.info.setText("No saved still images have been recorded yet.")
         elif self.scan is None:
@@ -553,7 +636,7 @@ class RatingExplorer(QObject):
         self.info.setText(f"Reading saved configurations and ratings… {done:,} of {total:,} outputs")
 
     def _fill_loras(self) -> None:
-        keep = self.lora.currentData()
+        keep = self.lora.currentData() or self._pending.pop("lora", "")
         self._setting = True
         self.lora.clear()
         self.lora.addItem(ALL_LORAS, NO_LORA)
