@@ -60,11 +60,11 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         return
     stops = level_colors(colors)
     x = rect.left()
-    for level in (5, 4, 3, 2, 1):
+    for level in (1, 2, 3, 4, 5):
         width = rect.width() * counts[level] / total
         if width <= 0:
             continue
-        shade = QColor(colors["borderStrong"]).lighter(100 + (5 - level) * 8) if grey else stops[level - 1]
+        shade = QColor(colors["borderStrong"]).lighter(100 + (level - 1) * 8) if grey else stops[level - 1]
         painter.setBrush(shade)
         painter.drawRect(QRectF(x, rect.top(), width, rect.height()))
         x += width
