@@ -252,7 +252,11 @@ class InsightsOverview(QObject):
                         if result.metric == "balanced"
                         else f"Rated F / Q {self._counts(setting.evidence)}"
                     ),
-                    self._tip(setting),
+                    self._tip(setting) + "\n"
+                    + f"{len(setting.weight_marks)} observed weights; {setting.supported_values} sufficiently rated.\n"
+                    + "Poor (mean ≤2★): "
+                    + (", ".join(f"{a:g}" if a == b else f"{a:g}–{b:g}"
+                                 for a, b in setting.poor_weight_runs) or "None supported"),
                 )
                 for setting in result.weights
             )

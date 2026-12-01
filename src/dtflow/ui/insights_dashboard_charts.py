@@ -269,8 +269,12 @@ class WeightRangeComparison(_Hit):
                 label = "Only sufficiently rated weight"
             else:
                 label = "Best observed weight" if lo == hi else "Supported best range"
-            line(label, small, self._small, colors["secondary"])
-            line(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}", metric, self._metric, colors["text"])
+            best_is_poor = any(first <= lo <= last for first, last in poor_runs)
+            if best_is_poor:
+                label = "Best still poor (≤2★)"
+            line(label, small, self._small, self._poor if best_is_poor else colors["secondary"])
+            line(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}", metric, self._metric,
+                 self._poor if best_is_poor else colors["text"])
             low, high = marks[0][0], marks[-1][0]
 
             def x(value):
@@ -295,7 +299,13 @@ class WeightRangeComparison(_Hit):
                 painter.setBrush(Qt.BrushStyle.NoBrush if state == "unknown" else colors["secondary"])
                 if state != "poor":
                     painter.drawEllipse(QPointF(x(value), y), 2, 2)
-            zone(lo, hi, colors["accent"])
+            if best_is_poor:
+                # Preserve the poor zone; outline the selected best point or interval separately.
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(colors["focus"], 1))
+                painter.drawRoundedRect(QRectF(x(lo) - 5, y - 5, x(hi) - x(lo) + 10, 10), 4, 4)
+            else:
+                zone(lo, hi, colors["accent"])
             top += 2 * g
             line(f"Observed: {low:g}–{high:g}" if low != high else f"Observed: {low:g}",
                  small, self._small, colors["secondary"])

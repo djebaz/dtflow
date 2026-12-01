@@ -256,7 +256,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Ranked by selected rating criterion. Blue: best observed weight or range. Red: poor (mean ≤2★). Hollow: insufficient ratings. Select a card for details.</string>
+<string>Ranked by selected rating criterion. Blue: best observed weight or range. Red: poor (mean ≤2★); a poor best is outlined. Hollow: insufficient ratings. Select a card for details.</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
