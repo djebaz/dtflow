@@ -262,7 +262,7 @@ class RowHoverDelegate(QStyledItemDelegate):
         paint_cell_tags(self, painter, option, index)
 
 
-FOCUS_HIDDEN_ROWS = ("galleryNavigationRow", "gallerySelectionBar")
+FOCUS_HIDDEN_ROWS = ("galleryNavigationRow", "gallerySelectionBar", "galleryAnalysisHost")
 
 
 class _EscapeLeavesFocus(QObject):

@@ -637,6 +637,25 @@
            </widget>
           </item>
           <item>
+           <widget class="QComboBox" name="galleryAdherenceFilter">
+            <property name="accessibleName"><string>Filter instruction adherence ratings</string></property>
+            <property name="toolTip"><string>Independent adherence filter; unrated is not a negative rating. Requires live state.</string></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QComboBox" name="galleryQualityFilter">
+            <property name="accessibleName"><string>Filter image quality ratings</string></property>
+            <property name="toolTip"><string>Independent quality filter; unrated is not a negative rating. Requires live state.</string></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="galleryAnalysisButton">
+            <property name="text"><string>Compare ratings</string></property>
+            <property name="checkable"><bool>true</bool></property>
+            <property name="toolTip"><string>Show descriptive rating comparisons for the current Gallery filters. No generation or model inference.</string></property>
+           </widget>
+          </item>
+          <item>
            <widget class="QComboBox" name="gallerySortFilter">
             <property name="accessibleName">
              <string>Sort saved outputs</string>
@@ -742,6 +761,18 @@
      <property name="wordWrap"><bool>true</bool></property>
      <property name="role" stdset="0"><string>secondary</string></property>
      <property name="text"><string>Read-only snapshot — live updates unavailable</string></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QWidget" name="galleryAnalysisHost">
+     <property name="visible"><bool>false</bool></property>
+     <property name="maximumSize"><size><width>16777215</width><height>300</height></size></property>
+     <layout class="QVBoxLayout" name="galleryAnalysisLayout">
+      <property name="leftMargin"><number>0</number></property>
+      <property name="topMargin"><number>0</number></property>
+      <property name="rightMargin"><number>0</number></property>
+      <property name="bottomMargin"><number>0</number></property>
+     </layout>
     </widget>
    </item>
    <item>

@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
 from dtflow import gallery_limits
 from dtflow.core.advanced import AdvancedSettings, summary as advanced_summary
 from dtflow.core.gallery import GalleryItem, GalleryQuery
+from dtflow.core.gallery import RATING_FILTERS
 from dtflow.core.gallery_selection import MAX_CHECKED_IMAGES, GallerySelection
 from dtflow.core.models import ValidationError
 from dtflow.core.video import clip_summary, duration_text
@@ -93,6 +94,7 @@ from dtflow.services.gallery import (
     resolve_item_read,
 )
 from dtflow.ui.performance import PerfBatchStats
+from dtflow.ui.rating_explorer import RatingExplorer
 from dtflow.ui.scroll_step import keep_own_wheel
 from dtflow.ui.activity_strip import activity_strip
 from dtflow.ui.button_focus import KeyboardFocusGuard
@@ -470,6 +472,7 @@ class GalleryPage(QObject):
         self._export_callback = export_callback
         self._recycle_callback = recycle_callback
         self._ratings = ratings
+        self.explorer = None
         self._permanent_callback = None
         self.removal_mode = "trash"
         self.removal_ready = True
@@ -686,6 +689,7 @@ class GalleryPage(QObject):
         self.show_view(self.mode, persist=False)
         self._sync_auto_refresh()
         self._restoring = False
+        self.explorer = RatingExplorer(self)
 
     def _widget(self, name: str, cls=QWidget):
         value = self.page.findChild(cls, name)
@@ -701,6 +705,20 @@ class GalleryPage(QObject):
         self.dimensions = self._widget("galleryDimensionsFilter", QComboBox)
         self.ratio = self._widget("galleryRatioFilter", QComboBox)
         self.sort = self._widget("gallerySortFilter", QComboBox)
+        self.adherence = self._widget("galleryAdherenceFilter", QComboBox)
+        self.quality = self._widget("galleryQualityFilter", QComboBox)
+        for dimension in ("adherence", "quality"):
+            combo = getattr(self, dimension)
+            for value in RATING_FILTERS:
+                label = (
+                    f"Any {dimension}"
+                    if not value
+                    else f"{dimension.capitalize()} · {value}/5"
+                    if value.isdigit()
+                    else f"{dimension.capitalize()} · {value}"
+                )
+                combo.addItem(label, value)
+            combo.currentIndexChanged.connect(self._filter_edited)
 
         for control in (
             self.prompt,
@@ -1417,6 +1435,8 @@ class GalleryPage(QObject):
         self.dimensions.setCurrentText(str(dimensions or "Any size"))
         self.ratio.setCurrentText(str(filters.get("ratio", stored_query.ratio or "Any ratio")))
         self.sort.setCurrentText(str(filters.get("sort", SORT_NAMES.get(stored_query.sort, "Newest first"))))
+        self.adherence.setCurrentIndex(max(0, self.adherence.findData(stored_query.adherence)))
+        self.quality.setCurrentIndex(max(0, self.quality.findData(stored_query.quality)))
         self.mode = str(document.get("view", "Grid"))
         if self.mode not in self.modes:
             self.mode = "Grid"
@@ -1462,6 +1482,7 @@ class GalleryPage(QObject):
         returning = active and not self._active
         self._active = active
         if not active:
+            self.explorer.invalidate("Navigation changed. Refresh comparisons when returning to Images.")
             self.video_player.release(show_play=True)
             self.slideshow.stop()
             self._cancel_open_output()
@@ -1737,6 +1758,8 @@ class GalleryPage(QObject):
             feedback(self.page).dismiss()
         if self._restoring:
             return
+        if self.explorer is not None:
+            self.explorer.invalidate()
         self.filter_timer.start()
         self._schedule_save()
 
@@ -1792,6 +1815,8 @@ class GalleryPage(QObject):
             sort=sort,
             offset=self.offset if offset is None else offset,
             limit=_read_limit(),
+            adherence=self.adherence.currentData() or "",
+            quality=self.quality.currentData() or "",
         )
 
     def refresh(self, *, reset: bool = False, preserve: bool = True, trigger: str = "refresh") -> None:
@@ -1929,6 +1954,11 @@ class GalleryPage(QObject):
             try:
                 return await work()
             except PersistenceError as live_error:
+                if query.adherence or query.quality:
+                    raise PersistenceError(
+                        "Live rating filters are unavailable. Clear both rating filters to browse a snapshot, "
+                        "or retry live refresh."
+                    ) from live_error
                 if trigger == "open-output":
                     raise  # an explicit identity handoff needs fresh committed authority, not a browsing snapshot
                 cause = live_error.__cause__ or live_error
@@ -2020,6 +2050,7 @@ class GalleryPage(QObject):
         if error is not None:
             if opening:
                 self._open_output_failed("query_failed")
+            self.explorer.invalidate("Live Gallery read failed. Retry refresh before comparing ratings.")
             # Auto-refresh retries every few seconds; report a failure streak once.
             detail = str(error) if isinstance(error, PersistenceError) else type(error).__name__
             (log.debug if self._refresh_failing else log.warning)("gallery refresh failed reason=%s", detail)
@@ -2068,6 +2099,8 @@ class GalleryPage(QObject):
             elif self._snapshot_live_since is None:
                 self._snapshot_live_since = now
         self._snapshot_at = page.snapshot_at
+        if self._snapshot_at:
+            self.explorer.invalidate("Comparisons require live ratings; the browsing snapshot has no rating data.")
         self._sync_snapshot_warning()
         status = self._widget("gallerySnapshotStatus", QLabel)
         status.setVisible(bool(self._snapshot_at))
@@ -3984,6 +4017,8 @@ class GalleryPage(QObject):
             (self.date_filter, "All time"),
             (self.dimensions, "Any size"),
             (self.ratio, "Any ratio"),
+            (self.adherence, "Any adherence"),
+            (self.quality, "Any quality"),
         )
         for widget, value in defaults:
             blocked = widget.blockSignals(True)
