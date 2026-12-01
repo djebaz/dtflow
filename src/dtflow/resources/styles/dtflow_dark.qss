@@ -1146,6 +1146,30 @@ QWidget#GalleryDetailPage QPushButton:pressed {
 QWidget#GalleryDetailPage QPushButton:focus {
   border-color: ${color.focus};
 }
+QWidget#GalleryDetailPage QPushButton[role="primary"] {
+  min-height: 30px;
+  padding: 0 16px;
+  background: ${color.accent};
+  border-color: ${color.accent};
+  color: ${color.onAccent};
+  font-weight: ${type.weightEmphasis};
+}
+QWidget#GalleryDetailPage QPushButton[role="primary"]:hover {
+  background: ${color.accentHover};
+  border-color: ${color.accentEdge};
+}
+QWidget#GalleryDetailPage QPushButton[role="primary"]:pressed {
+  background: ${color.accentPressed};
+  border-color: ${color.focus};
+}
+QWidget#GalleryDetailPage QPushButton[role="primary"]:focus {
+  border-color: ${color.focus};
+}
+QWidget#GalleryDetailPage QPushButton[role="primary"]:disabled {
+  background: ${color.buttonPressed};
+  border-color: ${color.disabledBorder};
+  color: ${color.disabled};
+}
 QWidget#GalleryDetailPage QPushButton[role="galleryMode"] {
   padding: 0 10px;
 }

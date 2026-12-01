@@ -254,7 +254,6 @@ class RatingExplorer(QObject):
         self.first = QPushButton("Analyze first")
         self.first.setProperty("role", "primary")
         self.first.setMinimumWidth(160)
-        self.first.setFixedHeight(34)
         self.first.clicked.connect(self.start)
         self.overlay = _Overlay(self.pages, self.first)
         self.page = {}
