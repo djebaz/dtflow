@@ -33,8 +33,8 @@ def level_colors(colors: dict[str, QColor]) -> list[QColor]:
     return [colors["accent"], colors["ratingLowMid"], colors["ratingMid"], colors["ratingHighMid"], colors["runStart"]]
 
 
-ADHERENCE_SHADES = ("#365873", "#356A93", "#2675B3", "#167BC9", "#0068B8")  # 1★ … 5★, blue family
-QUALITY_SHADES = ("#55466F", "#60478D", "#6943B1", "#7040C5", "#6F3BD6")  # 1★ … 5★, purple family
+ADHERENCE_SHADES = ("#364958", "#466078", "#286395", "#165B98", "#0068B8")  # 1★ … 5★, blue family
+QUALITY_SHADES = ("#493B58", "#5D4B76", "#604295", "#5B32AC", "#6F3BD6")  # 1★ … 5★, purple family
 
 
 def mean_color(colors: dict[str, QColor], value: float) -> QColor:
