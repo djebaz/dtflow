@@ -831,6 +831,8 @@ class RatingExplorer(QObject):
         self.analyze.setEnabled(True)
         self.cancel.setVisible(False)
         self.bar.setVisible(False)
+        if self.scan is not None:
+            self._fill_loras()
         self._restore_committed_page()
         self._sync_overlay()
         self._sync_info("Cancelled. " if self.scan is not None else "")
