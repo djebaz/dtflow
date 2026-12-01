@@ -175,3 +175,17 @@ def test_rating_change_refreshes_when_shown_and_waits_when_hidden(analysis, qtbo
     gallery.show_view("Analysis")
     qtbot.waitUntil(lambda: scans.started == 3 and not explorer._scanning, timeout=10000)
     assert not explorer.stale
+
+
+def test_cold_start_waits_for_the_catalogue_then_scans(analysis, qtbot):
+    gallery, explorer, scans = analysis
+    saved = gallery._facet_models
+    gallery._facet_models = ()  # opened before the checkpoint list has loaded
+    explorer.family.clear()
+    gallery.show_view("Analysis")
+    qtbot.wait(100)
+    assert scans.started == 0 and explorer._auto_pending
+    gallery._facet_models = saved  # the catalogue arrives (Gallery refresh reports it to the page)
+    explorer.page_shown()
+    qtbot.waitUntil(lambda: scans.started == 1 and not explorer._scanning, timeout=10000)
+    assert explorer.scan is not None and not explorer._auto_pending

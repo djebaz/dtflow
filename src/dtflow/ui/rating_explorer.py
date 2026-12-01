@@ -682,8 +682,10 @@ class RatingExplorer(QObject):
             return
         if self._scanning:
             return
-        self._auto_pending = False
-        if (self.scan is None or self.stale) and self.family.count():
+        if self.scan is not None and not self.stale:
+            self._auto_pending = False  # fresh: nothing to do
+        elif self.family.count():  # otherwise stay pending until the catalogue arrives
+            self._auto_pending = False
             self.start()
 
     def _scope_changed(self, *_args) -> None:
