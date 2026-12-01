@@ -362,3 +362,19 @@ def resolve_item_read(item: GalleryItem, state: Path, *, display: bool = False) 
         display=display,
     )
     return image, metadata
+
+
+async def read_output_ratings(state: Path, identity: str) -> tuple[int | None, int | None]:
+    """Load ratings without blocking an image surface."""
+    return await asyncio.to_thread(storage.read_output_ratings, state, identity)
+
+
+async def rate_output(state: Path, identity: str, dimension: str, value: int | None) -> tuple[int | None, int | None]:
+    """Change one rating on the committed output."""
+    return await asyncio.to_thread(storage.write_output_rating, state, identity, dimension, value)
+
+
+async def next_unrated_position(state: Path, query: GalleryQuery, identity: str, *, include_current: bool = False):
+    return await asyncio.to_thread(
+        storage.next_unrated_position, state, query, identity, include_current=include_current
+    )

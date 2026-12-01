@@ -978,6 +978,9 @@
               <layout class="QGridLayout" name="galleryPreviewLayout" rowstretch="0,0,1,0,0" columnstretch="0,0,1,0,0">
                <item row="0" column="0" rowspan="5" colspan="5">
                 <widget class="QLabel" name="galleryImageSurface">
+                 <property name="focusPolicy">
+                  <enum>Qt::ClickFocus</enum>
+                 </property>
                  <property name="accessibleName">
                   <string>ImageSurface</string>
                  </property>
@@ -999,9 +1002,9 @@ No generation or saved output</string>
                  </property>
                 </widget>
                </item>
-               <item row="3" column="1" colspan="3" alignment="Qt::AlignLeft|Qt::AlignBottom">
+               <item row="3" column="1" colspan="3" alignment="Qt::AlignBottom">
                 <layout class="QHBoxLayout" name="galleryOverlayLayout">
-                 <item>
+                 <item alignment="Qt::AlignBottom">
                   <widget class="QLabel" name="galleryPositionOverlay">
                    <property name="accessibleName">
                     <string>PositionOverlay</string>
@@ -1026,7 +1029,7 @@ No generation or saved output</string>
                    </property>
                   </widget>
                  </item>
-                 <item>
+                 <item alignment="Qt::AlignBottom">
                   <widget class="QLabel" name="galleryDimensionsOverlay">
                    <property name="accessibleName">
                     <string>DimensionsOverlay</string>
@@ -1051,7 +1054,7 @@ No generation or saved output</string>
                    </property>
                   </widget>
                  </item>
-                 <item>
+                 <item alignment="Qt::AlignBottom">
                   <widget class="QLabel" name="galleryFixtureOverlay">
                    <property name="accessibleName">
                     <string>FixtureOverlay</string>
@@ -1091,6 +1094,9 @@ No generation or saved output</string>
                     </size>
                    </property>
                   </spacer>
+                 </item>
+                 <item alignment="Qt::AlignBottom">
+                  <layout class="QVBoxLayout" name="galleryRatingsHost"/>
                  </item>
                 </layout>
                </item>

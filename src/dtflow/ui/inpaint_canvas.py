@@ -126,6 +126,7 @@ class InpaintCanvas(ImagePreview):
         self.clear()
         self._result = QPixmap()
         self._mask = QImage()
+        self.set_view("Source")
         self._undo.clear()
         self._redo.clear()
         self._changed()
@@ -144,6 +145,9 @@ class InpaintCanvas(ImagePreview):
         """Display-only result; the source and mask stay untouched and editable."""
         self._result = pixmap
         self.viewport().update()
+
+    def showing_result(self) -> bool:
+        return self._view == "Result" and self.has_result()
 
     def has_result(self):
         return not self._result.isNull()

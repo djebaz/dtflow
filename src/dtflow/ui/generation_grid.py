@@ -59,12 +59,15 @@ def columns_for(width: int) -> int:
 
 class GenerationGrid(QAbstractScrollArea):
     openRequested = Signal(str)  # a saved tile was clicked: the Images identity to open in Detail
+    ratingSelectionChanged = Signal()
     shown = Signal()  # the grid became visible again: the owner re-reads the durable state
 
     def __init__(self, runner, state: Path, parent=None):
         super().__init__(parent)
         self.setObjectName("generationGrid")
         self.setAccessibleName("Generated items")
+        self.setAccessibleDescription("Use Left and Right to select a saved image to rate, or Enter to open it.")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(240)
         self.setFrameShape(QAbstractScrollArea.Shape.NoFrame)
@@ -73,7 +76,16 @@ class GenerationGrid(QAbstractScrollArea):
         colors = load_tokens()  # the design system's colours: the grid paints itself, so it reads the tokens
         self._colors = {
             name: QColor(colors[f"color.{name}"])
-            for name in ("canvas", "itemSurface", "sectionBorder", "secondary", "text")
+            for name in (
+                "canvas",
+                "itemSurface",
+                "sectionBorder",
+                "secondary",
+                "text",
+                "selection",
+                "selectionText",
+                "focus",
+            )
         }
         self.gate = PreviewGate()
         self.thumbnails = QueueThumbnails(runner, state, self, preview_cap=GRID_PIXMAPS)
@@ -83,7 +95,8 @@ class GenerationGrid(QAbstractScrollArea):
         self._visible: tuple[int, int] = (0, -1)
         self._hover: int | None = None
         self._popup_for: int | None = None
-        self._press: int | None = None
+        self._press: tuple[str, bool] | None = None
+        self.rating_identity: str | None = None
         self._anchor = QPoint()
         self._box = PREVIEW_BOX
         self.queue_id: str | None = None
@@ -104,6 +117,7 @@ class GenerationGrid(QAbstractScrollArea):
     def begin(self, queue_id: str, items: list[GridItem]) -> None:
         """A new Generate batch replaces whatever the grid showed."""
         self.queue_id = queue_id
+        self._select_rating(None)
         self._items, self._live = [], {}
         self.verticalScrollBar().setValue(0)
         self.apply(items)
@@ -111,6 +125,7 @@ class GenerationGrid(QAbstractScrollArea):
     def end(self) -> None:
         """Nothing is shown any more: no previews are wanted and nothing is held."""
         self.queue_id = None
+        self._select_rating(None)
         self._items, self._live = [], {}
         self._popup.hide()
         self.gate.set_wanted(())
@@ -119,6 +134,10 @@ class GenerationGrid(QAbstractScrollArea):
     def apply(self, items: list[GridItem]) -> None:
         """The durable view of the batch: statuses and saved outputs, in queue order."""
         self._items = items
+        if self.rating_identity and not any(
+            item.identity == self.rating_identity and item.saved and not item.video for item in items
+        ):
+            self._select_rating(None)
         self._layout()
         self.viewport().update()
 
@@ -205,19 +224,36 @@ class GenerationGrid(QAbstractScrollArea):
                     Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                     self._label(item),
                 )
-                continue
-            fitted = QSize(pixmap.size() / pixmap.devicePixelRatio()).scaled(
-                rect.size(), Qt.AspectRatioMode.KeepAspectRatio
-            )
-            target = QRectF(0, 0, fitted.width(), fitted.height())
-            target.moveCenter(QRectF(rect).center())
-            painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
-            band = QRect(rect.left(), rect.bottom() - 19, rect.width(), 20)
-            painter.fillRect(band, QColor(0, 0, 0, 150))
-            painter.setPen(QColor(255, 255, 255))
-            painter.drawText(
-                band.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, "Preview" if not item.saved else "Saved"
-            )
+            else:
+                fitted = QSize(pixmap.size() / pixmap.devicePixelRatio()).scaled(
+                    rect.size(), Qt.AspectRatioMode.KeepAspectRatio
+                )
+                target = QRectF(0, 0, fitted.width(), fitted.height())
+                target.moveCenter(QRectF(rect).center())
+                painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+                band = QRect(rect.left(), rect.bottom() - 19, rect.width(), 20)
+                painter.fillRect(band, QColor(0, 0, 0, 150))
+                painter.setPen(QColor(255, 255, 255))
+                painter.drawText(
+                    band.adjusted(6, 0, -6, 0),
+                    Qt.AlignmentFlag.AlignVCenter,
+                    "Saved" if item.saved else "Preview",
+                )
+            if item.saved and not item.video:
+                selected = item.identity == self.rating_identity
+                badge = self._rating_badge(rect)
+                painter.fillRect(badge, self._colors["selection" if selected else "itemSurface"])
+                painter.setPen(self._colors["focus" if selected else "sectionBorder"])
+                painter.drawRect(badge.adjusted(0, 0, -1, -1))
+                if selected:
+                    painter.drawRect(rect.adjusted(0, 0, -1, -1))
+                painter.setPen(self._colors["selectionText" if selected else "text"])
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "Rating" if selected else "Rate")
+
+    def _rating_badge(self, tile: QRect) -> QRect:
+        width = self.fontMetrics().horizontalAdvance("Rating") + 16
+        height = self.fontMetrics().height() + 8
+        return QRect(tile.right() - width - 5, tile.top() + 6, width, height)
 
     def _picture(self, item: GridItem) -> QPixmap | None:
         if item.saved:
@@ -237,6 +273,18 @@ class GenerationGrid(QAbstractScrollArea):
             self.viewport().update()
             if self._popup.isVisible():
                 self._fill_popup()
+            if self.rating_identity and any(
+                item.identity == self.rating_identity and item.saved and item.outputs[0] == path for item in self._items
+            ):
+                self.ratingSelectionChanged.emit()
+
+    def rating_image_ready(self) -> bool:
+        if self.rating_identity is None:
+            return False
+        return any(
+            item.identity == self.rating_identity and item.saved and self._picture(item) is not None
+            for item in self._items
+        )
 
     # -- events ----------------------------------------------------------------------------------------------------
     def resizeEvent(self, event) -> None:
@@ -247,6 +295,8 @@ class GenerationGrid(QAbstractScrollArea):
         super().showEvent(event)
         self._layout()
         self.shown.emit()
+        if self.rating_identity:
+            self.ratingSelectionChanged.emit()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -281,17 +331,68 @@ class GenerationGrid(QAbstractScrollArea):
         self._timer.stop()
         self._hover = None
 
+    def _tile_action(self, point: QPoint) -> tuple[str, bool] | None:
+        index = self._index_at(point)
+        if index is None or not self._items[index].saved:
+            return None
+        item = self._items[index]
+        return item.identity, not item.video and self._rating_badge(self._rect(index)).contains(point)
+
     def mousePressEvent(self, event) -> None:
         self._press = (
-            self._index_at(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
+            self._tile_action(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
         )
 
     def mouseReleaseEvent(self, event) -> None:
-        index = self._index_at(event.position().toPoint())
-        if index is not None and index == self._press and self._items[index].saved:
+        released = self._tile_action(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and released and released == self._press:
             self._popup.hide()
-            self.openRequested.emit(self._items[index].identity)
+            identity, rating = released
+            if rating:
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                self._select_rating(identity)
+            else:
+                self.openRequested.emit(identity)
         self._press = None
+
+    def _select_rating(self, identity: str | None) -> None:
+        if identity != self.rating_identity:
+            self.rating_identity = identity
+            self.viewport().update()
+            self.ratingSelectionChanged.emit()
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                candidates = [i for i, item in enumerate(self._items) if item.saved and not item.video]
+                if candidates:
+                    current = next(
+                        (
+                            offset
+                            for offset, i in enumerate(candidates)
+                            if self._items[i].identity == self.rating_identity
+                        ),
+                        None,
+                    )
+                    delta = -1 if key == Qt.Key.Key_Left else 1
+                    target = 0 if current is None else max(0, min(len(candidates) - 1, current + delta))
+                    index = candidates[target]
+                    self._select_rating(self._items[index].identity)
+                    rect = self._rect(index)
+                    bar = self.verticalScrollBar()
+                    bar.setValue(
+                        bar.value() + min(0, rect.top()) + max(0, rect.bottom() - self.viewport().height() + 1)
+                    )
+                    return
+        if (
+            event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+            and key in (Qt.Key.Key_Enter, Qt.Key.Key_Return)
+            and self.rating_identity
+        ):
+            self.openRequested.emit(self.rating_identity)
+            return
+        super().keyPressEvent(event)
 
     # -- hover -----------------------------------------------------------------------------------------------------
     def _show_popup(self) -> None:

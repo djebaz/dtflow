@@ -20,12 +20,12 @@ from PySide6.QtWidgets import (
 
 from dtflow import gallery_limits
 from dtflow.core.video import clip_summary
-from dtflow.services.gallery import locate_output, query_outputs
+from dtflow.services.gallery import locate_output, next_unrated_position, query_outputs
 from dtflow.ui.gallery_detail_preview import toggle_image_focus
 
-DIRECTIONS = ("forward", "backward", "new")
-DIRECTION_TEXT = {"forward": "Forward →", "backward": "Backward ←", "new": "New ✦"}
-DIRECTION_NAMES = {"forward": "Forward", "backward": "Backward", "new": "New"}
+DIRECTIONS = ("forward", "backward", "new", "rate")
+DIRECTION_TEXT = {"forward": "Forward →", "backward": "Backward ←", "new": "New ✦", "rate": "Rate ★"}
+DIRECTION_NAMES = {"forward": "Forward", "backward": "Backward", "new": "New", "rate": "Rate"}
 SUCCESSOR_COUNT = 8  # following identities kept with the resume anchor in case the anchor itself disappears
 
 VIDEO_MIN_DWELL_MS = 2000  # a clip stays at least this long in F6, whatever shorter interval photos use
@@ -120,6 +120,8 @@ class GallerySlideshow(QObject):
         self.shortcut.activated.connect(self.toggle)
         gallery.runner.shutdown_started.connect(self.stop)
         gallery.page._slideshow = self
+        if gallery._ratings is not None:
+            gallery._ratings.saved.connect(self._rating_saved)
 
     def toggle(self) -> None:
         if self.active:
@@ -179,6 +181,18 @@ class GallerySlideshow(QObject):
         gallery.film_scroll.hide()
         self.info_scroll.show()
         gallery.hover_card.set_dock(self.info_scroll)
+        if gallery._ratings is not None:
+            rating_form = gallery._ratings.form
+            self._rating_home = rating_form.parentWidget()
+            gallery.page.galleryRatingsHost.removeWidget(rating_form)
+            rating_form.setParent(gallery.hover_card)
+            gallery.hover_card.layout().insertWidget(0, rating_form)
+            item = gallery._selected()
+            if item is not None:
+                gallery._sync_ratings(item, clip_summary(gallery._request(item)))
+            gallery.hover_card.reposition()
+        if self.mode == "rate":
+            self._find_unrated(include_current=True)
         self._window.showFullScreen()
         QApplication.instance().installEventFilter(self)
         self._reveal_controls()
@@ -211,6 +225,11 @@ class GallerySlideshow(QObject):
         gallery.surface_painter.finish_transition()
         with QSignalBlocker(self.button):
             self.button.setChecked(False)
+        if gallery._ratings is not None:
+            rating_form = gallery._ratings.form
+            gallery.hover_card.layout().removeWidget(rating_form)
+            rating_form.setParent(self._rating_home)
+            gallery.page.galleryRatingsHost.addWidget(rating_form)
         gallery.hover_card.set_dock(None)
         self.info_scroll.hide()
         gallery.film_scroll.setVisible(self._filmstrip_visible)
@@ -284,6 +303,7 @@ class GallerySlideshow(QObject):
             name += " (unavailable, plays as Forward: needs Newest first sort)"
         self.direction.setText(text)
         self.direction.setAccessibleName(name)
+        self.seconds.setEnabled(self.mode != "rate")
 
     def _set_mode(self, mode: str) -> None:
         self.mode = mode
@@ -296,6 +316,8 @@ class GallerySlideshow(QObject):
             self._read_head()
             self._reveal_controls()
             self.timer.start(self.dwell_ms())
+            if self.mode == "rate":
+                self._find_unrated(include_current=True)
 
     def _cycle_direction(self) -> None:
         self._set_mode(DIRECTIONS[(DIRECTIONS.index(self.mode) + 1) % len(DIRECTIONS)])
@@ -666,12 +688,50 @@ class GallerySlideshow(QObject):
             self.sync_position()
             self.timer.start(self.dwell_ms())
 
+    def _rating_saved(self, identity: str) -> None:
+        if self.active and self.mode == "rate" and identity == self.gallery.selected_id:
+            if self.gallery._ratings.complete():
+                self._find_unrated()
+
+    def _find_unrated(self, *, include_current: bool = False) -> None:
+        gallery = self.gallery
+        if self._busy or gallery.runner.closed:
+            return
+        identity, epoch = gallery.selected_id, self._epoch
+        if identity is None:
+            return
+        self._busy = True
+
+        def done(position, error):
+            if epoch != self._epoch or not self.active or self.mode != "rate":
+                return
+            self._busy = False
+            if identity != gallery.selected_id:
+                return
+            if error is not None or position is None:
+                self.stop()
+                return
+            current = next((i for i, item in enumerate(gallery.items) if item.identity == identity), -1)
+            if position == gallery.offset + current:
+                # The initial read can predate writes whose saved signals were
+                # ignored while this lookup was busy. Recheck after it settles.
+                if include_current and gallery._ratings.complete():
+                    self._find_unrated()
+                return
+            self._show_number(position + 1)
+
+        gallery.runner.submit(
+            next_unrated_position(gallery.state_dir, gallery._query(), identity, include_current=include_current), done
+        )
+
     def _advance(self) -> None:
         gallery = self.gallery
         if not self.active:
             return
         if gallery.runner.closed or not gallery._active or gallery.mode != "Detail" or gallery._refresh_failing:
             self.stop()
+            return
+        if self.mode == "rate":
             return
         if self.scrubbing or self.position.isSliderDown():
             self.timer.start(100)

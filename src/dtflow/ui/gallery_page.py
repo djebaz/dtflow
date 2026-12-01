@@ -457,6 +457,7 @@ class GalleryPage(QObject):
         edit_callback=None,
         export_callback=None,
         recycle_callback=None,
+        ratings=None,
     ):
         super().__init__(page)
         self.page = page
@@ -468,6 +469,7 @@ class GalleryPage(QObject):
         self.recycle_scope_revision = 0
         self._export_callback = export_callback
         self._recycle_callback = recycle_callback
+        self._ratings = ratings
         self._permanent_callback = None
         self.removal_mode = "trash"
         self.removal_ready = True
@@ -3560,6 +3562,7 @@ class GalleryPage(QObject):
             self._image_generation += 1
             image_generation = self._image_generation
             self._image_pending = True
+        self._sync_ratings(item, clip)
         self._detail_generation += 1
         detail_generation = self._detail_generation
         video = clip is not None and not item.issue
@@ -3602,6 +3605,12 @@ class GalleryPage(QObject):
             self._settle_timer.start()
         else:
             load()
+
+    def _sync_ratings(self, item: GalleryItem, clip: tuple[str, str] | None) -> None:
+        if self._ratings is not None:
+            eligible = not (clip or item.issue or self._snapshot_at)
+            ready = not self._image_pending and not self.surface_painter.pixmap.isNull()
+            self._ratings.select(item.identity if eligible and (ready or self._image_pending) else None, ready=ready)
 
     def _cancel_pending_load(self) -> None:
         self._settle_timer.stop()
@@ -3688,12 +3697,16 @@ class GalleryPage(QObject):
                 return
             if not self.surface_painter.placeholder:
                 self.surface_painter.placeholder = "Image unavailable"
+            if self._ratings is not None:
+                self._ratings.select(None)
             self.surface.setToolTip(f"Image is corrupt or unreadable: {issue}")
             self.external_button.setEnabled(False)
             self.surface.update()
             return
         fade_ms, fade_fps = self.slideshow.transition_timing() if self.slideshow.active else (0, 60)
         self.surface_painter.set_pixmap(QPixmap.fromImage(result[0]), fade_ms=fade_ms, fade_fps=fade_fps)
+        if self._ratings is not None:
+            self._ratings.image_ready(identity)
         if self.slideshow.active:
             self.hover_card.set_item(self._selected())
         self.surface_painter.placeholder = ""
@@ -4043,6 +4056,8 @@ class GalleryPage(QObject):
             if selected is not None:
                 already_presented = self._presented_item == selected
                 self.select(selected.identity, open_detail=False)
+                if already_presented:
+                    self._sync_ratings(selected, clip_summary(self._request(selected)))
                 if (
                     entering_detail
                     and already_presented
@@ -4740,6 +4755,8 @@ class GalleryPage(QObject):
         return next((item for item in self.items if item.identity == self.selected_id), None)
 
     def _clear_detail(self) -> None:
+        if self._ratings is not None:
+            self._ratings.select(None)
         self._cancel_pending_load()
         self.surface_painter.hide_image = False
         self.video_player.show_for_video(False)
