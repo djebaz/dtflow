@@ -1,6 +1,7 @@
 """Versioned durable viewer preferences, independent of disposable gallery derivatives."""
 
 import json
+from dataclasses import fields
 from pathlib import Path
 
 from dtflow.core.gallery import GalleryQuery
@@ -18,7 +19,10 @@ def load_viewer(state: Path) -> dict:
         doc = json.loads(path.read_text(encoding="utf-8"))
         if doc.get("schema") != "dtflow.viewer" or type(doc.get("version")) is not int or doc["version"] != VERSION:
             return {}
-        GalleryQuery(**doc.get("query", {}))
+        query = doc.get("query", {})
+        names = {field.name for field in fields(GalleryQuery)}
+        doc["query"] = {key: value for key, value in query.items() if key in names}  # keys of older builds are ignored
+        GalleryQuery(**doc["query"])
         return doc
     except (OSError, ValueError, TypeError, AttributeError):
         return {}

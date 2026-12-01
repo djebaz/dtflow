@@ -210,3 +210,15 @@ def test_app_restored_on_analysis_scans_when_the_catalogue_loads(restored, qtbot
     _gallery, explorer, scans = restored
     qtbot.waitUntil(lambda: scans.started == 1 and not explorer._scanning, timeout=10000)
     assert explorer.scan is not None and not explorer.stale
+
+
+def test_typing_a_date_scans_only_for_a_complete_valid_date(analysis, qtbot):
+    gallery, explorer, scans = analysis
+    _open(gallery, qtbot, explorer, scans, 1)
+    for partial in ("2", "2026", "2026-1", "2026-10-", "2026-10-0"):
+        explorer.date.setCurrentText(partial)  # what typing does, one keystroke at a time
+    _settle(qtbot, explorer)
+    assert scans.started == 1 and not explorer.stale  # half-typed dates change nothing
+    explorer.date.setCurrentText("2026-10-06")
+    qtbot.waitUntil(lambda: scans.started == 2 and not explorer._scanning, timeout=10000)
+    assert not explorer.stale and "2026-10-06" in explorer.scope_text

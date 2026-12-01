@@ -1,6 +1,7 @@
 """Small custom-painted charts for Analysis. Colours come only from the shared theme tokens."""
 
 from dataclasses import dataclass, field
+from functools import cache
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
@@ -8,11 +9,13 @@ from PySide6.QtWidgets import QScrollArea, QToolTip, QWidget
 
 from dtflow.ui.theme import load_tokens
 
+_tokens = cache(load_tokens)  # the palette is read once; painting must not read the file
+
 LEVELS = ("ratingLowMid", "ratingMid", "ratingHighMid", "runStart")  # between accent (1★) and runStart (5★)
 
 
 def palette() -> dict[str, QColor]:
-    tokens = load_tokens()
+    tokens = _tokens()
     names = (
         "accent",
         *LEVELS,
@@ -38,7 +41,7 @@ SPLIT_WIDTH = 2.0  # px of the line between poor (1-2★) and the other ratings
 
 def shades(kind: str) -> tuple[QColor, ...]:
     """1★ … 5★ shades of a rating dimension from the theme tokens: ``Fidelity`` (blue) or ``Quality`` (purple)."""
-    tokens = load_tokens()
+    tokens = _tokens()
     return tuple(QColor(tokens[f"color.rating{kind}{level}"]) for level in range(1, 6))
 
 
@@ -56,7 +59,7 @@ def mean_color(colors: dict[str, QColor], value: float) -> QColor:
 
 
 def _text_on(color: QColor) -> QColor:
-    tokens = load_tokens()
+    tokens = _tokens()
     return QColor(tokens["color.onAccent"]) if color.lightness() < 170 else QColor(tokens["color.background"])
 
 
@@ -81,9 +84,7 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         painter.drawRect(QRectF(x, rect.top(), width, rect.height()))
         x += width
         if level == last_poor and x < rect.right() - 1:  # the only separator: bright, in the dimension colour
-            separators.append(
-                (x, QColor(colors["text"]) if grey else QColor(load_tokens()[f"color.rating{kind}Split"]))
-            )
+            separators.append((x, QColor(colors["text"]) if grey else QColor(_tokens()[f"color.rating{kind}Split"])))
     for edge, tone in separators:  # drawn last so the next segment never covers them
         painter.setBrush(tone)
         painter.drawRect(QRectF(round(edge) - SPLIT_WIDTH / 2, rect.top(), SPLIT_WIDTH, rect.height()))

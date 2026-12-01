@@ -53,7 +53,7 @@ ALL_LORAS = "All LoRAs"
 SORTS = {
     "loras": (
         ("Poor share (high → low)", "poor"),
-        ("Mean fidelity (low → high)", "mean_a"),
+        ("Mean fidelity (low → high)", "mean_f"),
         ("Mean quality (low → high)", "mean_q"),
         ("Rated outputs (high → low)", "n"),
     ),
@@ -304,7 +304,7 @@ class RatingExplorer(QObject):
         self.inspect.clicked.connect(self.inspect_selected)
         self.family.currentIndexChanged.connect(self._family_changed)
         self.checkpoint.currentIndexChanged.connect(self._scope_changed)
-        self.date.currentTextChanged.connect(self._scope_changed)
+        self.date.currentTextChanged.connect(self._date_changed)
         self.lora.currentIndexChanged.connect(self._reproject)
         for signal in (
             self.family.currentIndexChanged,
@@ -490,7 +490,8 @@ class RatingExplorer(QObject):
             note="Each term is compared only inside the same checkpoint (and the selected LoRA), then pooled across the checkpoints "
             "where both sides have at least the minimum rated outputs. Dark rows: no comparison possible. "
             "Counts of the compared sets are added together unweighted, so a term concentrated in one set weighs more there. "
-            "Terms appear with a rating pattern; they do not cause it.",
+            "Terms appear with a rating pattern; they do not cause it. With All LoRAs the compared outputs can also differ in "
+            "their other LoRAs, so read the difference as an association.",
         )
         right = self._card(
             "Term × weight",
@@ -521,7 +522,8 @@ class RatingExplorer(QObject):
             self.emphasis_table,
             note="Trigger words are the LoRA's current metadata. Present and absent are compared inside the same "
             "checkpoint (and the selected LoRA); unknown metadata is its own row and is never counted as absent. Only an "
-            "explicit (phrase:number) weight is classified as emphasis; other syntax stays unclassified.",
+            "explicit (phrase:number) weight is classified as emphasis; other syntax stays unclassified. With All LoRAs the "
+            "compared outputs can also differ in their other LoRAs, so read the difference as an association.",
         )
         right = self._card("Emphasis × weight", self._h_scroll(self.emphasis_matrix), MeanScale())
         body = QHBoxLayout()
@@ -687,6 +689,14 @@ class RatingExplorer(QObject):
         elif self.family.count():  # otherwise stay pending until the catalogue arrives
             self._auto_pending = False
             self.start()
+
+    def _date_changed(self, text: str) -> None:
+        """A date typed in the editable combo counts only once it is a complete, valid date or range."""
+        try:
+            date_bounds(text)
+        except ValidationError:
+            return
+        self._scope_changed()
 
     def _scope_changed(self, *_args) -> None:
         if not self._setting:

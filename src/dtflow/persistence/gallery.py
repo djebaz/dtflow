@@ -674,7 +674,7 @@ def _rating_select(db: sqlite3.Connection, query: GalleryQuery, rated_only: bool
 
 
 def rating_counts(db: sqlite3.Connection, query: GalleryQuery) -> tuple[int, int, int]:
-    """Cheap COUNTs for the scope: all saved still images, and those with an fidelity or a quality rating."""
+    """Cheap COUNTs for the scope: all saved still images, and those with a fidelity or a quality rating."""
     _, join, where, values, _ = _rating_select(db, query)
     rated = "count(rating.fidelity), count(rating.quality)" if join else "0, 0"
     row = db.execute(BASE + f"SELECT count(*), {rated} FROM records {join} WHERE {where}", values).fetchone()

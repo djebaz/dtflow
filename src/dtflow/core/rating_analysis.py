@@ -236,7 +236,7 @@ class Summary:
     analyzed: int
     rated_f: int
     rated_q: int
-    unrated_a: int
+    unrated_f: int
     unrated_q: int
     attempts: int
     unreadable: int  # recorded request missing model or valid LoRA fields
@@ -372,7 +372,7 @@ def _ranked(tallies: dict, kind: str, view: View) -> tuple[Entry, ...]:
         group = entry.group
         if view.sort == "n":
             value = -group.n
-        elif view.sort == "mean_a":
+        elif view.sort == "mean_f":
             value = mean(group.f) if mean(group.f) is not None else 9
         elif view.sort == "mean_q":
             value = mean(group.q) if mean(group.q) is not None else 9
