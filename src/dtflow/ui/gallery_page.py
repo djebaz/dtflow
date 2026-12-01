@@ -3434,16 +3434,14 @@ class GalleryPage(QObject):
         self._widget("galleryPositionOverlay", QLabel).setText(f"{position} / {self.total}")
         previous = self._presented_item
         selected_video_entry = previous is None or previous.identity != item.identity
-        request = self._request(item)
-        clip = clip_summary(request)
-        if self._ratings is not None:
-            self._ratings.select(item.identity if not (clip or item.issue or self._snapshot_at) else None)
         if previous == item:
             return
         image_changed = (
             previous is None or previous.identity != item.identity or self._image_key(previous) != self._image_key(item)
         )
         self._presented_item = item
+        request = self._request(item)
+        clip = clip_summary(request)
         if image_changed:
             # A poster alone does not establish that its clip is available. A clip that will autoplay keeps the
             # stopped video panel on screen, so the video widget does not blink between two clips.
@@ -3564,6 +3562,7 @@ class GalleryPage(QObject):
             self._image_generation += 1
             image_generation = self._image_generation
             self._image_pending = True
+        self._sync_ratings(item, clip)
         self._detail_generation += 1
         detail_generation = self._detail_generation
         video = clip is not None and not item.issue
@@ -3606,6 +3605,12 @@ class GalleryPage(QObject):
             self._settle_timer.start()
         else:
             load()
+
+    def _sync_ratings(self, item: GalleryItem, clip: tuple[str, str] | None) -> None:
+        if self._ratings is not None:
+            eligible = not (clip or item.issue or self._snapshot_at or self.slideshow.active)
+            ready = not self._image_pending and not self.surface_painter.pixmap.isNull()
+            self._ratings.select(item.identity if eligible and (ready or self._image_pending) else None, ready=ready)
 
     def _cancel_pending_load(self) -> None:
         self._settle_timer.stop()
@@ -3692,12 +3697,16 @@ class GalleryPage(QObject):
                 return
             if not self.surface_painter.placeholder:
                 self.surface_painter.placeholder = "Image unavailable"
+            if self._ratings is not None:
+                self._ratings.select(None)
             self.surface.setToolTip(f"Image is corrupt or unreadable: {issue}")
             self.external_button.setEnabled(False)
             self.surface.update()
             return
         fade_ms, fade_fps = self.slideshow.transition_timing() if self.slideshow.active else (0, 60)
         self.surface_painter.set_pixmap(QPixmap.fromImage(result[0]), fade_ms=fade_ms, fade_fps=fade_fps)
+        if self._ratings is not None:
+            self._ratings.image_ready(identity)
         if self.slideshow.active:
             self.hover_card.set_item(self._selected())
         self.surface_painter.placeholder = ""
@@ -4047,6 +4056,8 @@ class GalleryPage(QObject):
             if selected is not None:
                 already_presented = self._presented_item == selected
                 self.select(selected.identity, open_detail=False)
+                if already_presented:
+                    self._sync_ratings(selected, clip_summary(self._request(selected)))
                 if (
                     entering_detail
                     and already_presented

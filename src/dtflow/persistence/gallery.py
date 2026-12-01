@@ -263,12 +263,12 @@ def write_output_rating(state: Path, identity: str, dimension: str, value: int |
     try:
         # Open an existing database only. Do not initialize, migrate or recover execution state.
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] not in range(1, SCHEMA_VERSION + 1):
-                raise PersistenceError("Unsupported execution-state schema; ratings were not changed.")
             db.execute("PRAGMA synchronous=FULL")
             attach_read_only(db, state)
             with db:
                 db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] not in range(1, SCHEMA_VERSION + 1):
+                    raise PersistenceError("Unsupported execution-state schema; ratings were not changed.")
                 _require_rating_output(db, identity)
                 db.execute(_RATINGS_SCHEMA)
                 if value is None:
@@ -284,6 +284,8 @@ def write_output_rating(state: Path, identity: str, dimension: str, value: int |
                         (identity, value),
                     )
                 return _read_ratings(db, identity)
+    except ValidationError:
+        raise
     except (sqlite3.Error, OSError, ValueError) as exc:
         raise PersistenceError("Image rating could not be saved.") from exc
 

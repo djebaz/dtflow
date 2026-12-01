@@ -19,20 +19,29 @@ from dtflow.ui.inline_feedback import InlineNotice
 
 _DIMENSIONS = ("adherence", "quality")
 _LEVELS = (None, 1, 2, 3)
-_AZERTY = {
-    ord(symbol): number for number, symbols in enumerate(("&", "éÉ", '"', "'", "(", "-§"), 1) for symbol in symbols
-}
+# Qt supplies hardware scan codes on Windows, XKB keycodes on X11/Wayland, and
+# NSEvent virtual keycodes on Cocoa. Physical positions keep ordinary punctuation
+# (especially the zoom-out minus) distinct from unshifted AZERTY number-row keys.
+_MAC_NUMBER_ROW = {code: number for number, code in enumerate((0x12, 0x13, 0x14, 0x15, 0x17, 0x16), 1)}
 _MODIFIERS = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier
 
 
-def _rating_key(event) -> int | None:
-    if event.modifiers() & ~_MODIFIERS:
+def _rating_key(event, platform: str) -> int | None:
+    modifiers = event.modifiers()
+    if modifiers & ~_MODIFIERS:
         return None
     key = event.key()
     if Qt.Key.Key_1 <= key <= Qt.Key.Key_6:
-        return key - Qt.Key.Key_0
-    if event.modifiers() == Qt.KeyboardModifier.NoModifier:
-        return _AZERTY.get(key) or (_AZERTY.get(ord(text)) if len(text := event.text()) == 1 else None)
+        return key - Qt.Key.Key_0  # also Qt's digit events from the numeric keypad
+    if modifiers & Qt.KeyboardModifier.KeypadModifier:
+        return None
+    scan = event.nativeScanCode()
+    if platform == "windows" and 2 <= scan <= 7:
+        return scan - 1
+    if (platform == "xcb" or platform.startswith("wayland")) and 10 <= scan <= 15:
+        return scan - 9
+    if platform == "cocoa":
+        return _MAC_NUMBER_ROW.get(event.nativeVirtualKey())
     return None
 
 
@@ -42,6 +51,7 @@ class ImageRatings(QObject):
     def __init__(self, window, runner, state):
         super().__init__(window)
         self.runner, self.state = runner, state
+        self._platform = QApplication.platformName()
         self._lock = asyncio.Lock()
         self._panels = []
         install_app_filter(self)
@@ -62,8 +72,11 @@ class ImageRatings(QObject):
     def eventFilter(self, watched, event):
         if event.type() != QEvent.Type.KeyPress or not isinstance(watched, QWidget):
             return False
-        key = _rating_key(event)
-        if key is None or QApplication.activePopupWidget() or QApplication.activeModalWidget():
+        key = _rating_key(event, self._platform)
+        if key is None or self.runner.closed or QApplication.activePopupWidget() or QApplication.activeModalWidget():
+            return False
+        inline = getattr(self.parent(), "_inline_feedback", None)
+        if inline is not None and inline.owns_keyboard():
             return False
         focus = QApplication.focusWidget()
         if focus is None or watched is not focus:
@@ -76,10 +89,9 @@ class ImageRatings(QObject):
                 return False
             current = current.parentWidget()
         for panel in self._panels:
-            if panel.form.isVisible() and panel.accepts(focus):
+            if panel.accepts(focus):
                 if not event.isAutoRepeat():
-                    index, level = divmod(key - 1, 3)
-                    panel.save(_DIMENSIONS[index], level + 1)
+                    panel.press_key(key)
                 return True
         return False
 
@@ -94,6 +106,7 @@ class RatingPanel(QObject):
         self._selection = 0
         self._values = (None, None)
         self._known = False
+        self._ready = False
         self._buttons = {}
         for dimension in _DIMENSIONS:
             for level in _LEVELS:
@@ -104,14 +117,26 @@ class RatingPanel(QObject):
         form.hide()
 
     def accepts(self, widget):
-        return self._identity is not None and any(root is widget or root.isAncestorOf(widget) for root in self.scopes)
+        return (
+            self._ready
+            and self.form.isVisible()
+            and self.form.isEnabled()
+            and any(root is widget or root.isAncestorOf(widget) for root in self.scopes)
+        )
 
-    def select(self, identity):
+    def press_key(self, key: int) -> None:
+        index, level = divmod(key - 1, 3)
+        self._buttons[_DIMENSIONS[index], level + 1].click()
+
+    def select(self, identity, *, ready=True):
+        self._ready = ready and identity is not None
+        self.form.setEnabled(self._ready)
         if identity == self._identity:
             return
         self._identity = identity
         self._selection += 1
         self._known = False
+        self.form.ratingStatus.clear()
         self._sync()
         if identity is None:
             self.form.hide()
@@ -119,6 +144,11 @@ class RatingPanel(QObject):
             self.form.show()  # the Show event requests the current values
         elif self.form.isVisible():
             self._read()
+
+    def image_ready(self, identity):
+        if identity == self._identity:
+            self._ready = True
+            self.form.setEnabled(True)
 
     def eventFilter(self, watched, event):
         if watched is self.form and event.type() == QEvent.Type.Show:
@@ -152,7 +182,7 @@ class RatingPanel(QObject):
 
     def save(self, dimension, value):
         self._sync()  # checked states describe confirmed values
-        if self._identity is None or self.owner.runner.closed:
+        if not self._ready or self.owner.runner.closed:
             return
         identity = self._identity
 

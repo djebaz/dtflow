@@ -87,6 +87,10 @@ PR #533 supports five explicit Windows FFmpeg packaging choices: Gyan 8.1.2 Esse
 - Managed multicore CPU q8p, DT+ storage/headroom/recovery, version-aware Prepare reuse, descriptive metadata and conversion/overlay reliability fixes.
 - The published 6.4.0 EXE includes the refreshed component catalogue and required kmeans1d package data. Its artifact acceptance does not automatically validate a new executable.
 
+## Unreleased: manual image ratings (#653, PR #658)
+
+- Generate results and Images Detail offer two optional ratings per saved image, with number-row and keypad shortcuts. The existing execution database holds the values alongside the output identity. Windows keyboard and restart acceptance remain pending. See [desktop guidance](guides/desktop.md#rate-a-saved-image).
+
 ## Implemented phase map
 
 | Area | Delivered foundations | Remaining boundary |

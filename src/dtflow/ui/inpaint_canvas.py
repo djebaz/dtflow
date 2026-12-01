@@ -126,6 +126,7 @@ class InpaintCanvas(ImagePreview):
         self.clear()
         self._result = QPixmap()
         self._mask = QImage()
+        self.set_view("Source")
         self._undo.clear()
         self._redo.clear()
         self._changed()

@@ -2022,7 +2022,7 @@ class GenerationPage:
         if self._ratings is None:
             return
         if self.grid.queue_id is not None:
-            self._ratings.select(self.grid.rating_identity)
+            self._ratings.select(self.grid.rating_identity, ready=self.grid.rating_image_ready())
             return
         path = self._result_path()
         identity = self._saved_output_identities.get(path) if not self._result_is_video else None
@@ -2030,10 +2030,11 @@ class GenerationPage:
             self._rating_preview_requested = None
             self._ratings.select(None)
             return
+        first_output = path == next(iter(self._saved_output_identities))
         if self.inpaint.active:
-            shown = self._run_edit and self.inpaint.canvas.showing_result()
+            shown = first_output and self._run_edit and self.inpaint.canvas.showing_result()
         elif self.controlnet.active:
-            shown = self._run_pose and self.controlnet.canvas.showing_result()
+            shown = first_output and self._run_pose and self.controlnet.canvas.showing_result()
         else:
             shown = path == self._rating_preview_path
             if not shown:
@@ -2049,15 +2050,16 @@ class GenerationPage:
             return await asyncio.to_thread(QImage, path)
 
         def loaded(image, failure):
+            if identity != self._rating_preview_requested:
+                return
+            self._rating_preview_requested = None
             if (
-                identity != self._rating_preview_requested
-                or self.export_identity() != identity
+                self.export_identity() != identity
                 or self.grid.queue_id is not None
                 or self.inpaint.active
                 or self.controlnet.active
             ):
                 return
-            self._rating_preview_requested = None
             if failure is None and not image.isNull():
                 self.page.resultPreviewLabel.setPixmap(QPixmap.fromImage(image))
                 self.page.resultPreviewLabel.set_designation("final", fixture=self._submitted_backend == "fake")

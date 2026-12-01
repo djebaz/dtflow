@@ -273,6 +273,18 @@ class GenerationGrid(QAbstractScrollArea):
             self.viewport().update()
             if self._popup.isVisible():
                 self._fill_popup()
+            if self.rating_identity and any(
+                item.identity == self.rating_identity and item.saved and item.outputs[0] == path for item in self._items
+            ):
+                self.ratingSelectionChanged.emit()
+
+    def rating_image_ready(self) -> bool:
+        if self.rating_identity is None:
+            return False
+        return any(
+            item.identity == self.rating_identity and item.saved and self._picture(item) is not None
+            for item in self._items
+        )
 
     # -- events ----------------------------------------------------------------------------------------------------
     def resizeEvent(self, event) -> None:
@@ -283,6 +295,8 @@ class GenerationGrid(QAbstractScrollArea):
         super().showEvent(event)
         self._layout()
         self.shown.emit()
+        if self.rating_identity:
+            self.ratingSelectionChanged.emit()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -371,9 +385,13 @@ class GenerationGrid(QAbstractScrollArea):
                         bar.value() + min(0, rect.top()) + max(0, rect.bottom() - self.viewport().height() + 1)
                     )
                     return
-            if key in (Qt.Key.Key_Enter, Qt.Key.Key_Return) and self.rating_identity:
-                self.openRequested.emit(self.rating_identity)
-                return
+        if (
+            event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+            and key in (Qt.Key.Key_Enter, Qt.Key.Key_Return)
+            and self.rating_identity
+        ):
+            self.openRequested.emit(self.rating_identity)
+            return
         super().keyPressEvent(event)
 
     # -- hover -----------------------------------------------------------------------------------------------------

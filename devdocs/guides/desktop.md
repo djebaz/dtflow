@@ -372,6 +372,21 @@ decode. The selected Detail image and zoom/pan stay intact when other outputs
 change, except under **Follow** (below). Fully unchanged pages also preserve exact scroll and focus while
 counts/navigation can still update.
 
+### Rate a saved image
+
+Generate results and **Images → Detail** show two independent ratings below the image:
+
+| Rating | What to judge | Poor | Acceptable | Good |
+| --- | --- | --- | --- | --- |
+| Instruction adherence | How closely the result follows the prompt and any source image, mask or ControlNet input. Include areas intended to stay unchanged during inpainting. | 1 | 2 | 3 |
+| Image quality | Visual coherence, aesthetics and unwanted artifacts. | 4 | 5 | 6 |
+
+Click a level or use its number-row key with focus in the result workspace. French AZERTY uses the same physical keys without Shift. The numeric keypad works with Num Lock on. Text-entry fields keep their normal keys. Choose **Unrated** in either row to clear that rating. The highlighted buttons show the saved values, which follow the individual image between Generate and Images and across restarts.
+
+In a Generate batch, click **Rate** on a saved image tile, or focus the grid and use **Left/Right** to select a saved image. Click the rest of the tile to open it in Images. If a single attempt returned several outputs, select the image in Generate Details. For Inpaint or ControlNet, use the canvas's **Result** view. In Images, use **Previous/Next**, the filmstrip or **Left/Right** to move through images in Detail. Rating keeps the current image selected. Automatic advancement is deferred so editing or assigning one dimension never moves the reviewer away from the other.
+
+Both ratings are optional. Rating controls are available during manual review of saved images. Slideshow playback, video posters, interim previews and the read-only Gallery snapshot hide the controls. Ratings are kept locally in DTFlow's execution database.
+
 ### Video playback in Images Detail
 
 Saved video outputs open in the existing Images Detail viewer. Click the **Play** button or anywhere on the video poster to start; click the playing video to pause or resume. A single compact row contains Play/Pause, elapsed/total time, the expanding seek bar, Mute, Restart, **Autoplay**, and Close. The seek bar has a blue playhead-shaped marker; drag it to seek. **Close** returns to the poster, and **Open video in player** is the fallback if in-app decoding fails. Video cards in Grid/List and the Detail filmstrip display duration badges; Detail also shows available saved/probed media facts.
