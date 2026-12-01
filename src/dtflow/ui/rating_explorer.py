@@ -438,8 +438,9 @@ class RatingExplorer(QObject):
             "Weight distribution (rated)",
             self.weight_total,
             self.weight_legend,
-            note="Points are observed bins only: straight lines join neighbouring bins, the line breaks at a bin with "
-            "fewer rated outputs than the minimum (marked on the axis), and nothing is extrapolated. n = rated outputs.",
+            note="Points are observed bins only. Lines join the points: solid between neighbouring bins, dashed across "
+            "bins that are missing or have fewer rated outputs than the minimum (marked on the axis). Nothing is "
+            "extrapolated. n = rated outputs.",
         )
         side.setMaximumWidth(320)
         self.weight_title = QLabel("")

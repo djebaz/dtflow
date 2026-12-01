@@ -356,8 +356,8 @@ class Series:
 
 
 class WeightPlot(_Hit):
-    """Straight lines between neighbouring observed bins only. The line breaks at a bin below the minimum sample and
-    wherever bins are missing between two observed ones (a tick on the axis marks the unobserved weights)."""
+    """Straight lines join the observed points: solid between neighbouring bins, dashed across bins that are missing
+    or below the minimum sample (ticks on the axis mark them). Nothing is extrapolated beyond the observed bins."""
 
     TOP = 48  # legend row and the adherence count labels above the highest point
     BOTTOM = 76  # quality count labels, axis labels and the axis title below the lowest point
@@ -446,20 +446,22 @@ class WeightPlot(_Hit):
                 painter.drawLine(QPointF(mid, area.bottom() - 8), QPointF(mid, area.bottom()))
         for series in self.series:
             line = QPen(series.color, 2)
-            previous, previous_x = None, None
+            dashed = QPen(series.color, 2, Qt.PenStyle.DashLine)
+            previous, previous_x, bridged = None, None, False
             for x, mean, _n, gap, _key, _tip in series.points:
                 px = self._x(x)
                 if gap or mean is None:
-                    previous = None
+                    # Below the minimum: no point, a tick on the axis; the line passes over it dashed.
+                    bridged = previous is not None
                     painter.setPen(QPen(colors["borderStrong"], 2))
                     painter.drawLine(QPointF(px, area.bottom() - 6), QPointF(px, area.bottom()))
-                    previous_x = x
                     continue
                 point = QPointF(px, self._y(mean))
-                if previous is not None and not self._missing(previous_x, x):
-                    painter.setPen(line)
+                if previous is not None:
+                    # Solid between neighbouring observed bins; dashed across unobserved or insufficient bins.
+                    painter.setPen(dashed if bridged or self._missing(previous_x, x) else line)
                     painter.drawLine(previous, point)
-                previous, previous_x = point, x
+                previous, previous_x, bridged = point, x, False
             for x, mean, _n, gap, key, _tip in series.points:
                 if gap or mean is None:
                     continue
