@@ -367,6 +367,7 @@ class CombinationWeights(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows = ()
+        self._selected_is_poor = False
         self.colors = palette()
         tokens = load_tokens()
         self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
@@ -377,8 +378,9 @@ class CombinationWeights(QWidget):
         self._metric.setWeight(QFont.Weight(int(tokens["type.weightEmphasis"])))
         self.setAccessibleName("Weights for selected LoRA combination")
 
-    def set_rows(self, rows):
+    def set_rows(self, rows, selected_is_poor=False):
         self.rows = tuple(rows)
+        self._selected_is_poor = selected_is_poor
         self.setMinimumHeight(
             self._gutter * 2 + self.fontMetrics().height() + len(self.rows) * self._row_height()
         )
@@ -387,10 +389,10 @@ class CombinationWeights(QWidget):
         for name, lo, hi, poor in self.rows:
             best = f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}"
             bad = ", ".join(f"{value:g}" for value in poor) or "None found"
-            details.append(f"{name}: {best}\nPoor weights: {bad}")
+            details.append(f"{name}: {best}\nPoor alternatives: {bad}")
         self.setToolTip(
             "\n\n".join(details)
-            + "\n\nRed: mean rating ≤2 stars with other LoRA weights unchanged. "
+            + "\n\nRed: distinct alternatives rated ≤2 stars with other LoRA weights unchanged. "
             "Missing red markers do not mean every other weight is good."
         )
         self.updateGeometry()
@@ -451,15 +453,12 @@ class CombinationWeights(QWidget):
                     return QRectF(start, y - 4, extent, 8)
 
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(colors["accent"])
-                painter.drawRoundedRect(zone(lo, hi), self._radius, self._radius)
                 painter.setBrush(self._poor)
                 for value in poor:
                     painter.drawRoundedRect(zone(value, value), self._radius, self._radius)
-                if any(lo <= value <= hi for value in poor):
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.setPen(QPen(colors["focus"], 1))
-                    painter.drawRoundedRect(zone(lo, hi).adjusted(-1, -1, 1, 1), self._radius, self._radius)
+                painter.setBrush(Qt.BrushStyle.NoBrush if self._selected_is_poor else colors["accent"])
+                painter.setPen(QPen(colors["secondary"], 2) if self._selected_is_poor else Qt.PenStyle.NoPen)
+                painter.drawRoundedRect(zone(lo, hi), self._radius, self._radius)
             painter.setPen(QPen(colors["border"], 1))
             painter.drawLine(QPointF(g, top + row_height), QPointF(right, top + row_height))
 

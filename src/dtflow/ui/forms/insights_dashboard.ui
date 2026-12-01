@@ -1075,7 +1075,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Blue: best · Red: poor with other weights unchanged</string>
+<string>Weights and ratings</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>

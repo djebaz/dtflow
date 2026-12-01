@@ -332,24 +332,36 @@ class InsightsOverview(QObject):
         maximum = RatingHistogram.common_maximum(f, q)
         self.hist_f.set_distribution(f, maximum, self.result.minimum)
         self.hist_q.set_distribution(q, maximum, self.result.minimum)
+        selected_score = setting.evidence.score(self.result.metric, self.result.minimum) if setting else None
+        selected_is_poor = selected_score is not None and selected_score <= 2
         self.combination_weights.set_rows(
             (
                 (*row, poor)
                 for row, poor in zip(combination_weights(setting), setting.joint_poor_weights, strict=True)
             )
-            if setting else ()
+            if setting else (),
+            selected_is_poor=selected_is_poor,
         )
         self.widget.findChild(QWidget, "combinationWeightsHost").setVisible(setting is not None)
         if setting is None:
             self._label("combinationWeightsTitle", "Not enough ratings")
+            self._label("combinationDistributionCardSubtitle", "Weights and ratings")
             self._label("combinationEvidenceSummary", "")
             return
         index = next(i for i, row in enumerate(self.result.combinations, 1) if row.key == setting.key)
         ev = setting.evidence
         self._label(
             "combinationWeightsTitle",
-            f"Combination #{index} · F {self._mean(f)} · Q {self._mean(q)}",
+            f"Combination #{index} · F {self._mean(f)} · Q {self._mean(q)}"
+            + (" · Poor result" if selected_is_poor else ""),
             self._tip(setting),
+        )
+        self._label(
+            "combinationDistributionCardSubtitle",
+            ("Outline: selected poor result" if selected_is_poor else "Blue: selected weights")
+            + (" · Red: poor alternatives" if any(setting.joint_poor_weights) else " · No poor alternatives found"),
+            "Poor alternatives change one LoRA weight while the other weights stay fixed. "
+            "No poor alternatives found does not establish that other weights are good.",
         )
         checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
         self._label(

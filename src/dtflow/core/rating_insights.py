@@ -361,7 +361,7 @@ def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | 
     ]
     poor = [set() for _ in fixed_contexts]
     for vector, ev in supported:
-        if ev.score(metric, minimum) > 2:
+        if vector in selected_vectors or ev.score(metric, minimum) > 2:
             continue
         for axis, contexts in enumerate(fixed_contexts):
             if vector[:axis] + vector[axis + 1:] in contexts:
