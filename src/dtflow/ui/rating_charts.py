@@ -72,6 +72,9 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         painter.setBrush(shade)
         painter.drawRect(QRectF(x, rect.top(), width, rect.height()))
         x += width
+        if x < rect.right() - 1:  # thin dimmed separator between segments
+            painter.setBrush(shade.darker(160))
+            painter.drawRect(QRectF(x - 0.5, rect.top(), 1.0, rect.height()))
 
 
 @dataclass(frozen=True, slots=True)
