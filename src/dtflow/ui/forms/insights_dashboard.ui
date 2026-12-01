@@ -684,7 +684,7 @@
 </column>
 <column>
 <property name="text">
-<string>Rated F / Q</string>
+<string>Rating count F / Q</string>
 </property>
 </column>
 <column>
@@ -946,7 +946,7 @@
 </column>
 <column>
 <property name="text">
-<string>Rated F / Q</string>
+<string>Rating count F / Q</string>
 </property>
 </column>
 </widget>
@@ -1651,7 +1651,7 @@
 </column>
 <column>
 <property name="text">
-<string>Rated F / Q</string>
+<string>Rating count F / Q</string>
 </property>
 </column>
 </widget>
@@ -1959,7 +1959,7 @@
 </column>
 <column>
 <property name="text">
-<string>Rated F / Q</string>
+<string>Rating count F / Q</string>
 </property>
 </column>
 </widget>
@@ -2898,7 +2898,7 @@
 </column>
 <column>
 <property name="text">
-<string>Rated F / Q</string>
+<string>Rating count F / Q</string>
 </property>
 </column>
 <column>

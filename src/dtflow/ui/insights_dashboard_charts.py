@@ -22,6 +22,7 @@ class RangeTrend(WeightPlot):
         super().__init__(parent)
         self._band = None
         self.show_counts = False
+        self.size_by_count = True
         tokens = load_tokens()
         self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
         self._radius = int(tokens["size.radiusSm"].removesuffix("px"))

@@ -427,6 +427,7 @@ class WeightPlot(_Hit):
         self.width_step = 0.0
         self.axis_title = "LoRA weight"
         self.show_counts = True
+        self.size_by_count = False
         self.empty = ""
         self.setMinimumHeight(320)
 
@@ -463,6 +464,12 @@ class WeightPlot(_Hit):
                     best, distance = (key, tip), d
         return best
 
+    def _marker_radius(self, count):
+        if not self.size_by_count:
+            return 4.0
+        # Area grows with count, with a readable minimum and bounded maximum.
+        return min(13.0, max(3.0, 3.0 * count ** 0.5))
+
     def _missing(self, left: float, right: float) -> bool:
         return self.width_step > 0 and right - left > self.width_step * 1.5
 
@@ -484,6 +491,12 @@ class WeightPlot(_Hit):
             width = painter.fontMetrics().horizontalAdvance(series.name)
             painter.drawText(QRectF(legend_x + 24, 4, width + 4, 16), Qt.AlignmentFlag.AlignVCenter, series.name)
             legend_x += 24 + width + 24
+        if self.size_by_count:
+            painter.setPen(colors["secondary"])
+            painter.drawText(
+                QRectF(legend_x, 4, max(0, area.right() - legend_x), 16),
+                Qt.AlignmentFlag.AlignVCenter, "Larger dots = more ratings",
+            )
         painter.setPen(QPen(colors["border"], 1))
         for level in range(1, 6):
             y = self._y(level)
@@ -520,13 +533,14 @@ class WeightPlot(_Hit):
                     painter.setPen(dashed if bridged or self._missing(previous_x, x) else line)
                     painter.drawLine(previous, point)
                 previous, previous_x, bridged = point, x, False
-            for x, mean, _n, gap, key, _tip in series.points:
+            for x, mean, n, gap, key, _tip in series.points:
                 if gap or mean is None:
                     continue
                 point = QPointF(self._x(x), self._y(mean))
                 painter.setPen(QPen(colors["text"] if key is not None and key == self.current else series.color, 2))
                 painter.setBrush(series.color)
-                painter.drawEllipse(point, 4, 4)
+                radius = self._marker_radius(n)
+                painter.drawEllipse(point, radius, radius)
         # Rated counts per series: fidelity above its points, quality below, kept inside the widget.
         for index, series in enumerate(self.series):
             for x, mean, n, gap, _key, _tip in series.points:
