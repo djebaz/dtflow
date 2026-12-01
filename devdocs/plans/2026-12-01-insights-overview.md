@@ -29,3 +29,15 @@ Status: implementation and owner review corrections are present, including score
 - UX follow-up: the five independent panels use the canonical Designer section header/contents structure and existing QSS roles. All chart colors and shared spacing/radius values come from the existing tokens; no theme changes or per-widget stylesheets. Sampling rating and call-time plots sit side by side; the timing axis uses actual observed steps and omits missing durations. Resolution remains categorical rather than drawing a misleading continuous curve. The seven illustrative references were inspected; their unsupported claims and inconsistent colors were not copied.
 
 Local validation performed before the first source commit: Ruff, syntax/import checks, Designer form compilation and theme-token expansion. The corrected source passed focused Ruff, syntax/import checks, Designer compilation and theme-token expansion. The compact-layout follow-up has source/structure inspection only, not a local Ruff, Designer compilation, render or native runtime result. Exact-head GitHub CI and owner acceptance remain separate; owner smoke/Windows/DPI and packaged acceptance remain pending. No agent tests, renders, fixtures, training, inference or billable action ran.
+
+## Design-first dashboard review
+
+The owner rejected the second compact-row presentation in Windows and requested a design-first sequence before binding real projections. The existing production Overview is deliberately left untouched during this stage. The new canonical candidate is `src/dtflow/ui/forms/insights_dashboard.ui`, with shared section-card roles and existing tokens/QSS. The LoRA row places a selected weight trend and evidence on the left, ranked combinations and separate F/Q histograms on the right. Resolution, sampling and guidance have dedicated comparative layouts; sampling uses distinct rating/time axes and guidance separates the two rating curves. The new painted elements accept presentation data only.
+
+From the repository checkout, explicitly render the native form with illustrative numbers:
+
+```powershell
+uv run --frozen python -m tools.ui.preview_insights_dashboard --interactive
+````
+
+The preview writes a viewport, full dashboard and five panel PNGs to `tmp/ui-previews/insights-dashboard/`. It opens no real Gallery state and calls no provider. This is a standalone design review command, not a test suite or a newly registered Preview Action state. The local agent environment lacks PySide6 and cannot download packages, so native captures have not been executed or visually approved. Do not bind the live projection or claim Windows acceptance before reviewing the native layout. No design-system values have changed.
