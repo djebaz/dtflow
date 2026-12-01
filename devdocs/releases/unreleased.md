@@ -8,7 +8,7 @@ Changes through 6.6.0 are consolidated in [DTFlow 6.6.0](v6.6.0.md). The publish
 
 - Rate each saved image for instruction adherence and image quality in Generate and Images Detail. Choose one of five levels independently in each row. Images Detail shows them in a bottom-right overlay, with number-row and keypad shortcuts that support French AZERTY. Ratings are saved with the individual output. F6 shows ratings in its right panel and offers Rate mode to advance through incomplete ratings. ([#653](https://github.com/djebaz/dtflow/issues/653))
 
-- Images has two independent rating filters, Adherence and Quality, and `dtflow gallery list` accepts `-a/--adherence` and `-q/--quality`. Images also has an Analysis view next to Grid, List and Detail, with LoRAs, Weights, Combinations, Prompt Terms and Triggers tabs. It shows how adherence and quality ratings are distributed per LoRA, weight, LoRA combination, prompt term and trigger word, and lets you open the matching saved images in the Gallery. Results are descriptive observations from your own images, not recommendations. ([#654](https://github.com/djebaz/dtflow/issues/654))
+- Images has two independent rating filters, Adherence and Quality, and `dtflow gallery list` accepts `-a/--adherence` and `-q/--quality`. Images also has an Analysis view next to Grid, List and Detail, with LoRAs, Weights, Combinations, Prompt Terms and Triggers tabs. It shows how adherence and quality ratings are distributed per LoRA, weight, LoRA combination, prompt term and trigger word, and lets you open the matching saved images in the Gallery. Only rated outputs are read. Results are descriptive observations from your own images, not recommendations. ([#654](https://github.com/djebaz/dtflow/issues/654))
 
 ## Changed
 
