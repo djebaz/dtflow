@@ -189,7 +189,8 @@ def populate(root):
     combos = _table(
         root,
         "combinationRankingTable",
-        [(name, _number(f), _number(q), _counts(f, q)) for name, f, q in COMBINATIONS],
+        [(name, _number(f), _number(q), _counts(f, q), count)
+         for (name, f, q), count in zip(COMBINATIONS, (8, 5, 1), strict=True)],
     )
     joint_weights = _mount(root, "combinationWeightsHost", CombinationWeights())
     fidelity = _mount(root, "combinationFidelityHost", RatingHistogram("Fidelity"))

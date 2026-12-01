@@ -171,6 +171,8 @@ class InsightsOverview(QObject):
             f"Balanced {_number(ev.balanced) if ev.paired >= self.result.minimum else '—'} "
             f"· paired n={ev.paired:,}\n"
             f"Mean call time {_number(ev.duration)} s · {ev.timed_attempts:,} timed attempts"
+            + (f"\n{setting.joint_weight_set_count:,} distinct weight sets tested across rated images in this context."
+               if setting.feature == "combination" else "")
         )
 
     def _table(self, name, rows):
@@ -272,7 +274,7 @@ class InsightsOverview(QObject):
             )
             self._table("combinationRankingTable", [
                 (s, (f"{i}. {setting_label(s)}", self._mean(s.evidence.group.f),
-                     self._mean(s.evidence.group.q), self._counts(s.evidence)))
+                     self._mean(s.evidence.group.q), self._counts(s.evidence), s.joint_weight_set_count))
                 for i, s in enumerate(result.combinations, 1)
             ])
             self._combination_detail(result.combinations[0] if result.combinations else None)
@@ -366,7 +368,8 @@ class InsightsOverview(QObject):
         checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
         self._label(
             "combinationEvidenceSummary",
-            f"{checkpoint} · {setting.context[2]} · {setting.context[1]} · Ratings F / Q {self._counts(ev)}",
+            f"{checkpoint} · {setting.context[2]} · {setting.context[1]} · Ratings F / Q {self._counts(ev)}"
+            f" · {setting.joint_weight_set_count:,} weight sets tested",
             self._tip(setting),
         )
 

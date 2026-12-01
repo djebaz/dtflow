@@ -54,6 +54,7 @@ class Setting:
     weight_marks: tuple = ()
     poor_weight_runs: tuple = ()
     joint_poor_weights: tuple = ()
+    joint_weight_set_count: int = 0
 
     @property
     def key(self) -> tuple:
@@ -366,7 +367,11 @@ def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | 
         for axis, contexts in enumerate(fixed_contexts):
             if vector[:axis] + vector[axis + 1:] in contexts:
                 poor[axis].add(vector[axis])
-    return replace(chosen, joint_poor_weights=tuple(tuple(sorted(values)) for values in poor))
+    return replace(
+        chosen,
+        joint_poor_weights=tuple(tuple(sorted(values)) for values in poor),
+        joint_weight_set_count=len(points),
+    )
 
 
 
@@ -395,7 +400,7 @@ def overview(records: list[Record], view) -> Overview:
                 for scoped, points in _points(records, "combination").items()
                 if (row := _joint(points, scoped, metric, minimum))
             ),
-            key=lambda r: _order(r, metric, minimum),
+            key=lambda r: (-r.joint_weight_set_count, _order(r, metric, minimum)),
         )
     )
     resolutions = []

@@ -855,7 +855,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Best combinations</string>
+<string>Most tested combinations first</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -947,6 +947,14 @@
 <column>
 <property name="text">
 <string>Rating count F / Q</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Weight sets tested</string>
+</property>
+<property name="toolTip">
+<string>Distinct joint weight configurations across rated images, including configurations below the minimum rating count.</string>
 </property>
 </column>
 </widget>
