@@ -36,11 +36,13 @@ from dtflow.services.lora_naming import display_label
 from dtflow.services.catalogue import FAMILY_LABELS, FAMILY_ORDER, checkpoint_family
 from dtflow.services.rating_analysis import project_ratings, select_ratings, scan_ratings, scope_query
 from dtflow.ui.gallery_detail_preview import ASSETS
+from dtflow.ui.insights_overview import InsightsOverview
 from dtflow.ui.rating_charts import BarTable, Cell, Heatmap, Legend, MeanScale, Row, Series, WeightPlot, palette
 
 REFRESH_DELAY_MS = 400  # quiet time after the last scope or rating change before it is analyzed again
 
 TABS = (
+    ("overview", "Overview", "chart-column"),
     ("loras", "LoRAs", "layers"),
     ("weights", "Weights", "sliders-horizontal"),
     ("combinations", "Combinations", "waypoints"),
@@ -254,8 +256,8 @@ class RatingExplorer(QObject):
         tab_row = self._row(tabs)
         tab_row.setFixedHeight(34)  # the stylesheet's min-height would override a fixed button height
         layout.addWidget(tab_row)
-        self.tab_buttons["loras"].setChecked(True)
-        self.tab = "loras"
+        self.tab_buttons["overview"].setChecked(True)
+        self.tab = "overview"
 
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
@@ -367,6 +369,10 @@ class RatingExplorer(QObject):
         if any(isinstance(w, _FitScroll) for w in widgets):
             inner.addStretch(1)
         return box
+
+    def _page_overview(self):
+        self.overview = InsightsOverview(self)
+        return self.overview.widget
 
     def _scroll(self, *rows) -> QScrollArea:
         area = QScrollArea()
@@ -564,6 +570,7 @@ class RatingExplorer(QObject):
             "metric": self.metric.currentData(),
             "term_metric": self.term_metric.currentData(),
             "trigger_metric": self.trigger_metric.currentData(),
+            "overview_metric": self.overview.criterion.currentData(),
         }
 
     def restore_preferences(self, document: dict) -> None:
@@ -582,6 +589,7 @@ class RatingExplorer(QObject):
                 (self.metric, "metric"),
                 (self.term_metric, "term_metric"),
                 (self.trigger_metric, "trigger_metric"),
+                (self.overview.criterion, "overview_metric"),
             ):
                 index = combo.findData(document.get(key))
                 if index >= 0:
@@ -896,9 +904,12 @@ class RatingExplorer(QObject):
             bin_width=self.bin_width.currentData(),
             min_samples=self.minimum.value(),
             sort=(self.term_sort if self.tab == "terms" else self.rank_sort).currentData(),
-            metric={"combinations": self.metric, "terms": self.term_metric, "triggers": self.trigger_metric}.get(
-                self.tab, self.metric
-            ).currentData(),
+            metric={
+                "overview": self.overview.criterion,
+                "combinations": self.metric,
+                "terms": self.term_metric,
+                "triggers": self.trigger_metric,
+            }.get(self.tab, self.metric).currentData(),
             phrase=self._phrase,
         )
 
@@ -910,6 +921,7 @@ class RatingExplorer(QObject):
         view = self._view()
         self._view_revision += 1
         revision = self._view_revision
+        source_scan = self.scan
         self._sync_info()
 
         def done(result, error):
@@ -920,6 +932,7 @@ class RatingExplorer(QObject):
                 self.selected_label.setText("This view could not be computed; the chart shown is out of date.")
                 return
             self.result, self.result_view = result, view
+            self.result_scan = source_scan
             wanted, self._reselect = self._reselect, None
             self._select(None)
             getattr(self, f"_render_{view.tab}")(result, view)
@@ -930,9 +943,13 @@ class RatingExplorer(QObject):
 
         if self.gallery.runner.closed:
             return
-        self.gallery.runner.submit(project_ratings(self.scan.records, view), done)
+        self.gallery.runner.submit(project_ratings(source_scan.records, view), done)
 
     # ----------------------------------------------------------------------------------------- rendering
+
+    def _render_overview(self, result, view):
+        self._clear_caps()
+        self.overview.render(result)
 
     @staticmethod
     def _low(group, dimension: str, view) -> bool:
@@ -1278,6 +1295,8 @@ class RatingExplorer(QObject):
     @staticmethod
     def _describe(key) -> str:
         kind = key[0]
+        if kind == "insight":
+            return f"Selected: observed {key[1]} · {key[2][0]}" + (f" · {display_label(key[3])}" if key[3] else "")
         if kind == "lora":
             return f"Selected: {display_label(key[1]) if key[1] else 'No LoRA'}"
         if kind == "model":
@@ -1306,13 +1325,13 @@ class RatingExplorer(QObject):
             return
         if self.gallery.runner.closed:
             return
-        view, key, scan = self._view(), self.selection, self.scan
+        view, key, scan = self.result_view, self.selection, self.result_scan
         label = self._describe(key).removeprefix("Selected: ")
         self.inspect.setEnabled(False)  # the selection is resolved on a worker; no second click meanwhile
         self.selected_label.setText("Finding the outputs behind this selection…")
 
         def done(identities, error):
-            if scan is not self.scan:
+            if scan is not self.result_scan or key != self.selection or view != self.result_view:
                 return
             self.inspect.setEnabled(self.selection is not None)
             self.selected_label.setText(self._describe(self.selection) if self.selection is not None else "")

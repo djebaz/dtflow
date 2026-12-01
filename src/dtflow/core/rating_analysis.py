@@ -36,6 +36,15 @@ class Record:
     triggers: tuple[tuple[str, str, str, float | None], ...]
     fidelity: int  # 0 = unrated, else 1..5
     quality: int
+    backend: str = ""
+    operation: str = ""
+    width: int | None = None
+    height: int | None = None
+    sampler: str = ""
+    steps: int | None = None
+    guidance: float | None = None
+    advanced: str = ""  # canonical recorded settings; empty = unknown
+    duration: float | None = None  # recorded backend-call elapsed seconds, never timestamp subtraction
 
 
 class Tally:
@@ -163,6 +172,9 @@ def parse_record(
     fidelity,
     quality,
     trigger_words: dict[tuple[str, int], str],
+    *,
+    backend: str = "",
+    duration: float | None = None,
 ) -> Record | None:
     """None when the recorded request lacks the model or valid LoRA fields (counted as missing metadata)."""
     try:
@@ -208,6 +220,17 @@ def parse_record(
         tuple(triggers),
         fidelity if type(fidelity) is int and 1 <= fidelity <= 5 else 0,
         quality if type(quality) is int and 1 <= quality <= 5 else 0,
+        backend,
+        request.get("operation") if isinstance(request.get("operation"), str) else "",
+        request.get("width_px") if type(request.get("width_px")) is int and request["width_px"] > 0 else None,
+        request.get("height_px") if type(request.get("height_px")) is int and request["height_px"] > 0 else None,
+        request.get("sampler_id") if isinstance(request.get("sampler_id"), str) else "",
+        request.get("steps") if type(request.get("steps")) is int and request["steps"] > 0 else None,
+        float(request["guidance"])
+        if type(request.get("guidance")) in (int, float) and math.isfinite(request["guidance"])
+        else None,
+        json.dumps(request["advanced"], sort_keys=True, separators=(",", ":")) if "advanced" in request else "",
+        duration,
     )
 
 
@@ -691,6 +714,10 @@ def triggers(records: list[Record], view: View) -> TriggerResult:
 def project(records: list[Record], view: View):
     """The single in-memory projection for the active tab over the LoRA-scoped records."""
     scoped = in_scope(records, view)
+    if view.tab == "overview":
+        from dtflow.core.rating_insights import overview
+
+        return overview(scoped, view)
     if view.tab == "weights":
         return weight_curve(scoped, view)
     if view.tab == "combinations":
@@ -713,6 +740,10 @@ def select(records: list[Record], view: View, key: tuple) -> tuple[str, ...]:
     """
     scoped = in_scope(records, view)
     kind = key[0]
+    if kind == "insight":
+        from dtflow.core.rating_insights import matching
+
+        return tuple(r.identity for r in scoped if matching(r, key))
     if kind == "lora":
         picked = [r for r in scoped if (key[1] in names(r) if key[1] else not r.loras)]
     elif kind == "model":

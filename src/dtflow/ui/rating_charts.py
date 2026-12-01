@@ -23,6 +23,8 @@ def palette() -> dict[str, QColor]:
         "secondary",
         "border",
         "borderStrong",
+        "focus",
+        "surface",
         "canvas",
         "disabled",
         "selection",
@@ -423,6 +425,7 @@ class WeightPlot(_Hit):
         self.xs: list[float] = []
         self.labels: list[str] = []
         self.width_step = 0.0
+        self.axis_title = "LoRA weight"
         self.empty = ""
         self.setMinimumHeight(320)
 
@@ -532,7 +535,61 @@ class WeightPlot(_Hit):
                     painter.drawText(QRectF(self._x(x) - 30, top, 60, 14), Qt.AlignmentFlag.AlignCenter, f"n={n:,}")
         painter.setPen(colors["secondary"])
         painter.drawText(
-            QRectF(area.left(), self.height() - 20, area.width(), 16), Qt.AlignmentFlag.AlignCenter, "LoRA weight"
+            QRectF(area.left(), self.height() - 20, area.width(), 16), Qt.AlignmentFlag.AlignCenter, self.axis_title
+        )
+
+
+class ObservedRange(_Hit):
+    """An actual observed axis; highlights only member ticks, never invented intermediate observations."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setting = None
+        self.metric = "balanced"
+        self.setMinimumHeight(72)
+
+    def set_setting(self, setting, metric):
+        self.setting, self.metric = setting, metric
+        self.setAccessibleName("Observed supported range; each marker is a recorded value")
+        self.update()
+
+    def keys(self):
+        return [self.setting.key] if self.setting is not None else []
+
+    def rect_of(self, key):
+        return QRectF(self.rect()) if self.setting is not None and key == self.setting.key else None
+
+    def hit(self, point):
+        if self.setting is not None and self.rect().contains(point.toPoint()):
+            return self.setting.key, self.setting.note + " Click to select exactly the highlighted observed settings."
+        return None
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        colors, setting = self.colors, self.setting
+        if setting is None:
+            painter.setPen(colors["secondary"])
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No supported observed range in this scope.")
+            return
+        values = [point.values[0] for point in setting.points]
+        if not values:
+            values = list(setting.values)
+        low, high = min(values), max(values)
+        left, right, y = 28.0, max(28.0, self.width() - 28.0), 30.0
+        painter.setPen(QPen(colors["borderStrong"], 2))
+        painter.drawLine(QPointF(left, y), QPointF(right, y))
+        color = colors[{"fidelity": "accent", "quality": "runStart"}.get(self.metric, "focus")]
+        for value in values:
+            x = left + (right - left) * ((value - low) / (high - low) if high > low else 0.5)
+            painter.setPen(QPen(color if value in setting.values else colors["secondary"], 2))
+            painter.setBrush(color if value in setting.values else colors["surface"])
+            painter.drawEllipse(QPointF(x, y), 5 if value in setting.values else 3, 5 if value in setting.values else 3)
+        painter.setPen(colors["secondary"])
+        painter.drawText(
+            QRectF(8, 48, self.width() - 16, 20),
+            Qt.AlignmentFlag.AlignCenter,
+            f"{low:g} … {high:g} · markers are observed settings; highlighted = selected range",
         )
 
 
