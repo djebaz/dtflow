@@ -139,6 +139,190 @@
 </widget>
 </item>
 <item>
+<widget class="QGroupBox" name="weightRecommendationsPanel">
+<property name="accessibleName">
+<string>LoRA weight recommendations</string>
+</property>
+<property name="role" stdset="0">
+<string>analyticsCard</string>
+</property>
+<layout class="QVBoxLayout" name="weightRecommendationsPanelLayout" stretch="0,1">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>0</number>
+</property>
+<item>
+<widget class="QFrame" name="weightRecommendationsPanelHeader">
+<property name="role" stdset="0">
+<string>analyticsHeader</string>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<layout class="QHBoxLayout" name="weightRecommendationsPanelHeaderLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>8</number>
+</property>
+<item>
+<widget class="QLabel" name="weightRecommendationsPanelIcon">
+<property name="role" stdset="0">
+<string>sectionIcon</string>
+</property>
+<property name="iconKey" stdset="0">
+<string>list-checks</string>
+</property>
+<property name="minimumSize">
+<size>
+<width>24</width>
+<height>24</height>
+</size>
+</property>
+<property name="maximumSize">
+<size>
+<width>24</width>
+<height>24</height>
+</size>
+</property>
+</widget>
+</item>
+<item>
+<layout class="QVBoxLayout" name="weightRecommendationsPanelHeaderText">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="weightRecommendationsPanelTitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="text">
+<string>LoRA weight recommendations</string>
+</property>
+<property name="textRole" stdset="0">
+<string>analyticsHeading</string>
+</property>
+<property name="textFormat">
+<enum>Qt::PlainText</enum>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="weightRecommendationsPanelSubtitle">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="text">
+<string>Ranked observed weight settings across LoRAs.</string>
+</property>
+<property name="textRole" stdset="0">
+<string>supporting</string>
+</property>
+<property name="textFormat">
+<enum>Qt::PlainText</enum>
+</property>
+</widget>
+</item>
+</layout>
+</item>
+</layout>
+</widget>
+</item>
+<item>
+<widget class="QWidget" name="weightRecommendationsPanelBody">
+<property name="role" stdset="0">
+<string>sectionContents</string>
+</property>
+<layout class="QVBoxLayout" name="weightRecommendationsPanelBodyLayout">
+<property name="leftMargin">
+<number>12</number>
+</property>
+<property name="topMargin">
+<number>12</number>
+</property>
+<property name="rightMargin">
+<number>12</number>
+</property>
+<property name="bottomMargin">
+<number>12</number>
+</property>
+<property name="spacing">
+<number>8</number>
+</property>
+<item>
+<widget class="QWidget" name="weightRangeComparisonHost">
+<property name="role" stdset="0">
+<string>analyticsChart</string>
+</property>
+<layout class="QVBoxLayout" name="weightRangeComparisonHostLayout">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>0</number>
+</property>
+</layout>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+<item>
 <layout class="QHBoxLayout" name="loraPanels" stretch="1,1">
 <property name="leftMargin">
 <number>0</number>
@@ -1039,231 +1223,7 @@
 </item>
 </layout>
 </item>
-<item>
-<widget class="QGroupBox" name="weightRecommendationsPanel">
-<property name="accessibleName">
-<string>LoRA weight recommendations</string>
-</property>
-<property name="role" stdset="0">
-<string>analyticsCard</string>
-</property>
-<layout class="QVBoxLayout" name="weightRecommendationsPanelLayout" stretch="0,1">
-<property name="leftMargin">
-<number>0</number>
-</property>
-<property name="topMargin">
-<number>0</number>
-</property>
-<property name="rightMargin">
-<number>0</number>
-</property>
-<property name="bottomMargin">
-<number>0</number>
-</property>
-<property name="spacing">
-<number>0</number>
-</property>
-<item>
-<widget class="QFrame" name="weightRecommendationsPanelHeader">
-<property name="role" stdset="0">
-<string>analyticsHeader</string>
-</property>
-<property name="sizePolicy">
-<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
-<horstretch>0</horstretch>
-<verstretch>0</verstretch>
-</sizepolicy>
-</property>
-<layout class="QHBoxLayout" name="weightRecommendationsPanelHeaderLayout">
-<property name="leftMargin">
-<number>8</number>
-</property>
-<property name="topMargin">
-<number>8</number>
-</property>
-<property name="rightMargin">
-<number>8</number>
-</property>
-<property name="bottomMargin">
-<number>8</number>
-</property>
-<property name="spacing">
-<number>8</number>
-</property>
-<item>
-<widget class="QLabel" name="weightRecommendationsPanelIcon">
-<property name="role" stdset="0">
-<string>sectionIcon</string>
-</property>
-<property name="iconKey" stdset="0">
-<string>list-checks</string>
-</property>
-<property name="minimumSize">
-<size>
-<width>24</width>
-<height>24</height>
-</size>
-</property>
-<property name="maximumSize">
-<size>
-<width>24</width>
-<height>24</height>
-</size>
-</property>
-</widget>
-</item>
-<item>
-<layout class="QVBoxLayout" name="weightRecommendationsPanelHeaderText">
-<property name="leftMargin">
-<number>0</number>
-</property>
-<property name="rightMargin">
-<number>0</number>
-</property>
-<property name="topMargin">
-<number>0</number>
-</property>
-<property name="bottomMargin">
-<number>0</number>
-</property>
-<property name="spacing">
-<number>2</number>
-</property>
-<item>
-<widget class="QLabel" name="weightRecommendationsPanelTitle">
-<property name="sizePolicy">
-<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
-<horstretch>0</horstretch>
-<verstretch>0</verstretch>
-</sizepolicy>
-</property>
-<property name="text">
-<string>LoRA weight recommendations</string>
-</property>
-<property name="textRole" stdset="0">
-<string>analyticsHeading</string>
-</property>
-<property name="textFormat">
-<enum>Qt::PlainText</enum>
-</property>
-</widget>
-</item>
-<item>
-<widget class="QLabel" name="weightRecommendationsPanelSubtitle">
-<property name="sizePolicy">
-<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
-<horstretch>0</horstretch>
-<verstretch>0</verstretch>
-</sizepolicy>
-</property>
-<property name="text">
-<string>Ranked observed weight settings across LoRAs.</string>
-</property>
-<property name="textRole" stdset="0">
-<string>supporting</string>
-</property>
-<property name="textFormat">
-<enum>Qt::PlainText</enum>
-</property>
-</widget>
-</item>
-</layout>
-</item>
-</layout>
-</widget>
-</item>
-<item>
-<widget class="QWidget" name="weightRecommendationsPanelBody">
-<property name="role" stdset="0">
-<string>sectionContents</string>
-</property>
-<layout class="QVBoxLayout" name="weightRecommendationsPanelBodyLayout">
-<property name="leftMargin">
-<number>12</number>
-</property>
-<property name="topMargin">
-<number>12</number>
-</property>
-<property name="rightMargin">
-<number>12</number>
-</property>
-<property name="bottomMargin">
-<number>12</number>
-</property>
-<property name="spacing">
-<number>8</number>
-</property>
-<item>
-<widget class="QTableWidget" name="weightRankingTable">
-<property name="role" stdset="0">
-<string>analyticsTable</string>
-</property>
-<property name="wordWrap">
-<bool>false</bool>
-</property>
-<property name="verticalScrollBarPolicy">
-<enum>Qt::ScrollBarAlwaysOff</enum>
-</property>
-<property name="sizePolicy">
-<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
-<horstretch>0</horstretch>
-<verstretch>0</verstretch>
-</sizepolicy>
-</property>
-<property name="minimumSize">
-<size>
-<width>0</width>
-<height>135</height>
-</size>
-</property>
-<property name="editTriggers">
-<set>QAbstractItemView::NoEditTriggers</set>
-</property>
-<property name="selectionMode">
-<enum>QAbstractItemView::SingleSelection</enum>
-</property>
-<property name="selectionBehavior">
-<enum>QAbstractItemView::SelectRows</enum>
-</property>
-<property name="showGrid">
-<bool>false</bool>
-</property>
-<attribute name="verticalHeaderVisible">
-<bool>false</bool>
-</attribute>
-<column>
-<property name="text">
-<string>LoRA</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Observed range</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Avg. F</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Avg. Q</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Rated F / Q</string>
-</property>
-</column>
-</widget>
-</item>
-</layout>
-</widget>
-</item>
-</layout>
-</widget>
-</item>
+
 <item>
 <widget class="QGroupBox" name="resolutionPanel">
 <property name="accessibleName">
@@ -1511,7 +1471,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Observed resolutions</string>
+<string>Average rating by resolution</string>
 </property>
 <property name="textRole" stdset="0">
 <string>section</string>
@@ -1525,73 +1485,27 @@
 </widget>
 </item>
 <item>
-<widget class="QTableWidget" name="resolutionRankingTable">
+<widget class="QWidget" name="resolutionMeanHost">
 <property name="role" stdset="0">
-<string>analyticsTable</string>
+<string>analyticsChart</string>
 </property>
-<property name="wordWrap">
-<bool>false</bool>
+<layout class="QVBoxLayout" name="resolutionMeanHostLayout">
+<property name="leftMargin">
+<number>0</number>
 </property>
-<property name="verticalScrollBarPolicy">
-<enum>Qt::ScrollBarAlwaysOff</enum>
+<property name="rightMargin">
+<number>0</number>
 </property>
-<property name="sizePolicy">
-<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
-<horstretch>0</horstretch>
-<verstretch>0</verstretch>
-</sizepolicy>
+<property name="topMargin">
+<number>0</number>
 </property>
-<property name="minimumSize">
-<size>
-<width>0</width>
-<height>190</height>
-</size>
+<property name="bottomMargin">
+<number>0</number>
 </property>
-<property name="editTriggers">
-<set>QAbstractItemView::NoEditTriggers</set>
+<property name="spacing">
+<number>0</number>
 </property>
-<property name="selectionMode">
-<enum>QAbstractItemView::SingleSelection</enum>
-</property>
-<property name="selectionBehavior">
-<enum>QAbstractItemView::SelectRows</enum>
-</property>
-<property name="showGrid">
-<bool>false</bool>
-</property>
-<attribute name="verticalHeaderVisible">
-<bool>false</bool>
-</attribute>
-<column>
-<property name="text">
-<string>Resolution</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Aspect</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>MP</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Avg. F</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Avg. Q</string>
-</property>
-</column>
-<column>
-<property name="text">
-<string>Rated F / Q</string>
-</property>
-</column>
+</layout>
 </widget>
 </item>
 </layout>
@@ -1671,6 +1585,76 @@
 </widget>
 </item>
 </layout>
+</item>
+<item>
+<widget class="QTableWidget" name="resolutionRankingTable">
+<property name="role" stdset="0">
+<string>analyticsTable</string>
+</property>
+<property name="wordWrap">
+<bool>false</bool>
+</property>
+<property name="verticalScrollBarPolicy">
+<enum>Qt::ScrollBarAlwaysOff</enum>
+</property>
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="minimumSize">
+<size>
+<width>0</width>
+<height>190</height>
+</size>
+</property>
+<property name="editTriggers">
+<set>QAbstractItemView::NoEditTriggers</set>
+</property>
+<property name="selectionMode">
+<enum>QAbstractItemView::SingleSelection</enum>
+</property>
+<property name="selectionBehavior">
+<enum>QAbstractItemView::SelectRows</enum>
+</property>
+<property name="showGrid">
+<bool>false</bool>
+</property>
+<attribute name="verticalHeaderVisible">
+<bool>false</bool>
+</attribute>
+<column>
+<property name="text">
+<string>Resolution</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Aspect</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>MP</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Avg. F</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Avg. Q</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>Rated F / Q</string>
+</property>
+</column>
+</widget>
 </item>
 </layout>
 </widget>
@@ -1981,6 +1965,175 @@
 </widget>
 </item>
 <item>
+<layout class="QHBoxLayout" name="samplingMetrics" stretch="1,1,1">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>8</number>
+</property>
+<item>
+<widget class="QFrame" name="samplingBestSamplerFrame">
+<property name="role" stdset="0">
+<string>analyticsSummary</string>
+</property>
+<layout class="QVBoxLayout" name="samplingBestSamplerLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="samplingBestSamplerCaption">
+<property name="text">
+<string>Best supported sampler</string>
+</property>
+<property name="textRole" stdset="0">
+<string>caption</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="samplingBestSampler">
+<property name="text">
+<string>—</string>
+</property>
+<property name="textRole" stdset="0">
+<string>analyticsMetric</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+<item>
+<widget class="QFrame" name="samplingSupportedStepsFrame">
+<property name="role" stdset="0">
+<string>analyticsSummary</string>
+</property>
+<layout class="QVBoxLayout" name="samplingSupportedStepsLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="samplingSupportedStepsCaption">
+<property name="text">
+<string>Supported steps</string>
+</property>
+<property name="textRole" stdset="0">
+<string>caption</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="samplingSupportedSteps">
+<property name="text">
+<string>—</string>
+</property>
+<property name="textRole" stdset="0">
+<string>analyticsMetric</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+<item>
+<widget class="QFrame" name="samplingDurationRangeFrame">
+<property name="role" stdset="0">
+<string>analyticsSummary</string>
+</property>
+<layout class="QVBoxLayout" name="samplingDurationRangeLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="samplingDurationRangeCaption">
+<property name="text">
+<string>Recorded time within range</string>
+</property>
+<property name="textRole" stdset="0">
+<string>caption</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="samplingDurationRange">
+<property name="text">
+<string>—</string>
+</property>
+<property name="textRole" stdset="0">
+<string>analyticsMetric</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+</layout>
+</item>
+<item>
 <widget class="QFrame" name="stepsSummaryFrame">
 <property name="role" stdset="0">
 <string>analyticsSummary</string>
@@ -2101,6 +2254,19 @@
 </widget>
 </item>
 </layout>
+</item>
+<item>
+<widget class="QLabel" name="samplingTradeoff">
+<property name="text">
+<string>—</string>
+</property>
+<property name="textRole" stdset="0">
+<string>value</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
 </item>
 <item>
 <widget class="QLabel" name="samplingEvidenceSummary">
@@ -2291,6 +2457,175 @@
 <number>8</number>
 </property>
 <item>
+<layout class="QHBoxLayout" name="guidanceMetrics" stretch="1,1,1">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>8</number>
+</property>
+<item>
+<widget class="QFrame" name="guidanceSupportedRangeFrame">
+<property name="role" stdset="0">
+<string>analyticsSummary</string>
+</property>
+<layout class="QVBoxLayout" name="guidanceSupportedRangeLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="guidanceSupportedRangeCaption">
+<property name="text">
+<string>Supported CFG</string>
+</property>
+<property name="textRole" stdset="0">
+<string>caption</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="guidanceSupportedRange">
+<property name="text">
+<string>—</string>
+</property>
+<property name="textRole" stdset="0">
+<string>analyticsMetric</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+<item>
+<widget class="QFrame" name="guidanceBestFidelityFrame">
+<property name="role" stdset="0">
+<string>analyticsSummary</string>
+</property>
+<layout class="QVBoxLayout" name="guidanceBestFidelityLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="guidanceBestFidelityCaption">
+<property name="text">
+<string>Best observed Fidelity</string>
+</property>
+<property name="textRole" stdset="0">
+<string>caption</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="guidanceBestFidelity">
+<property name="text">
+<string>—</string>
+</property>
+<property name="textRole" stdset="0">
+<string>analyticsMetric</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+<item>
+<widget class="QFrame" name="guidanceBestQualityFrame">
+<property name="role" stdset="0">
+<string>analyticsSummary</string>
+</property>
+<layout class="QVBoxLayout" name="guidanceBestQualityLayout">
+<property name="leftMargin">
+<number>8</number>
+</property>
+<property name="rightMargin">
+<number>8</number>
+</property>
+<property name="topMargin">
+<number>8</number>
+</property>
+<property name="bottomMargin">
+<number>8</number>
+</property>
+<property name="spacing">
+<number>2</number>
+</property>
+<item>
+<widget class="QLabel" name="guidanceBestQualityCaption">
+<property name="text">
+<string>Best observed Quality</string>
+</property>
+<property name="textRole" stdset="0">
+<string>caption</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="guidanceBestQuality">
+<property name="text">
+<string>—</string>
+</property>
+<property name="textRole" stdset="0">
+<string>analyticsMetric</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+</layout>
+</widget>
+</item>
+</layout>
+</item>
+<item>
 <widget class="QFrame" name="guidanceSummaryFrame">
 <property name="role" stdset="0">
 <string>analyticsSummary</string>
@@ -2411,6 +2746,43 @@
 </widget>
 </item>
 </layout>
+</item>
+<item>
+<widget class="QLabel" name="guidanceRangeHeading">
+<property name="text">
+<string>Within vs outside the supported range</string>
+</property>
+<property name="textRole" stdset="0">
+<string>section</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+</widget>
+</item>
+<item>
+<widget class="QWidget" name="guidanceRangeDistributionHost">
+<property name="role" stdset="0">
+<string>analyticsChart</string>
+</property>
+<layout class="QVBoxLayout" name="guidanceRangeDistributionHostLayout">
+<property name="leftMargin">
+<number>0</number>
+</property>
+<property name="rightMargin">
+<number>0</number>
+</property>
+<property name="topMargin">
+<number>0</number>
+</property>
+<property name="bottomMargin">
+<number>0</number>
+</property>
+<property name="spacing">
+<number>0</number>
+</property>
+</layout>
+</widget>
 </item>
 <item>
 <layout class="QHBoxLayout" name="guidanceEvidenceRow" stretch="1,1">

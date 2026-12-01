@@ -16,8 +16,8 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication, QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
-from dtflow.ui.insights_dashboard_charts import RangeTrend, RatingHistogram
-from dtflow.ui.rating_charts import BarTable, CallTimePlot, Cell, OverviewLegend, Row, Series, palette
+from dtflow.ui.insights_dashboard_charts import CallTimeTrend, MeanRatingComparison, RangeTrend, RatingHistogram, WeightRangeComparison
+from dtflow.ui.rating_charts import BarTable, Cell, OverviewLegend, Row, Series, palette
 from dtflow.ui.theme import apply_theme, load_tokens
 
 FORM = Path(__file__).resolve().parents[2] / "src" / "dtflow" / "ui" / "forms" / "insights_dashboard.ui"
@@ -101,7 +101,7 @@ def _table(root, name, rows, selected=0):
             table.setItem(i, j, cell)
     table.verticalHeader().hide()
     header = table.horizontalHeader()
-    if name in ("combinationRankingTable", "weightRankingTable"):
+    if name == "combinationRankingTable":
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
     else:
@@ -138,7 +138,7 @@ def _trend(root, host, points, title, band, dimensions=("Fidelity", "Quality")):
 
 def _distributions(root, host, rows, heading):
     chart = _mount(root, host, BarTable())
-    chart.configure((heading, "F / Q distribution"), (2, 5))
+    chart.configure((heading, "F / Q distribution"), (3, 5) if host == "guidanceRangeDistributionHost" else (2, 5))
     chart.set_rows(
         tuple(Row(("preview", host, label), (Cell(label), Cell(f=f, q=q)), "Illustrative data") for label, f, q in rows)
     )
@@ -160,16 +160,18 @@ def populate(root):
         [(f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q), _best(f, q)) for x, f, q in WEIGHTS],
         selected=4,
     )
-    _table(
-        root,
-        "weightRankingTable",
-        [
-            ("CharacterPro", "0.65–0.85", _number(WEIGHTS[4][1]), _number(WEIGHTS[4][2]), "100 / 100"),
-            ("DetailBoost", "0.50–0.70", "4.42", "4.50", "98 / 94"),
-            ("LightFX", "0.75–1.00", "4.31", "4.39", "82 / 80"),
-            ("StyleAnimeXL", "0.60", "4.24", "4.30", "76 / 75"),
-        ],
+    ranges = _mount(root, "weightRangeComparisonHost", WeightRangeComparison())
+    range_rows = (
+        ("CharacterPro", 0.65, 0.85, "F 4.44 · Q 4.50 · n=300 / 300"),
+        ("DetailBoost", 0.50, 0.70, "F 4.42 · Q 4.50 · n=98 / 94"),
+        ("LightFX", 0.75, 1.00, "F 4.31 · Q 4.39 · n=82 / 80"),
+        ("StyleAnimeXL", 0.60, 0.60, "F 4.24 · Q 4.30 · n=76 / 75"),
     )
+    ranges.set_rows(
+        (("preview", "weight", name), f"{i}. {name} · {lo:g}–{hi:g}" if lo != hi else f"{i}. {name} · {lo:g}", lo, hi, evidence, f"{name} · {evidence}")
+        for i, (name, lo, hi, evidence) in enumerate(range_rows, 1)
+    )
+    ranges.select(("preview", "weight", "CharacterPro"))
     combos = _table(
         root,
         "combinationRankingTable",
@@ -194,20 +196,28 @@ def populate(root):
         "resolutionRankingTable",
         [(name, aspect, mp, _number(f), _number(q), _counts(f, q)) for name, aspect, mp, f, q in RESOLUTIONS],
     )
+    resolution_means = _mount(root, "resolutionMeanHost", MeanRatingComparison())
+    resolution_means.configure(("Resolution", "Mean rating · 0–5"), (2, 5))
+    resolution_means.set_rows(
+        tuple(
+            Row(("preview", "resolution", name), (Cell(name), Cell(f=f, q=q)), f"Rated F / Q {_counts(f, q)}")
+            for name, _, _, f, q in RESOLUTIONS
+        )
+    )
     _distributions(root, "resolutionDistributionHost", [(name, f, q) for name, _, _, f, q in RESOLUTIONS], "Resolution")
     _table(
         root,
         "samplerRankingTable",
         [
-            ("DPM++ 2M SDE", "16–28", "3–6", "4.55", "4.62", "5.1 s", "824 / 810"),
+            ("DPM++ 2M SDE", "8–36", "4", "4.12", "4.21", "5.2 s", "700 / 700"),
             ("Euler a", "16–28", "3–6", "4.41", "4.46", "4.2 s", "612 / 600"),
             ("UniPC", "16–28", "3–6", "4.36", "4.44", "4.8 s", "388 / 380"),
         ],
     )
     _label(root, "stepsSummary", "Supported observed steps: 20–28 · DPM++ 2M SDE")
     _trend(root, "stepTrendHost", STEPS, "Sampling steps", (20, 28))
-    timing = _mount(root, "stepTimeHost", CallTimePlot())
-    timing.show_values = True
+    timing = _mount(root, "stepTimeHost", CallTimeTrend())
+    times = (2.1, 3.2, 4.1, 5.2, 6.1, 7.0, 9.0)
     timing.set_points(
         tuple(
             SimpleNamespace(
@@ -215,9 +225,19 @@ def populate(root):
                 evidence=SimpleNamespace(duration=seconds, timed_attempts=100),
                 key=("preview", "step", x),
             )
-            for (x, _, _), seconds in zip(STEPS, (2.1, 3.2, 4.1, 5.2, 6.1, 7.0, 9.0), strict=True)
-        )
+            for (x, _, _), seconds in zip(STEPS, times, strict=True)
+        ),
+        [x for x, _, _ in STEPS],
+        (20, 28),
     )
+    _label(root, "samplingBestSampler", "DPM++ 2M SDE")
+    _label(root, "samplingSupportedSteps", "20–28")
+    _label(root, "samplingDurationRange", "5.2–7.0 s/call")
+    _label(root, "samplingTradeoff", "20 vs 28 steps: 1.8 s/call less time · F 4.43 vs 4.41 · Q 4.51 vs 4.47")
+    _label(root, "samplingEvidenceSummary", "Shading marks the rating-supported steps, not a timing optimum. Recorded backend call time, once per attempt.")
+    _label(root, "guidanceSupportedRange", "4–6")
+    _label(root, "guidanceBestFidelity", f"{max(mean(f) for _, f, _ in GUIDANCE):.2f}")
+    _label(root, "guidanceBestQuality", f"{max(mean(q) for _, _, q in GUIDANCE):.2f}")
     _label(root, "guidanceSummary", "Supported observed guidance: 4–6 · DPM++ 2M SDE")
     _trend(root, "guidanceFidelityHost", GUIDANCE, "Guidance (CFG)", (4, 6), ("Fidelity",))
     _trend(root, "guidanceQualityHost", GUIDANCE, "Guidance (CFG)", (4, 6), ("Quality",))
@@ -228,6 +248,15 @@ def populate(root):
         selected=4,
     )
     _distributions(root, "guidanceDistributionHost", [(f"{x:g}", f, q) for x, f, q in GUIDANCE], "CFG")
+    range_groups = []
+    for inside in (True, False):
+        group = [row for row in GUIDANCE if (4 <= row[0] <= 6) == inside]
+        f = tuple(sum(row[1][i] for row in group) for i in range(6))
+        q = tuple(sum(row[2][i] for row in group) for i in range(6))
+        name = "Within 4–6" if inside else "Outside 4–6"
+        name += f" · F {_number(f)} · Q {_number(q)} · n={_counts(f, q)}"
+        range_groups.append((name, f, q))
+    _distributions(root, "guidanceRangeDistributionHost", range_groups, "Observed group / evidence")
 
 
 def main():

@@ -7,10 +7,11 @@ detached presentation data only and use the existing rating palette.
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QPainter, QPen
+from PySide6.QtGui import QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from dtflow.ui.rating_charts import WeightPlot, palette, shades
+from dtflow.core.rating_analysis import mean, rated
+from dtflow.ui.rating_charts import BarTable, Series, WeightPlot, _Hit, palette, shades
 from dtflow.ui.theme import load_tokens
 
 
@@ -154,3 +155,214 @@ class RatingHistogram(QWidget):
                 Qt.AlignmentFlag.AlignCenter,
                 f"{i + 1}★",
             )
+
+
+class WeightRangeComparison(_Hit):
+    """Ranked observed weight intervals on one shared scale, with rating evidence."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows = ()
+        self._gutter = int(load_tokens()["size.workspaceGutter"].removesuffix("px"))
+        self.setAccessibleName("Ranked observed LoRA weight ranges")
+
+    def set_rows(self, rows):
+        # (key, name, low, high, evidence label, tooltip)
+        self.rows = tuple(rows)
+        self.setMinimumHeight((len(self.rows) * 2 + 3) * self.fontMetrics().height() + self._gutter)
+        self.updateGeometry()
+        self.update()
+
+    def keys(self):
+        return [row[0] for row in self.rows]
+
+    def _row_height(self):
+        return 2 * self.fontMetrics().height()
+
+    def _rects(self):
+        top = 2 * self.fontMetrics().height() + self._gutter
+        for i, row in enumerate(self.rows):
+            yield QRectF(0, top + i * self._row_height(), self.width(), self._row_height()), row
+
+    def rect_of(self, key):
+        return next((rect for rect, row in self._rects() if row[0] == key), None)
+
+    def hit(self, point):
+        return next(((row[0], row[-1]) for rect, row in self._rects() if rect.contains(point)), None)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        colors, g = self.colors, self._gutter
+        line = self.fontMetrics().height()
+        if not self.rows:
+            painter.setPen(colors["secondary"])
+            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "No supported weight observations")
+            return
+        low = min(row[2] for row in self.rows)
+        high = max(row[3] for row in self.rows)
+        left, right = self.width() * 0.29, self.width() * 0.65
+        left += g
+        right -= g
+
+        def x(value):
+            return left + (right - left) * ((value - low) / (high - low) if high != low else 0.5)
+
+        painter.setPen(colors["secondary"])
+        painter.drawText(QRectF(g, 0, left - 2 * g, line), Qt.AlignmentFlag.AlignVCenter, "LoRA / observed weight")
+        painter.drawText(
+            QRectF(right + 2 * g, 0, self.width() - right - 3 * g, line),
+            Qt.AlignmentFlag.AlignVCenter,
+            "Rating evidence",
+        )
+        ticks = [low + (high - low) * i / 4 for i in range(5)] if high != low else [low]
+        for value in ticks:
+            painter.drawText(
+                QRectF(x(value) - 30, line, 60, line), Qt.AlignmentFlag.AlignCenter, f"{value:.2f}"
+            )
+        for rect, (key, name, lo, hi, evidence, _tip) in self._rects():
+            if key is not None and key == self.current:
+                painter.fillRect(rect.adjusted(1, 0, -1, 0), colors["selection"])
+            painter.setPen(QPen(colors["border"], 1))
+            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+            painter.setPen(colors["text"])
+            name_rect = QRectF(g, rect.top(), left - 2 * g, rect.height())
+            label = QFontMetrics(painter.font()).elidedText(name, Qt.TextElideMode.ElideRight, int(name_rect.width()))
+            painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter, label)
+            y = rect.center().y()
+            painter.setPen(QPen(colors["borderStrong"], 1))
+            painter.drawLine(QPointF(left, y), QPointF(right, y))
+            painter.setPen(QPen(colors["accent"], 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(x(lo), y), QPointF(x(hi), y))
+            painter.setBrush(colors["accent"])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(x(lo), y), 3, 3)
+            painter.drawEllipse(QPointF(x(hi), y), 3, 3)
+            painter.setPen(colors["text"])
+            area = QRectF(right + 2 * g, rect.top(), self.width() - right - 3 * g, rect.height())
+            text = QFontMetrics(painter.font()).elidedText(evidence, Qt.TextElideMode.ElideRight, int(area.width()))
+            painter.drawText(area, Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class MeanRatingComparison(BarTable):
+    """Paired mean-rating bars on a common zero-to-five scale."""
+
+    def _bars(self, painter, area, cell):
+        for i, (letter, counts, grey, dimension) in enumerate(
+            (("F", cell.f, cell.grey, "Fidelity"), ("Q", cell.q, cell.grey_q, "Quality"))
+        ):
+            n = rated(counts) if counts is not None else 0
+            value = mean(counts) if n and not grey else None
+            line = self.fontMetrics().height()
+            y = area.center().y() + (i - 1) * line
+            label_width = self.fontMetrics().horizontalAdvance("F 5.00") + 6
+            label = f"{letter} {value:.2f}" if value is not None else f"{letter} —"
+            painter.setPen(self.colors["text"] if value is not None else self.colors["secondary"])
+            painter.drawText(QRectF(area.left(), y, label_width, line), Qt.AlignmentFlag.AlignVCenter, label)
+            bar = QRectF(area.left() + label_width, y + line * 0.2, max(1, area.width() - label_width), line * 0.6)
+            painter.fillRect(bar, self.colors["border"])
+            if value is not None:
+                painter.fillRect(
+                    QRectF(bar.left(), bar.top(), bar.width() * value / 5, bar.height()), shades(dimension)[4]
+                )
+
+
+class CallTimeTrend(RangeTrend):
+    """Observed backend duration by steps, aligned with the rating chart's x-axis.
+
+    The navy interval is selected by ratings, not by timing. Missing timings
+    break the line; no estimate is drawn for an unobserved step.
+    """
+
+    def set_points(self, points, steps, band=None):
+        by_step = {point.values[0]: point for point in points}
+        self.axis_title = "Sampling steps"
+        self.set_band(band)
+        series = Series("Backend call time", self.colors["secondary"])
+        for x in sorted(set(steps)):
+            point = by_step.get(x)
+            duration = point.evidence.duration if point is not None else None
+            n = point.evidence.timed_attempts if point is not None and duration is not None else 0
+            tip = f"{x:g} steps · {duration:.2f} s/call · {n:,} timed attempts" if duration is not None else ""
+            series.points.append((x, duration, n, duration is None, point.key if n else None, tip))
+        self.set_data([series], sorted(set(steps)), "No recorded call times")
+
+    def _maximum(self):
+        highest = max((value for series in self.series for _, value, _, _, _, _ in series.points if value is not None), default=0)
+        if highest <= 0:
+            return 1.0
+        # Round upwards to a readable four-interval seconds axis with label headroom.
+        magnitude = 10 ** math.floor(math.log10(highest / 4))
+        interval = next((multiple * magnitude for multiple in (1, 2, 2.5, 5, 10) if multiple * magnitude > highest / 4), 10 * magnitude)
+        return interval * 4
+
+    def _y(self, value):
+        area = self._area()
+        return area.bottom() - area.height() * value / self._maximum()
+
+    def rect_of(self, key):
+        for series in self.series:
+            for x, value, _n, gap, point_key, _tip in series.points:
+                if point_key == key and value is not None and not gap:
+                    return QRectF(self._x(x) - 6, self._y(value) - 6, 12, 12)
+        return None
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        colors, g = self.colors, self._gutter
+        line = self.fontMetrics().height()
+        area = self._area()
+        painter.setPen(colors["text"])
+        painter.drawText(QRectF(g, 0, self.width() - 2 * g, 2 * line), Qt.AlignmentFlag.AlignVCenter, "Backend call time · seconds per attempt")
+        if not self.xs or not any(value is not None for series in self.series for _, value, _, _, _, _ in series.points):
+            painter.setPen(colors["secondary"])
+            painter.drawText(area, Qt.AlignmentFlag.AlignCenter, "No recorded call times")
+            return
+        if self._band is not None:
+            low, high = self._band
+            if min(self.xs) <= low < high <= max(self.xs):
+                painter.fillRect(
+                    QRectF(self._x(low), area.top(), self._x(high) - self._x(low), area.height()),
+                    colors["selection"],
+                )
+        maximum = self._maximum()
+        for i in range(5):
+            value = maximum * i / 4
+            y = self._y(value)
+            painter.setPen(QPen(colors["border"], 1))
+            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
+            painter.setPen(colors["secondary"])
+            painter.drawText(QRectF(0, y - line / 2, area.left() - g, line), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{value:.3g}")
+        previous = None
+        value_right = -1.0
+        tick_right = -1.0
+        for x, value, _n, gap, key, _tip in self.series[0].points:
+            px = self._x(x)
+            tick = f"{x:g}"
+            tick_width = self.fontMetrics().horizontalAdvance(tick) + g
+            tick_rect = QRectF(px - tick_width / 2, area.bottom() + g, tick_width, line)
+            if tick_rect.left() > tick_right:
+                painter.setPen(colors["secondary"])
+                painter.drawText(tick_rect, Qt.AlignmentFlag.AlignCenter, tick)
+                tick_right = tick_rect.right()
+            if gap or value is None:
+                previous = None
+                continue
+            point = QPointF(px, self._y(value))
+            painter.setPen(QPen(colors["secondary"], 2))
+            if previous is not None:
+                painter.drawLine(previous, point)
+            previous = point
+            painter.setPen(QPen(colors["text"] if key == self.current else colors["secondary"], 2))
+            painter.setBrush(colors["secondary"])
+            painter.drawEllipse(point, 4, 4)
+            label = f"{value:.1f}s"
+            width = self.fontMetrics().horizontalAdvance(label) + g
+            rect = QRectF(px - width / 2, point.y() - line - 5, width, line)
+            if rect.left() > value_right and rect.right() <= self.width():
+                painter.setPen(colors["text"])
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+                value_right = rect.right()
+        painter.setPen(colors["secondary"])
+        painter.drawText(QRectF(area.left(), self.height() - 2 * line, area.width(), 2 * line), Qt.AlignmentFlag.AlignCenter, self.axis_title)
