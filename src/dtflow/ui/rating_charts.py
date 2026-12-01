@@ -33,6 +33,10 @@ def level_colors(colors: dict[str, QColor]) -> list[QColor]:
     return [colors["accent"], colors["ratingLowMid"], colors["ratingMid"], colors["ratingHighMid"], colors["runStart"]]
 
 
+ADHERENCE_SHADES = ("#365873", "#356A93", "#2675B3", "#167BC9", "#0068B8")  # 1★ … 5★, blue family
+QUALITY_SHADES = ("#55466F", "#60478D", "#6943B1", "#7040C5", "#6F3BD6")  # 1★ … 5★, purple family
+
+
 def mean_color(colors: dict[str, QColor], value: float) -> QColor:
     stops = level_colors(colors)
     position = min(max(value, 1.0), 5.0) - 1.0
@@ -50,7 +54,7 @@ def _text_on(color: QColor) -> QColor:
     return QColor("#ffffff") if color.lightness() < 170 else QColor("#1f1f1f")
 
 
-def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool) -> None:
+def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, shades=ADHERENCE_SHADES) -> None:
     """Normalized five-level stacked bar of rated outputs; neutral grey when the sample is insufficient."""
     total = sum(counts[1:])
     painter.setPen(Qt.PenStyle.NoPen)
@@ -58,7 +62,7 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         painter.setBrush(colors["border"])
         painter.drawRoundedRect(rect, 2, 2)
         return
-    stops = level_colors(colors)
+    stops = [QColor(code) for code in shades]
     x = rect.left()
     for level in (1, 2, 3, 4, 5):
         width = rect.width() * counts[level] / total
@@ -268,13 +272,16 @@ class BarTable(_Hit):
 
     def _bars(self, painter, area, cell) -> None:
         painter.setPen(self.colors["secondary"])
-        for offset, letter, counts, grey in ((9, "A", cell.a, cell.grey), (25, "Q", cell.q, cell.grey_q)):
+        for offset, letter, counts, grey, shades in (
+            (9, "A", cell.a, cell.grey, ADHERENCE_SHADES),
+            (25, "Q", cell.q, cell.grey_q, QUALITY_SHADES),
+        ):
             painter.setPen(self.colors["secondary"])
             painter.drawText(
                 QRectF(area.left(), area.top() + offset - 3, 12, 14), Qt.AlignmentFlag.AlignVCenter, letter
             )
             bar = QRectF(area.left() + 14, area.top() + offset, max(10.0, area.width() - 14), 10)
-            paint_distribution(painter, bar, counts or (0,) * 6, self.colors, grey=grey)
+            paint_distribution(painter, bar, counts or (0,) * 6, self.colors, grey=grey, shades=shades)
 
 
 class Heatmap(_Hit):
@@ -524,12 +531,13 @@ class Legend(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setPen(Qt.PenStyle.NoPen)
-        stops = level_colors(self.colors)
         labels = {5: "5★ (highest)", 4: "4★", 3: "3★", 2: "2★", 1: "1★ (lowest)"}
         for index, level in enumerate((5, 4, 3, 2, 1)):
             y = 2 + index * 18
-            painter.setBrush(stops[level - 1])
+            painter.setBrush(QColor(ADHERENCE_SHADES[level - 1]))
             painter.drawRoundedRect(QRectF(2, y + 2, 14, 10), 2, 2)
+            painter.setBrush(QColor(QUALITY_SHADES[level - 1]))
+            painter.drawRoundedRect(QRectF(20, y + 2, 14, 10), 2, 2)
             painter.setPen(self.colors["text"])
-            painter.drawText(QRectF(24, y, 130, 14), Qt.AlignmentFlag.AlignVCenter, labels[level])
+            painter.drawText(QRectF(42, y, 112, 14), Qt.AlignmentFlag.AlignVCenter, labels[level])
             painter.setPen(Qt.PenStyle.NoPen)
