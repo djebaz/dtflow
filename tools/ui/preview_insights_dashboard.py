@@ -1,0 +1,265 @@
+"""Explicit design review only: render the real Designer dashboard with illustrative data.
+
+Run from the checkout with:
+    uv run --frozen python -m tools.ui.preview_insights_dashboard
+
+No Gallery database, provider, generation or user state is opened.
+"""
+
+import argparse
+from pathlib import Path
+from types import SimpleNamespace
+
+from PySide6.QtCore import QFile, QIODevice, Qt
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtUiTools import QUiLoader
+from PySide6.QtWidgets import QApplication, QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
+
+from dtflow.core.rating_analysis import mean, poor_share, rated
+from dtflow.ui.insights_dashboard_charts import RangeTrend, RatingHistogram
+from dtflow.ui.rating_charts import BarTable, CallTimePlot, Cell, OverviewLegend, Row, Series, palette
+from dtflow.ui.theme import apply_theme, load_tokens
+
+FORM = Path(__file__).resolve().parents[2] / "src" / "dtflow" / "ui" / "forms" / "insights_dashboard.ui"
+
+# Presentation-only, fictional output counts, not a statistical acceptance fixture.
+WEIGHTS = (
+    (0.30, (0, 5, 10, 30, 42, 13), (0, 3, 10, 25, 45, 17)),
+    (0.40, (0, 3, 7, 18, 45, 27), (0, 3, 6, 15, 41, 35)),
+    (0.55, (0, 2, 4, 12, 41, 41), (0, 1, 3, 10, 38, 48)),
+    (0.65, (0, 1, 2, 6, 35, 56), (0, 1, 1, 5, 32, 61)),
+    (0.75, (0, 1, 2, 5, 33, 59), (0, 1, 1, 5, 31, 62)),
+    (0.85, (0, 1, 3, 6, 34, 56), (0, 1, 2, 5, 33, 59)),
+    (1.00, (0, 4, 5, 14, 42, 35), (0, 3, 5, 12, 42, 38)),
+)
+COMBINATIONS = (
+    ("CharacterPro 0.65–0.85 + DetailBoost 0.60", (0, 2, 3, 12, 33, 50), (0, 1, 3, 10, 31, 55)),
+    ("CharacterPro 0.75 + LightFX 0.75–1.00", (0, 3, 4, 15, 34, 44), (0, 2, 5, 12, 35, 46)),
+    ("StyleAnimeXL 0.60 + DetailBoost 0.50", (0, 4, 5, 17, 40, 34), (0, 3, 6, 16, 38, 37)),
+)
+RESOLUTIONS = (
+    ("1024×1536", "2:3", "1.57", (0, 2, 4, 12, 37, 45), (0, 2, 3, 10, 36, 49)),
+    ("1024×1024", "1:1", "1.05", (0, 3, 5, 15, 37, 40), (0, 2, 5, 12, 37, 44)),
+    ("1536×1024", "3:2", "1.57", (0, 4, 7, 17, 36, 36), (0, 3, 6, 15, 37, 39)),
+    ("768×1152", "2:3", "0.88", (0, 5, 10, 19, 36, 30), (0, 4, 9, 18, 36, 33)),
+)
+STEPS = tuple((x, f, q) for x, (_, f, q) in zip((8, 12, 16, 20, 24, 28, 36), WEIGHTS, strict=True))
+GUIDANCE = tuple((x, f, q) for x, (_, f, q) in zip((2, 2.5, 3, 4, 5, 6, 7), WEIGHTS, strict=True))
+
+
+def _number(counts):
+    return f"{mean(counts):.2f}"
+
+
+def _counts(f, q):
+    return f"{rated(f):,} / {rated(q):,}"
+
+
+def _poor(f, q):
+    return f"{100 * poor_share(f):.1f}% / {100 * poor_share(q):.1f}%"
+
+
+def _widget(root, cls, name):
+    child = root.findChild(cls, name)
+    if child is None:
+        raise RuntimeError(f"Missing Designer object: {name}")
+    return child
+
+
+def _mount(root, name, chart):
+    _widget(root, QWidget, name).layout().addWidget(chart)
+    return chart
+
+
+def _label(root, name, text):
+    _widget(root, QLabel, name).setText(text)
+
+
+def _table(root, name, rows, selected=0):
+    table = _widget(root, QTableWidget, name)
+    table.setRowCount(len(rows))
+    tokens = load_tokens()
+    headers = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
+    for i, row in enumerate(rows):
+        if len(row) != table.columnCount():
+            raise ValueError(f"{name}: wrong column count")
+        for j, value in enumerate(row):
+            cell = QTableWidgetItem(str(value))
+            if j:
+                cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            tone = {"Avg. F": "ratingFidelitySplit", "Avg. Q": "ratingQualitySplit"}.get(headers[j])
+            if tone:
+                cell.setForeground(QBrush(QColor(tokens[f"color.{tone}"])))
+            table.setItem(i, j, cell)
+    table.verticalHeader().hide()
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
+    table.verticalHeader().setDefaultSectionSize(table.fontMetrics().height() + gutter)
+    table.resizeRowsToContents()
+    height = header.sizeHint().height() + sum(table.rowHeight(i) for i in range(table.rowCount())) + gutter
+    table.setFixedHeight(max(table.minimumHeight(), height))
+    if rows:
+        table.selectRow(selected)
+    return table
+
+
+def _trend(root, host, points, title, band, dimensions=("Fidelity", "Quality")):
+    chart = _mount(root, host, RangeTrend())
+    chart.axis_title = title
+    colors = palette()
+    series = []
+    for dimension in dimensions:
+        index = 1 if dimension == "Fidelity" else 2
+        color = colors["accent" if index == 1 else "runStart"]
+        line = Series(dimension, color)
+        for row in points:
+            x, counts = row[0], row[index]
+            line.points.append((x, mean(counts), rated(counts), False, ("preview", host, x), "Illustrative data"))
+        series.append(line)
+    xs = [row[0] for row in points]
+    chart.set_data(series, xs)
+    chart.set_band(band)
+    return chart
+
+
+def _distributions(root, host, rows, heading):
+    chart = _mount(root, host, BarTable())
+    chart.configure((heading, "F / Q distribution"), (2, 5))
+    chart.set_rows(
+        tuple(Row(("preview", host, label), (Cell(label), Cell(f=f, q=q)), "Illustrative data") for label, f, q in rows)
+    )
+    return chart
+
+
+def populate(root):
+    criterion = _widget(root, QComboBox, "overviewCriterion")
+    criterion.addItems(("Balanced — paired F/Q", "Fidelity", "Quality"))
+    _widget(root, QComboBox, "loraSelect").addItems(("CharacterPro", "DetailBoost", "LightFX", "StyleAnimeXL"))
+    _widget(root, QComboBox, "samplerSelect").addItems(("DPM++ 2M SDE", "Euler a", "UniPC"))
+    _mount(root, "overviewLegendHost", OverviewLegend())
+    _label(root, "overviewEvidence", "ILLUSTRATIVE DATA — DESIGN REVIEW ONLY · Observed ratings, not predictions")
+    _label(root, "weightRangeSummary", "Supported observed range 0.65–0.85 · CharacterPro")
+    _trend(root, "weightTrendHost", WEIGHTS, "LoRA weight", (0.65, 0.85))
+    _table(
+        root,
+        "weightEvidenceTable",
+        [(f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q)) for x, f, q in WEIGHTS],
+        selected=4,
+    )
+    _table(
+        root,
+        "weightRankingTable",
+        [
+            ("CharacterPro", "0.65–0.85", _number(WEIGHTS[4][1]), _number(WEIGHTS[4][2]), "100 / 100"),
+            ("DetailBoost", "0.50–0.70", "4.42", "4.50", "98 / 94"),
+            ("LightFX", "0.75–1.00", "4.31", "4.39", "82 / 80"),
+            ("StyleAnimeXL", "0.60", "4.24", "4.30", "76 / 75"),
+        ],
+    )
+    combos = _table(
+        root,
+        "combinationRankingTable",
+        [(name, _number(f), _number(q), _counts(f, q)) for name, f, q in COMBINATIONS],
+    )
+    fidelity = _mount(root, "combinationFidelityHost", RatingHistogram("Fidelity"))
+    quality = _mount(root, "combinationQualityHost", RatingHistogram("Quality"))
+
+    def select_combination(row, _column, _old_row, _old_column):
+        if 0 <= row < len(COMBINATIONS):
+            name, f, q = COMBINATIONS[row]
+            maximum = RatingHistogram.common_maximum(f, q)
+            fidelity.set_distribution(f, maximum)
+            quality.set_distribution(q, maximum)
+            _label(root, "combinationEvidenceSummary", f"{name} · rated F / Q {_counts(f, q)}")
+
+    combos.currentCellChanged.connect(select_combination)
+    select_combination(0, 0, -1, -1)
+    _label(root, "resolutionSummary", "Best observed resolution: 1024×1536 (2:3)")
+    _table(
+        root,
+        "resolutionRankingTable",
+        [(name, aspect, mp, _number(f), _number(q), _counts(f, q)) for name, aspect, mp, f, q in RESOLUTIONS],
+    )
+    _distributions(root, "resolutionDistributionHost", [(name, f, q) for name, _, _, f, q in RESOLUTIONS], "Resolution")
+    _table(
+        root,
+        "samplerRankingTable",
+        [
+            ("DPM++ 2M SDE", "16–28", "3–6", "4.55", "4.62", "5.1 s", "824 / 810"),
+            ("Euler a", "16–28", "3–6", "4.41", "4.46", "4.2 s", "612 / 600"),
+            ("UniPC", "16–28", "3–6", "4.36", "4.44", "4.8 s", "388 / 380"),
+        ],
+    )
+    _label(root, "stepsSummary", "Supported observed steps: 20–28 · DPM++ 2M SDE")
+    _trend(root, "stepTrendHost", STEPS, "Sampling steps", (20, 28))
+    timing = _mount(root, "stepTimeHost", CallTimePlot())
+    timing.set_points(
+        tuple(
+            SimpleNamespace(
+                values=(x,),
+                evidence=SimpleNamespace(duration=seconds, timed_attempts=100),
+                key=("preview", "step", x),
+            )
+            for (x, _, _), seconds in zip(STEPS, (2.1, 3.2, 4.1, 5.2, 6.1, 7.0, 9.0), strict=True)
+        )
+    )
+    _label(root, "guidanceSummary", "Supported observed guidance: 4–6 · DPM++ 2M SDE")
+    _trend(root, "guidanceFidelityHost", GUIDANCE, "Guidance (CFG)", (4, 6), ("Fidelity",))
+    _trend(root, "guidanceQualityHost", GUIDANCE, "Guidance (CFG)", (4, 6), ("Quality",))
+    _table(
+        root,
+        "guidanceEvidenceTable",
+        [
+            (f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q), "5.1 s")
+            for x, f, q in GUIDANCE
+        ],
+        selected=4,
+    )
+    _distributions(root, "guidanceDistributionHost", [(f"{x:g}", f, q) for x, f, q in GUIDANCE], "CFG")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path("tmp/ui-previews/insights-dashboard"))
+    parser.add_argument("--width", type=int, default=1600)
+    parser.add_argument("--height", type=int, default=900)
+    args = parser.parse_args()
+    app = QApplication([])
+    apply_theme(app)
+    source = QFile(str(FORM))
+    if not source.open(QIODevice.OpenModeFlag.ReadOnly):
+        raise OSError(f"Cannot open {FORM}")
+    try:
+        root = QUiLoader().load(source)
+    finally:
+        source.close()
+    if root is None:
+        raise RuntimeError(f"Cannot load {FORM}")
+    root.setWindowTitle("DTFlow — Insights design review (illustrative data)")
+    populate(root)
+    root.resize(args.width, args.height)
+    root.show()
+    app.processEvents()
+    args.out.mkdir(parents=True, exist_ok=True)
+    captures = (
+        ("01-dashboard-viewport", root),
+        ("02-dashboard-full", _widget(root, QWidget, "dashboardContents")),
+        ("03-lora-weights", _widget(root, QWidget, "weightsPanel")),
+        ("04-lora-combinations", _widget(root, QWidget, "combinationsPanel")),
+        ("05-resolution", _widget(root, QWidget, "resolutionPanel")),
+        ("06-sampling", _widget(root, QWidget, "samplingPanel")),
+        ("07-guidance", _widget(root, QWidget, "guidancePanel")),
+    )
+    for name, widget in captures:
+        path = args.out / f"{name}.png"
+        if not widget.grab().save(str(path), "PNG"):
+            raise OSError(f"Cannot save {path}")
+        print(path.resolve())
+    root.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
