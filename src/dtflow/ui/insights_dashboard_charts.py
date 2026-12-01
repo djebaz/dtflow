@@ -54,7 +54,7 @@ class RangeTrend(WeightPlot):
             return
         painter = QPainter(self)
         area = self._area()
-        text = f"Supported range: {low:g}–{high:g}"
+        text = f"Best range: {low:g}–{high:g}"
         metrics = painter.fontMetrics()
         width = metrics.horizontalAdvance(text) + 2 * self._gutter
         height = metrics.height() + self._gutter
@@ -123,7 +123,7 @@ class RatingHistogram(QWidget):
         )
         if total < self._minimum:
             painter.setPen(colors["secondary"])
-            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "Insufficient rated samples")
+            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "Not enough ratings")
             return
         left = self.fontMetrics().horizontalAdvance("100%") + 2 * g
         top = 2 * line + g
@@ -233,7 +233,7 @@ class WeightRangeComparison(_Hit):
         colors, g = self.colors, self._gutter
         if not self.rows:
             painter.setPen(colors["secondary"])
-            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "No supported weight observations")
+            painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "Not enough ratings")
             return
         small = QFontMetrics(self._small).height()
         heading = QFontMetrics(self._heading).height()
@@ -277,14 +277,14 @@ class WeightRangeComparison(_Hit):
             line(context, small, self._small, colors["secondary"])
             top += g
             if len(marks) == 1:
-                label = "Only observed weight"
+                label = "Tested weight"
             elif supported == 1:
-                label = "Only sufficiently rated weight"
+                label = "One rated weight"
             else:
-                label = "Best observed weight" if lo == hi else "Supported best range"
+                label = "Best weight" if lo == hi else "Best range"
             best_is_poor = any(first <= lo <= last for first, last in poor_runs)
             if best_is_poor:
-                label = "Best still poor (≤2★)"
+                label = "Best result is poor"
             line(label, small, self._small, self._poor if best_is_poor else colors["secondary"])
             line(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}", metric, self._metric,
                  self._poor if best_is_poor else colors["text"])
@@ -349,14 +349,14 @@ class WeightRangeComparison(_Hit):
             observed = (
                 f"{observed_low:g}–{observed_high:g}" if observed_low != observed_high else f"{observed_low:g}"
             )
-            line(f"Observed: {observed}", small, self._small, colors["secondary"])
+            line(f"Tested: {observed}", small, self._small, colors["secondary"])
             text(f"F {f}", QRectF(left, top, width / 2, metric), self._metric, self._fidelity)
             text(f"Q {q}", QRectF(left + width / 2, top, width / 2, metric), self._metric, self._quality)
             top += metric
             line(evidence, small, self._small, colors["secondary"])
-            line(f"{len(marks)} observed · {supported} sufficiently rated", small, self._small, colors["secondary"])
+            line(f"{len(marks)} weights · {supported} rated enough", small, self._small, colors["secondary"])
             poor_text = ", ".join(f"{a:g}" if a == b else f"{a:g}–{b:g}" for a, b in poor_runs)
-            line(f"Poor (≤2★): {poor_text}" if poor_text else "No supported poor weights",
+            line(f"Poor weights: {poor_text}" if poor_text else "No poor weights found",
                  small, self._small, self._poor if poor_text else colors["secondary"])
 
 
@@ -439,7 +439,7 @@ class CallTimeTrend(RangeTrend):
         painter.drawText(
             QRectF(g, 0, self.width() - 2 * g, 2 * line),
             Qt.AlignmentFlag.AlignVCenter,
-            "Mean backend call time · seconds per attempt",
+            "Average call time (s)",
         )
         if not self.xs or not any(
             value is not None for series in self.series for _, value, _, _, _, _ in series.points

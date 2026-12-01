@@ -35,7 +35,7 @@ def _range(values):
         if not values
         else f"{values[0]:g}"
         if len(values) == 1
-        else f"{min(values):g}–{max(values):g} (observed)"
+        else f"{min(values):g}–{max(values):g}"
     )
 
 
@@ -83,7 +83,7 @@ class InsightsOverview(QObject):
             raise OSError("Cannot load Insights dashboard")
         owner.pages.addWidget(self.widget)
         self.criterion = self.widget.findChild(QComboBox, "overviewCriterion")
-        for label, key in (("Balanced — paired F/Q", "balanced"), ("Fidelity", "fidelity"), ("Quality", "quality")):
+        for label, key in (("Balanced", "balanced"), ("Fidelity", "fidelity"), ("Quality", "quality")):
             self.criterion.addItem(label, key)
         self.criterion.currentIndexChanged.connect(owner._reproject)
         self.criterion.currentIndexChanged.connect(owner._persist)
@@ -105,7 +105,7 @@ class InsightsOverview(QObject):
         self.cfg_dist = self._mount("guidanceDistributionHost", BarTable())
         self.cfg_dist.configure(("CFG", "F / Q distribution"), (2, 5))
         self.cfg_range = self._mount("guidanceRangeDistributionHost", BarTable())
-        self.cfg_range.configure(("Observed group / evidence", "F / Q distribution"), (3, 5))
+        self.cfg_range.configure(("CFG range", "F / Q ratings"), (3, 5))
         self.table_keys = {}
         self.tables = {}
         for name in (
@@ -248,7 +248,7 @@ class InsightsOverview(QObject):
                     setting.weight_marks, setting.poor_weight_runs, setting.supported_values,
                     self._mean(setting.evidence.group.f), self._mean(setting.evidence.group.q),
                     (
-                        f"Balanced {_number(setting.evidence.balanced)} · n={setting.evidence.paired:,}"
+                        f"Balanced {_number(setting.evidence.balanced)} · {setting.evidence.paired:,} rated"
                         if result.metric == "balanced"
                         else f"Rated F / Q {self._counts(setting.evidence)}"
                     ),
@@ -282,7 +282,7 @@ class InsightsOverview(QObject):
             self.res_means.set_rows(tuple(distributions), "No observed resolutions")
             self.res_dist.set_rows(tuple(distributions), "No observed resolutions")
             best = next((s for s in result.resolutions if s.evidence.score(result.metric, result.minimum) is not None), None)
-            self._label("resolutionSummary", f"Best supported: {setting_label(best)}" if best else "No supported resolution")
+            self._label("resolutionSummary", f"Best resolution: {setting_label(best)}" if best else "Not enough ratings")
             self._table("samplerRankingTable", [
                 (s.setting, (
                     setting_label(s.setting), _range(s.observed_steps), _range(s.observed_guidance),
@@ -297,11 +297,14 @@ class InsightsOverview(QObject):
             )
             self._label(
                 "overviewEvidence",
-                "Observed ratings, not predictions · 1–2★ = poor · Balanced uses paired ratings"
-                + (f" · {result.unknown:,} unknown contexts" if result.unknown else "")
-                + (f" · More results: {omitted}" if omitted else ""),
-                "Checkpoint, backend and editing semantics stay separate. Other settings may vary. "
-                "Ranked by selected criterion; independent F/Q counts. Select a row or point to inspect.",
+                "Based on your rated images"
+                + (f" · {result.unknown:,} images missing settings" if result.unknown else "")
+                + (" · More results available in Analysis" if omitted else ""),
+                "Observed ratings, not predictions. Balanced uses images rated in both dimensions. "
+                "Checkpoint, backend and editing semantics stay separate; other settings may vary. "
+                "Ranked by selected criterion; independent F/Q counts. "
+                + (f"Additional ranked results: {omitted}. " if omitted else "")
+                + "Select a row or point to inspect.",
             )
         finally:
             self._setting = False
@@ -314,7 +317,7 @@ class InsightsOverview(QObject):
         maximum = RatingHistogram.common_maximum(f, q)
         self.hist_f.set_distribution(f, maximum, self.result.minimum)
         self.hist_q.set_distribution(q, maximum, self.result.minimum)
-        self._label("combinationEvidenceSummary", setting_label(setting) if setting else "No supported combination")
+        self._label("combinationEvidenceSummary", setting_label(setting) if setting else "Not enough ratings")
 
     def _selected_weight(self, key):
         index = self.lora.findData(key)
@@ -360,14 +363,14 @@ class InsightsOverview(QObject):
 
     def _summary(self, setting):
         if setting is None:
-            return "No supported observations"
+            return "Not enough ratings"
         ev = setting.evidence
-        text = f"{setting_label(setting)} · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)}"
-        if len(setting.values) == 1:
-            text += " · single best observed value; no supported range"
-        if setting.point_total > len(setting.points):
-            text += f" · {len(setting.points)}/{setting.point_total} points shown"
-        return text
+        label = {"weight": "weight", "steps": "steps", "guidance": "CFG"}[setting.feature]
+        prefix = "Best tested" if setting.point_total > 1 else "Tested"
+        return (
+            f"{prefix} {label}: {_range(setting.values)}"
+            f" · F {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)}"
+        )
 
     def _lora_detail(self, *_):
         if self._setting or self.result is None:
@@ -384,12 +387,15 @@ class InsightsOverview(QObject):
         steps, cfg = (item.steps, item.guidance) if item else (None, None)
         best = self.result.sampling[0].setting if self.result.sampling else None
         self._label("samplingBestSampler", setting_label(best) if best else "—")
-        self._label("samplingEvidenceSummary", "Shading marks the rating-supported steps, not a timing optimum. "
-                    "Mean backend call time is counted once per attempt; missing timings are omitted.")
+        self._label(
+            "samplingEvidenceSummary", "Average time per call",
+            "Shading marks the rating-supported steps, not a timing optimum. "
+            "Mean backend call time is counted once per attempt; missing timings are omitted.",
+        )
         self._label("samplingSupportedSteps", _range(steps.values) if steps else "—")
         bounds = steps.duration_bounds if steps else ()
         self._label("samplingDurationRange", f"{_range(tuple(dict.fromkeys(bounds)))} s/call" if bounds else "Unknown")
-        self._label("stepsSummary", self._summary(steps) + (f" · CFG {steps.context[-1]:g}" if steps else ""))
+        self._label("stepsSummary", self._summary(steps) + (f" · CFG {steps.context[-1]:g}" if steps else ""), self._tip(steps) if steps else "")
         self._curve(self.steps_plot, "stepTrendHost", steps, "Sampling steps")
         points = steps.points if steps else ()
         self.timing.set_points(
@@ -399,7 +405,7 @@ class InsightsOverview(QObject):
         )
         self.widget.findChild(QWidget, "stepTimeHost").setVisible(sum(p.evidence.duration is not None for p in points) > 1)
         endpoints = [p for p in points if p.values[0] in steps.values] if steps else []
-        tradeoff = "Recorded call time is descriptive; no timing optimum is inferred."
+        tradeoff = ""
         if len(endpoints) == 2 and all(p.evidence.duration is not None for p in endpoints):
             first, last = endpoints
             tradeoff = (
@@ -409,10 +415,11 @@ class InsightsOverview(QObject):
                 f"Q {self._mean(first.evidence.group.q)} → {self._mean(last.evidence.group.q)}"
             )
         self._label("samplingTradeoff", tradeoff)
+        self.widget.findChild(QLabel, "samplingTradeoff").setVisible(bool(tradeoff))
         self._label("guidanceSupportedRange", _range(cfg.values) if cfg else "—")
         self._label("guidanceBestFidelity", _number(cfg.best_f) if cfg else "—")
         self._label("guidanceBestQuality", _number(cfg.best_q) if cfg else "—")
-        self._label("guidanceSummary", self._summary(cfg) + (f" · steps {cfg.context[-1]:g}" if cfg else ""))
+        self._label("guidanceSummary", self._summary(cfg) + (f" · steps {cfg.context[-1]:g}" if cfg else ""), self._tip(cfg) if cfg else "")
         self._curve(self.guidance_f, "guidanceFidelityHost", cfg, "Guidance (CFG)", ("fidelity",))
         self._curve(self.guidance_q, "guidanceQualityHost", cfg, "Guidance (CFG)", ("quality",))
         self._table("guidanceEvidenceTable", self._point_rows(cfg))

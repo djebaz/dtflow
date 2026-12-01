@@ -54,7 +54,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Rank observed settings by</string>
+<string>Rank by</string>
 </property>
 <property name="textRole" stdset="0">
 <string>value</string>
@@ -70,7 +70,7 @@
 <item>
 <widget class="QComboBox" name="overviewCriterion">
 <property name="accessibleName">
-<string>Ranking criterion</string>
+<string>Rank by</string>
 </property>
 <property name="sizeAdjustPolicy">
 <enum>QComboBox::AdjustToMinimumContentsLengthWithIcon</enum>
@@ -125,7 +125,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Observed ratings, not predictions · 1–2★ = poor · Select a row or point to inspect</string>
+<string>Based on your rated images</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -256,7 +256,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Ranked by selected rating criterion. Blue: best observed weight or range. Red: poor (mean ≤2★); a poor best is outlined. Hollow: insufficient ratings. Select a card for details.</string>
+<string>Blue: best · Red: poor · Hollow: too few ratings</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -460,7 +460,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Compare observed weights and inspect the supported range.</string>
+<string>Ratings by weight</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -562,6 +562,12 @@
 </item>
 <item>
 <widget class="QFrame" name="weightRangeSummaryFrame">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="role" stdset="0">
 <string>analyticsSummary</string>
 </property>
@@ -587,7 +593,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Supported observed range —</string>
+<string>Best weight —</string>
 </property>
 <property name="textRole" stdset="0">
 <string>analyticsMetric</string>
@@ -849,7 +855,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Compare jointly observed settings.</string>
+<string>Best combinations</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -925,7 +931,7 @@
 </attribute>
 <column>
 <property name="text">
-<string>Combination / observed weights</string>
+<string>LoRAs / weights</string>
 </property>
 </column>
 <column>
@@ -1069,7 +1075,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Selected combination · separate Fidelity and Quality distributions.</string>
+<string>Selected combination</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -1193,7 +1199,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Joint evidence —</string>
+<string>Select a combination</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -1339,7 +1345,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Compare observed categorical alternatives for the selected checkpoint.</string>
+<string>Ratings by image size</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -1405,7 +1411,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Best observed resolution —</string>
+<string>Best resolution —</string>
 </property>
 <property name="textRole" stdset="0">
 <string>analyticsMetric</string>
@@ -1777,7 +1783,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Compare up to three supported samplers and their observed generation costs.</string>
+<string>Ratings and call times by sampler</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -1928,7 +1934,7 @@
 </column>
 <column>
 <property name="text">
-<string>Observed steps</string>
+<string>Steps tested</string>
 </property>
 </column>
 <column>
@@ -1999,7 +2005,7 @@
 <item>
 <widget class="QLabel" name="samplingBestSamplerCaption">
 <property name="text">
-<string>Best supported sampler</string>
+<string>Best sampler</string>
 </property>
 <property name="textRole" stdset="0">
 <string>caption</string>
@@ -2049,7 +2055,7 @@
 <item>
 <widget class="QLabel" name="samplingSupportedStepsCaption">
 <property name="text">
-<string>Supported steps</string>
+<string>Best steps</string>
 </property>
 <property name="textRole" stdset="0">
 <string>caption</string>
@@ -2099,7 +2105,7 @@
 <item>
 <widget class="QLabel" name="samplingDurationRangeCaption">
 <property name="text">
-<string>Recorded time within range</string>
+<string>Call time</string>
 </property>
 <property name="textRole" stdset="0">
 <string>caption</string>
@@ -2129,6 +2135,12 @@
 </item>
 <item>
 <widget class="QFrame" name="stepsSummaryFrame">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="role" stdset="0">
 <string>analyticsSummary</string>
 </property>
@@ -2154,7 +2166,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Supported observed steps —</string>
+<string>Best steps —</string>
 </property>
 <property name="textRole" stdset="0">
 <string>analyticsMetric</string>
@@ -2271,7 +2283,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Recorded backend call duration, once per attempt.</string>
+<string>Average time per call</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -2411,7 +2423,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Compare Fidelity and Quality against observed guidance for the selected sampler.</string>
+<string>Ratings by CFG</string>
 </property>
 <property name="textRole" stdset="0">
 <string>supporting</string>
@@ -2491,7 +2503,7 @@
 <item>
 <widget class="QLabel" name="guidanceSupportedRangeCaption">
 <property name="text">
-<string>Supported CFG</string>
+<string>Best CFG</string>
 </property>
 <property name="textRole" stdset="0">
 <string>caption</string>
@@ -2541,7 +2553,7 @@
 <item>
 <widget class="QLabel" name="guidanceBestFidelityCaption">
 <property name="text">
-<string>Best observed Fidelity</string>
+<string>Best Fidelity</string>
 </property>
 <property name="textRole" stdset="0">
 <string>caption</string>
@@ -2591,7 +2603,7 @@
 <item>
 <widget class="QLabel" name="guidanceBestQualityCaption">
 <property name="text">
-<string>Best observed Quality</string>
+<string>Best Quality</string>
 </property>
 <property name="textRole" stdset="0">
 <string>caption</string>
@@ -2621,6 +2633,12 @@
 </item>
 <item>
 <widget class="QFrame" name="guidanceSummaryFrame">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
 <property name="role" stdset="0">
 <string>analyticsSummary</string>
 </property>
@@ -2646,7 +2664,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Supported observed guidance —</string>
+<string>Best CFG —</string>
 </property>
 <property name="textRole" stdset="0">
 <string>analyticsMetric</string>
@@ -2744,7 +2762,7 @@
 <item>
 <widget class="QLabel" name="guidanceRangeHeading">
 <property name="text">
-<string>Within vs outside the supported range</string>
+<string>Best range vs other CFG values</string>
 </property>
 <property name="textRole" stdset="0">
 <string>section</string>
@@ -2822,7 +2840,7 @@
 </sizepolicy>
 </property>
 <property name="text">
-<string>Observed guidance</string>
+<string>CFG ratings</string>
 </property>
 <property name="textRole" stdset="0">
 <string>section</string>
