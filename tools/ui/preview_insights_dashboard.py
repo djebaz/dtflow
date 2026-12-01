@@ -85,6 +85,7 @@ def _table(root, name, rows, selected=0):
             raise ValueError(f"{name}: wrong column count")
         for j, value in enumerate(row):
             cell = QTableWidgetItem(str(value))
+            cell.setToolTip(str(value))
             if j:
                 cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             tone = {"Avg. F": "ratingFidelitySplit", "Avg. Q": "ratingQualitySplit"}.get(headers[j])
@@ -225,6 +226,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("tmp/ui-previews/insights-dashboard"))
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
+    parser.add_argument("--interactive", action="store_true", help="Keep the native preview window open after capture")
     args = parser.parse_args()
     app = QApplication([])
     apply_theme(app)
@@ -257,6 +259,8 @@ def main():
         if not widget.grab().save(str(path), "PNG"):
             raise OSError(f"Cannot save {path}")
         print(path.resolve())
+    if args.interactive:
+        return app.exec()
     root.close()
     return 0
 
