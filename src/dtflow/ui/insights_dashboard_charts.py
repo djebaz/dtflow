@@ -288,12 +288,18 @@ class CallTimeTrend(RangeTrend):
         self.set_data([series], sorted(set(steps)), "No recorded call times")
 
     def _maximum(self):
-        highest = max((value for series in self.series for _, value, _, _, _, _ in series.points if value is not None), default=0)
+        highest = max(
+            (value for series in self.series for _, value, _, _, _, _ in series.points if value is not None),
+            default=0,
+        )
         if highest <= 0:
             return 1.0
         # Round upwards to a readable four-interval seconds axis with label headroom.
         magnitude = 10 ** math.floor(math.log10(highest / 4))
-        interval = next((multiple * magnitude for multiple in (1, 2, 2.5, 5, 10) if multiple * magnitude > highest / 4), 10 * magnitude)
+        interval = next(
+            (multiple * magnitude for multiple in (1, 2, 2.5, 5, 10) if multiple * magnitude > highest / 4),
+            10 * magnitude,
+        )
         return interval * 4
 
     def _y(self, value):
@@ -314,8 +320,14 @@ class CallTimeTrend(RangeTrend):
         line = self.fontMetrics().height()
         area = self._area()
         painter.setPen(colors["text"])
-        painter.drawText(QRectF(g, 0, self.width() - 2 * g, 2 * line), Qt.AlignmentFlag.AlignVCenter, "Backend call time · seconds per attempt")
-        if not self.xs or not any(value is not None for series in self.series for _, value, _, _, _, _ in series.points):
+        painter.drawText(
+            QRectF(g, 0, self.width() - 2 * g, 2 * line),
+            Qt.AlignmentFlag.AlignVCenter,
+            "Mean backend call time · seconds per attempt",
+        )
+        if not self.xs or not any(
+            value is not None for series in self.series for _, value, _, _, _, _ in series.points
+        ):
             painter.setPen(colors["secondary"])
             painter.drawText(area, Qt.AlignmentFlag.AlignCenter, "No recorded call times")
             return
@@ -333,7 +345,11 @@ class CallTimeTrend(RangeTrend):
             painter.setPen(QPen(colors["border"], 1))
             painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
             painter.setPen(colors["secondary"])
-            painter.drawText(QRectF(0, y - line / 2, area.left() - g, line), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{value:.3g}")
+            painter.drawText(
+                QRectF(0, y - line / 2, area.left() - g, line),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                f"{value:.3g}",
+            )
         previous = None
         value_right = -1.0
         tick_right = -1.0
@@ -365,4 +381,8 @@ class CallTimeTrend(RangeTrend):
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
                 value_right = rect.right()
         painter.setPen(colors["secondary"])
-        painter.drawText(QRectF(area.left(), self.height() - 2 * line, area.width(), 2 * line), Qt.AlignmentFlag.AlignCenter, self.axis_title)
+        painter.drawText(
+            QRectF(area.left(), self.height() - 2 * line, area.width(), 2 * line),
+            Qt.AlignmentFlag.AlignCenter,
+            self.axis_title,
+        )

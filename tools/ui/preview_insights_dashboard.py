@@ -16,7 +16,13 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication, QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
-from dtflow.ui.insights_dashboard_charts import CallTimeTrend, MeanRatingComparison, RangeTrend, RatingHistogram, WeightRangeComparison
+from dtflow.ui.insights_dashboard_charts import (
+    CallTimeTrend,
+    MeanRatingComparison,
+    RangeTrend,
+    RatingHistogram,
+    WeightRangeComparison,
+)
 from dtflow.ui.rating_charts import BarTable, Cell, OverviewLegend, Row, Series, palette
 from dtflow.ui.theme import apply_theme, load_tokens
 
@@ -168,7 +174,14 @@ def populate(root):
         ("StyleAnimeXL", 0.60, 0.60, "F 4.24 · Q 4.30 · n=76 / 75"),
     )
     ranges.set_rows(
-        (("preview", "weight", name), f"{i}. {name} · {lo:g}–{hi:g}" if lo != hi else f"{i}. {name} · {lo:g}", lo, hi, evidence, f"{name} · {evidence}")
+        (
+            ("preview", "weight", name),
+            f"{i}. {name} · {lo:g}–{hi:g}" if lo != hi else f"{i}. {name} · {lo:g}",
+            lo,
+            hi,
+            evidence,
+            f"{name} · {evidence}",
+        )
         for i, (name, lo, hi, evidence) in enumerate(range_rows, 1)
     )
     ranges.select(("preview", "weight", "CharacterPro"))
@@ -209,7 +222,7 @@ def populate(root):
         root,
         "samplerRankingTable",
         [
-            ("DPM++ 2M SDE", "8–36", "4", "4.12", "4.21", "5.2 s", "700 / 700"),
+            ("DPM++ 2M SDE", "8–36", "2–7", "4.11", "4.21", "5.2 s", "700 / 700"),
             ("Euler a", "16–28", "3–6", "4.41", "4.46", "4.2 s", "612 / 600"),
             ("UniPC", "16–28", "3–6", "4.36", "4.44", "4.8 s", "388 / 380"),
         ],
@@ -234,7 +247,11 @@ def populate(root):
     _label(root, "samplingSupportedSteps", "20–28")
     _label(root, "samplingDurationRange", "5.2–7.0 s/call")
     _label(root, "samplingTradeoff", "20 vs 28 steps: 1.8 s/call less time · F 4.43 vs 4.41 · Q 4.51 vs 4.47")
-    _label(root, "samplingEvidenceSummary", "Shading marks the rating-supported steps, not a timing optimum. Recorded backend call time, once per attempt.")
+    _label(
+        root,
+        "samplingEvidenceSummary",
+        "Shading marks the rating-supported steps, not a timing optimum. Recorded backend call time, once per attempt.",
+    )
     _label(root, "guidanceSupportedRange", "4–6")
     _label(root, "guidanceBestFidelity", f"{max(mean(f) for _, f, _ in GUIDANCE):.2f}")
     _label(root, "guidanceBestQuality", f"{max(mean(q) for _, _, q in GUIDANCE):.2f}")
