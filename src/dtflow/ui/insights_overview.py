@@ -13,7 +13,8 @@ from dtflow.ui.rating_charts import (
     BarTable,
     CallTimePlot,
     Cell,
-    InsightCards,
+    InsightComparison,
+    OverviewLegend,
     ObservedRange,
     Row,
     Series,
@@ -94,9 +95,10 @@ class InsightsOverview(QObject):
         self.criterion.currentIndexChanged.connect(owner._persist)
         self.lora = self.widget.findChild(QComboBox, "overviewLora")
         self.sampler = self.widget.findChild(QComboBox, "overviewSampler")
+        self._mount_legend()
         self.tables = {}
         for name in ("weights", "combinations", "resolution", "sampling"):
-            chart = self._mount(name + "TableHost", InsightCards(name))
+            chart = self._mount(name + "TableHost", InsightComparison(name))
             self.tables[name] = chart
         self.curves = {}
         for name, title in (
@@ -119,8 +121,13 @@ class InsightsOverview(QObject):
         self.tables["weights"].selected.connect(self._selected_weight)
         self.tables["sampling"].selected.connect(self._selected_sampler)
 
+    def _mount_legend(self):
+        host = self.widget.findChild(QWidget, "overviewLegendHost")
+        host.layout().addWidget(OverviewLegend())
+
     def _mount(self, name, chart):
         host = self.widget.findChild(QWidget, name)
+        host.layout().setContentsMargins(0, 0, 0, 0)
         host.layout().addWidget(chart)
         chart.setAccessibleName(name.removesuffix("Host"))
         chart.setAccessibleDescription("Select a row, point or range, then use Inspect in Gallery.")
@@ -143,7 +150,7 @@ class InsightsOverview(QObject):
             f"Recorded backend-call elapsed: {timing}; once per attempt, not per output.\n"
             f"Context: checkpoint {setting.context[0]}, backend {setting.context[1]}, mode {setting.context[2]}; "
             f"editing/conditioning settings matched. Other settings are aggregated, not controlled: {ev.context_note}\n"
-            "Distribution order: 5★ → 1★; unrated excluded. Observational; no causal optimum."
+            "Distribution order: 1★ → 5★; unrated excluded. Observational; no causal optimum."
         )
         if setting.feature == "combination":
             details += "\nJoint observed-run endpoints (one-coordinate variation only): " + repr(setting.values)
@@ -170,32 +177,30 @@ class InsightsOverview(QObject):
         keep_sampler = old_sampler.setting.key if old_sampler else None
         self.result = result
         self._setting = True
-        empty = "Insufficient supported evidence for this criterion. Lower the minimum or choose an independent F/Q criterion."
+        empty = "Not enough rated images for this criterion. Try a lower minimum or another ranking."
         for name, rows in (
             ("weights", result.weights),
             ("combinations", result.combinations),
             ("resolution", result.resolutions),
         ):
-            self.tables[name].set_items(
-                tuple(
-                    (row, self._row(row, f"{i + 1}. ").cells[0].text, self._row(row).tooltip)
-                    for i, row in enumerate(rows)
-                ),
-                result.minimum,
-                empty,
+            items = tuple(
+                (row, self._summary_title(row, i + 1), self._row(row).tooltip, "")
+                for i, row in enumerate(rows)
             )
+            self.tables[name].set_items(items, result.minimum, empty)
+            self._panel_context(name, rows)
         sampler_rows = []
-        for item in result.sampling:
+        for i, item in enumerate(result.sampling, 1):
             row = self._row(item.setting)
-            label = row.cells[0].text + f" · steps {_range(item.observed_steps)} · CFG {_range(item.observed_guidance)}"
-            cells = (Cell(label), *row.cells[1:])
+            extra = f"Steps {_range(item.observed_steps)} · CFG {_range(item.observed_guidance)}"
             detail = row.tooltip
             for label, curve in (("Steps", item.steps), ("Guidance", item.guidance)):
                 detail += f"\n{label}: " + (
                     _range(curve.values) + "; " + curve.note if curve else "Unknown or unsupported"
                 )
-            sampler_rows.append((item.setting, cells[0].text, detail))
+            sampler_rows.append((item.setting, self._summary_title(item.setting, i), detail, extra))
         self.tables["sampling"].set_items(tuple(sampler_rows), result.minimum, empty)
+        self._panel_context("sampling", tuple(item.setting for item in result.sampling))
         for combo, rows, keep in (
             (self.lora, result.weights, keep_lora),
             (self.sampler, tuple(x.setting for x in result.sampling), keep_sampler),
@@ -209,14 +214,45 @@ class InsightsOverview(QObject):
         self._setting = False
         self._lora_detail()
         self._sampler_detail()
-        omitted = " / ".join(str(n) for n in result.omitted)
-        self.widget.findChild(QLabel, "overviewStatus").setText(
-            f"{result.unknown:,} rated outputs have unknown comparison context and are not ranked. "
-            f"Omitted rows beyond the top 12 (checkpoint/LoRA weights / combinations / resolutions / sampler configurations): {omitted}. "
-            "Score ranks first; sample size breaks ties. Supported ranges stay within 0.10 stars of the best observed value. "
-            "Samplers share one editing context per checkpoint, chosen by number of supported samplers then rated support, not each sampler's best context. "
-            "Call times, when recorded, count distinct attempts; missing times are unknown. Resolved request settings are used; unrecorded provider overrides are unknown."
+        status = self.widget.findChild(QLabel, "overviewStatus")
+        counts = " · ".join(
+            f"{count} more {name}"
+            for name, count in zip(("weights", "combinations", "resolutions", "samplers"), result.omitted, strict=True)
+            if count
         )
+        parts = [f"{result.unknown:,} unknown contexts" if result.unknown else "", counts]
+        status.setText(" · ".join(part for part in parts if part))
+        status.setVisible(any(parts))
+        status.setToolTip(
+            f"{result.unknown:,} rated outputs have unknown comparison context. "
+            "At most 12 ranked rows per panel. Score ranks first; sample size breaks ties. "
+            "Supported ranges stay within 0.10 stars of the best observed value. "
+            "Samplers share one editing context per checkpoint, chosen by supported sampler count and rated support. "
+            "Call times count distinct attempts; missing times are unknown. Resolved request settings are used."
+        )
+
+    @staticmethod
+    def _summary_title(setting, rank):
+        if setting.feature == "weight":
+            label = f"{display_label(setting.name)} · {_range(setting.values)}"
+        elif setting.feature == "combination":
+            label = " + ".join(display_label(name) for name in setting.context[-1])
+        elif setting.feature == "resolution":
+            w, h = setting.values[0]
+            divisor = math.gcd(w, h)
+            label = f"{w}×{h} · {w // divisor}:{h // divisor}"
+        else:
+            label = str(setting.values[0]).replace("_", " ")
+        return f"{rank}. {label}"
+
+    def _panel_context(self, name, rows):
+        label = self.widget.findChild(QLabel, name + "Context")
+        contexts = tuple(dict.fromkeys(row.evidence.context_note for row in rows))
+        common = contexts[0] if len(contexts) == 1 else ""
+        label.setText(common or ("Settings vary by row · hover for exact context" if contexts else ""))
+        label.setToolTip("\n".join(contexts))
+        label.setVisible(bool(contexts))
+        self.tables[name].common_context = common
 
     def _selected_weight(self, key):
         if key is not None:
@@ -244,7 +280,7 @@ class InsightsOverview(QObject):
         self._curve("guidance", sampler.guidance if sampler else None)
         timing_points = sampler.steps.points if sampler is not None and sampler.steps is not None else ()
         self.timing.set_points(timing_points)
-        self.widget.findChild(QWidget, "stepsTimingHost").setVisible(bool(self.timing.points))
+        self.widget.findChild(QWidget, "stepsTimingHost").setVisible(len(self.timing.points) > 1)
 
     @staticmethod
     def _choice(combo, rows):
@@ -254,6 +290,7 @@ class InsightsOverview(QObject):
     def _curve(self, name, setting):
         axis, plot, table, note = self.curves[name]
         axis.set_setting(setting, self.result.metric)
+        axis.setVisible(setting is not None and setting.point_total > 1)
         if setting is None:
             plot.hide()
             table.set_rows((), "No supported observations in the selected context.")
@@ -304,4 +341,16 @@ class InsightsOverview(QObject):
             text += f" Showing {len(points)} representative exact points of {setting.point_total:,}, including the range endpoints; the range row still inspects every contributing observation. Dashed spans can include omitted points."
         if not series:
             text += " Fixed/near-fixed or fewer than three supported values: no curve drawn."
-        note.setText(text)
+        note.setToolTip(text)
+        summary = f"Observed {_range(setting.values)} · {setting.observed_values} supported value(s)"
+        if not series:
+            summary += " · not enough variation for a curve"
+        if name == "steps":
+            summary += f" · CFG {setting.context[-1]:g}"
+        elif name == "guidance":
+            summary += f" · steps {setting.context[-1]:g}"
+        if setting.tied:
+            summary += " · tied best"
+        if setting.point_total > len(points):
+            summary += f" · {len(points)}/{setting.point_total} points shown"
+        note.setText(summary)
