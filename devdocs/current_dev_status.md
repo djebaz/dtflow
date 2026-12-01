@@ -89,7 +89,7 @@ PR #533 supports five explicit Windows FFmpeg packaging choices: Gyan 8.1.2 Esse
 
 ## Unreleased: manual image ratings (#653, PR #658)
 
-- Generate results and Images Detail offer two optional ratings per saved image, with number-row and keypad shortcuts. The existing execution database holds the values alongside the output identity. Windows keyboard and restart acceptance remain pending. See [desktop guidance](guides/desktop.md#rate-a-saved-image).
+- Generate results and Images Detail offer two optional five-star ratings per saved image, with number-row and keypad shortcuts. Images Detail places them in the bottom-right overlay. The existing execution database holds the values alongside the output identity. Windows keyboard and restart acceptance remain pending. See [desktop guidance](guides/desktop.md#rate-a-saved-image).
 
 ## Implemented phase map
 

@@ -1,96 +1,139 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
  <class>ImageRatings</class>
- <widget class="QWidget" name="ImageRatings">
+ <widget class="QFrame" name="ImageRatings">
   <property name="accessibleName"><string>Image ratings</string></property>
-  <layout class="QGridLayout" name="ratingLayout" columnstretch="0,0,0,0,0,1">
-   <property name="leftMargin"><number>0</number></property>
-   <property name="topMargin"><number>0</number></property>
-   <property name="rightMargin"><number>0</number></property>
-   <property name="bottomMargin"><number>0</number></property>
-   <property name="horizontalSpacing"><number>6</number></property>
-   <property name="verticalSpacing"><number>4</number></property>
+  <layout class="QGridLayout" name="ratingLayout">
+   <property name="leftMargin"><number>6</number></property>
+   <property name="topMargin"><number>3</number></property>
+   <property name="rightMargin"><number>6</number></property>
+   <property name="bottomMargin"><number>3</number></property>
+   <property name="horizontalSpacing"><number>2</number></property>
+   <property name="verticalSpacing"><number>1</number></property>
    <item row="0" column="0">
     <widget class="QLabel" name="adherenceLabel">
-     <property name="text"><string>Instruction adherence</string></property>
+     <property name="text"><string>Adherence</string></property>
+     <property name="accessibleName"><string>Instruction adherence</string></property>
      <property name="toolTip"><string>How closely the image follows the prompt and any source image, mask or ControlNet input. For inpainting, include areas intended to stay unchanged.</string></property>
      <property name="textRole" stdset="0"><string>caption</string></property>
     </widget>
    </item>
    <item row="0" column="1">
-    <widget class="QPushButton" name="adherence0Button">
-     <property name="text"><string>Unrated</string></property>
-     <property name="accessibleName"><string>Instruction adherence: Unrated</string></property>
-     <property name="toolTip"><string>Clear instruction adherence</string></property>
+    <widget class="QToolButton" name="adherence1Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Instruction adherence, 1 star, Very poor</string></property>
+     <property name="toolTip"><string>Very poor (1 star, key 1). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="2">
-    <widget class="QPushButton" name="adherence1Button">
-     <property name="text"><string>Poor</string></property>
-     <property name="accessibleName"><string>Instruction adherence: Poor</string></property>
-     <property name="toolTip"><string>Instruction adherence: Poor (key 1)</string></property>
+    <widget class="QToolButton" name="adherence2Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Instruction adherence, 2 stars, Poor</string></property>
+     <property name="toolTip"><string>Poor (2 stars, key 2). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="3">
-    <widget class="QPushButton" name="adherence2Button">
-     <property name="text"><string>Acceptable</string></property>
-     <property name="accessibleName"><string>Instruction adherence: Acceptable</string></property>
-     <property name="toolTip"><string>Instruction adherence: Acceptable (key 2)</string></property>
+    <widget class="QToolButton" name="adherence3Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Instruction adherence, 3 stars, Acceptable</string></property>
+     <property name="toolTip"><string>Acceptable (3 stars, key 3). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="0" column="4">
-    <widget class="QPushButton" name="adherence3Button">
-     <property name="text"><string>Good</string></property>
-     <property name="accessibleName"><string>Instruction adherence: Good</string></property>
-     <property name="toolTip"><string>Instruction adherence: Good (key 3)</string></property>
+    <widget class="QToolButton" name="adherence4Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Instruction adherence, 4 stars, Good</string></property>
+     <property name="toolTip"><string>Good (4 stars, key 4). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="0" column="5">
+    <widget class="QToolButton" name="adherence5Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Instruction adherence, 5 stars, Very good</string></property>
+     <property name="toolTip"><string>Very good (5 stars, key 5). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="0" column="6">
+    <widget class="QLabel" name="adherenceStatus">
+     <property name="role" stdset="0"><string>ratingStatus</string></property>
     </widget>
    </item>
    <item row="1" column="0">
     <widget class="QLabel" name="qualityLabel">
-     <property name="text"><string>Image quality</string></property>
+     <property name="text"><string>Quality</string></property>
+     <property name="accessibleName"><string>Image quality</string></property>
      <property name="toolTip"><string>Visual coherence, aesthetics and unwanted artifacts.</string></property>
      <property name="textRole" stdset="0"><string>caption</string></property>
     </widget>
    </item>
    <item row="1" column="1">
-    <widget class="QPushButton" name="quality0Button">
-     <property name="text"><string>Unrated</string></property>
-     <property name="accessibleName"><string>Image quality: Unrated</string></property>
-     <property name="toolTip"><string>Clear image quality</string></property>
+    <widget class="QToolButton" name="quality1Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Image quality, 1 star, Very poor</string></property>
+     <property name="toolTip"><string>Very poor (1 star, key 6). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="1" column="2">
-    <widget class="QPushButton" name="quality1Button">
-     <property name="text"><string>Poor</string></property>
-     <property name="accessibleName"><string>Image quality: Poor</string></property>
-     <property name="toolTip"><string>Image quality: Poor (key 4)</string></property>
+    <widget class="QToolButton" name="quality2Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Image quality, 2 stars, Poor</string></property>
+     <property name="toolTip"><string>Poor (2 stars, key 7). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="1" column="3">
-    <widget class="QPushButton" name="quality2Button">
-     <property name="text"><string>Acceptable</string></property>
-     <property name="accessibleName"><string>Image quality: Acceptable</string></property>
-     <property name="toolTip"><string>Image quality: Acceptable (key 5)</string></property>
+    <widget class="QToolButton" name="quality3Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Image quality, 3 stars, Acceptable</string></property>
+     <property name="toolTip"><string>Acceptable (3 stars, key 8). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
    <item row="1" column="4">
-    <widget class="QPushButton" name="quality3Button">
-     <property name="text"><string>Good</string></property>
-     <property name="accessibleName"><string>Image quality: Good</string></property>
-     <property name="toolTip"><string>Image quality: Good (key 6)</string></property>
+    <widget class="QToolButton" name="quality4Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Image quality, 4 stars, Good</string></property>
+     <property name="toolTip"><string>Good (4 stars, key 9). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
    </item>
-   <item row="2" column="0" colspan="5">
-    <widget class="QLabel" name="ratingStatus">
-     <property name="textRole" stdset="0"><string>supporting</string></property>
+   <item row="1" column="5">
+    <widget class="QToolButton" name="quality5Button">
+     <property name="text"><string>☆</string></property>
+     <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+     <property name="accessibleName"><string>Image quality, 5 stars, Very good</string></property>
+     <property name="toolTip"><string>Very good (5 stars, key 0). Select the highest filled star again to clear.</string></property>
+     <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
+     <property name="checkable"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="1" column="6">
+    <widget class="QLabel" name="qualityStatus">
+     <property name="role" stdset="0"><string>ratingStatus</string></property>
     </widget>
    </item>
   </layout>

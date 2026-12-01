@@ -2910,3 +2910,41 @@ QPushButton#galleryPlayVideoButton {
 }
 QPushButton#galleryPlayVideoButton:hover { background: ${color.accentHover}; border-color: ${color.focus}; }
 QPushButton#galleryPlayVideoButton:focus { border-color: ${color.focus}; }
+
+QFrame#ImageRatings {
+  background: ${color.toolbar};
+  border: 1px solid ${color.border};
+  border-radius: ${size.radius};
+}
+QFrame#ImageRatings QToolButton {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: ${size.radiusSm};
+  color: ${color.secondary};
+  font-size: 13pt;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+}
+QFrame#ImageRatings QToolButton:checked {
+  color: ${color.selectionText};
+  background: ${color.selection};
+}
+QFrame#ImageRatings QToolButton:hover,
+QFrame#ImageRatings QToolButton:checked:hover {
+  background: ${color.selectionHover};
+}
+QFrame#ImageRatings QToolButton:focus {
+  border-color: ${color.focus};
+}
+QFrame#ImageRatings QToolButton:disabled {
+  color: ${color.disabled};
+  background: transparent;
+}
+QFrame#ImageRatings QLabel[role="ratingStatus"],
+QWidget#GalleryDetailPage QFrame#ImageRatings QLabel[role="ratingStatus"] {
+  color: ${color.secondary};
+  font-size: ${type.small};
+  padding-left: 4px;
+  min-width: 64px;
+}

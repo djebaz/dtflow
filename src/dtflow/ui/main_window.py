@@ -312,7 +312,7 @@ class MainWindow:
         self.gallery_detail = load_ui(FORMS_DIR / "gallery_detail_page.ui", self.shell.centerStack)
         startup.mark("images form")
         ratings = ImageRatings(form, self.runner, self.state_dir)
-        gallery_ratings = load_ui(FORMS_DIR / "image_ratings.ui", self.gallery_detail)
+        gallery_ratings = load_ui(FORMS_DIR / "image_ratings.ui", self.gallery_detail.galleryPreviewHost)
         self.gallery_detail.galleryRatingsHost.addWidget(gallery_ratings)
         self.gallery = GalleryPage(
             self.gallery_detail,
@@ -323,7 +323,7 @@ class MainWindow:
             edit_callback=self._edit_output,
             export_callback=self._open_checked_export,
             recycle_callback=self._request_gallery_recycle if trash_supported() else None,
-            ratings=ratings.attach(gallery_ratings, self.gallery_detail),
+            ratings=ratings.attach(gallery_ratings),
         )
         startup.mark("images page controller")
         self.gallery.delete_button.setToolTip(f"Move eligible checked originals to {TRASH_NAME} after confirmation.")
@@ -467,9 +467,7 @@ class MainWindow:
             no_cache=no_cache,
             cache_changed=self.refresh_cache,
             retire_dispatch_inventory=lambda: self.queue.invalidate_cloud_inventory(),
-            ratings=ratings.attach(
-                generation_ratings, self.generation_page.generationWorkspace, self.generation_page.resultList
-            ),
+            ratings=ratings.attach(generation_ratings),
         )
         startup.mark("generate controller")
         self.image_export = ImageExportPanel(

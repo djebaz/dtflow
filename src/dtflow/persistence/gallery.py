@@ -213,11 +213,41 @@ def get_record(state: Path, identity: str) -> dict | None:
         return dict(row) if row else None
 
 
-_RATINGS_SCHEMA = """CREATE TABLE IF NOT EXISTS output_ratings (
+_THREE_LEVEL_RATINGS = """CREATE TABLE output_ratings (
     identity TEXT PRIMARY KEY NOT NULL,
     adherence INTEGER CHECK (adherence BETWEEN 1 AND 3),
     quality INTEGER CHECK (quality BETWEEN 1 AND 3)
 )"""
+_STAR_RATINGS = _THREE_LEVEL_RATINGS.replace("BETWEEN 1 AND 3", "IN (1, 2, 3, 4, 5)")
+
+
+def _rating_scale(db: sqlite3.Connection) -> int | None:
+    row = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='output_ratings'").fetchone()
+    if row is None:
+        return None
+    schema = row[0].replace(" IF NOT EXISTS ", " ")
+    if schema == _THREE_LEVEL_RATINGS:
+        return 3
+    if schema == _STAR_RATINGS:
+        return 5
+    raise PersistenceError("Unsupported image-rating table; ratings were not changed.")
+
+
+def _prepare_star_ratings(db: sqlite3.Connection) -> None:
+    """Upgrade the pre-release rating table inside the rating transaction."""
+    scale = _rating_scale(db)
+    if scale == 5:
+        return
+    if scale == 3:
+        db.execute("ALTER TABLE output_ratings RENAME TO output_ratings_three_levels")
+    db.execute(_STAR_RATINGS)
+    if scale == 3:
+        # Poor, Acceptable and Good keep their labels at 2, 3 and 4 stars.
+        db.execute(
+            """INSERT INTO output_ratings (identity, adherence, quality)
+               SELECT identity, adherence + 1, quality + 1 FROM output_ratings_three_levels"""
+        )
+        db.execute("DROP TABLE output_ratings_three_levels")
 
 
 def _require_rating_output(db: sqlite3.Connection, identity: str) -> None:
@@ -246,15 +276,19 @@ def read_output_ratings(state: Path, identity: str) -> tuple[int | None, int | N
         if db is None:
             raise ValidationError("This saved image is unavailable for rating.")
         _require_rating_output(db, identity)
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='output_ratings'").fetchone():
-            return _read_ratings(db, identity)
-        return None, None
+        scale = _rating_scale(db)
+        if scale is None:
+            return None, None
+        adherence, quality = _read_ratings(db, identity)
+        if scale == 3:
+            return (adherence + 1 if adherence is not None else None, quality + 1 if quality is not None else None)
+        return adherence, quality
 
 
 def write_output_rating(state: Path, identity: str, dimension: str, value: int | None) -> tuple[int | None, int | None]:
     """Commit one field over a short shared connection without taking dispatch ownership."""
     if dimension not in ("adherence", "quality") or (
-        value is not None and (type(value) is not int or value not in (1, 2, 3))
+        value is not None and (type(value) is not int or not 1 <= value <= 5)
     ):
         raise ValidationError("Invalid image rating.")
     if not patched_sqlite(sqlite3.sqlite_version):
@@ -270,7 +304,7 @@ def write_output_rating(state: Path, identity: str, dimension: str, value: int |
                 if db.execute("PRAGMA user_version").fetchone()[0] not in range(1, SCHEMA_VERSION + 1):
                     raise PersistenceError("Unsupported execution-state schema; ratings were not changed.")
                 _require_rating_output(db, identity)
-                db.execute(_RATINGS_SCHEMA)
+                _prepare_star_ratings(db)
                 if value is None:
                     db.execute(f"UPDATE output_ratings SET {dimension}=NULL WHERE identity=?", (identity,))
                     db.execute(

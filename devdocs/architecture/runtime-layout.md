@@ -94,13 +94,16 @@ WSL shared-drive original-file and removal-batch leases now use the narrow sourc
 `output_ratings` table. Its primary key is the existing Gallery identity
 `attempt_id:ordinal`, whose ordinal is the final image's zero-based position in
 the committed attempt's artifact list. `adherence` and `quality` each hold an
-integer from 1 to 3 or NULL. A missing row means both dimensions are unrated.
+integer from 1 to 5 or NULL. A missing row means both dimensions are unrated.
 Clearing the last value removes the row. The attempt, effective request,
 artifact list, image files and metadata sidecars are independent of these writes.
 
 The table is created on the first rating edit. It is an optional addition to
 supported execution stores and leaves their schema version and existing migration
-path intact. A store without the table reads as unrated. A short worker-side
+path intact. A store without the table reads as unrated. Ratings recorded on
+the earlier three-level PR build keep their labels at 2, 3 and 4 stars. A
+read projects those values immediately. The first edit converts that rating
+table and applies the edit in the same transaction. A short worker-side
 SQLite transaction uses the existing live Gallery record and availability rules
 to check the exact output before updating one column. An update does not take
 dispatch ownership or write to the removal ledger. Separate connections on the
@@ -108,10 +111,13 @@ same runtime use SQLite's normal write serialization. Concurrent Windows and
 WSL access continues to follow the runtime's SQLite ownership limitations.
 
 Generate and Gallery Detail use one shared Designer form and a window-owned
-controller. State is read when a committed output is selected or its rating
-panel is shown again. The controller serializes requests across both surfaces,
-drops presentation for obsolete selections and shows confirmed values after
-commit. The UI leaves generation, navigation and metadata loading independent
+controller. Gallery mounts it in the bottom-right canvas overlay. State is read
+when a committed output is selected or its rating panel is shown again. The
+controller serializes requests across both surfaces and shows pending changes
+separately for each rating. Successful writes confirm the stored values.
+Failed writes return the row to its last confirmed value. Callbacks for other
+selections cannot change the visible ratings. The UI leaves generation,
+navigation and metadata loading independent
 of these operations. The snapshot remains a browsing-only projection and omits
 ratings. Cache cleanup and image removal leave rating records intact.
 

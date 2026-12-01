@@ -1,28 +1,22 @@
 """Shared controls for rating the saved image currently being reviewed."""
 
 import asyncio
+import logging
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import (
-    QAbstractSpinBox,
-    QApplication,
-    QComboBox,
-    QLineEdit,
-    QPlainTextEdit,
-    QTextEdit,
-    QWidget,
-)
+from PySide6.QtWidgets import QApplication, QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit, QWidget
 
 from dtflow.services.gallery import rate_output, read_output_ratings
 from dtflow.ui.app_filters import install_app_filter
 from dtflow.ui.inline_feedback import InlineNotice
 
+log = logging.getLogger(__name__)
+
 _DIMENSIONS = ("adherence", "quality")
-_LEVELS = (None, 1, 2, 3)
-# Qt supplies hardware scan codes on Windows, XKB keycodes on X11/Wayland, and
-# NSEvent virtual keycodes on Cocoa. Physical positions keep ordinary punctuation
-# (especially the zoom-out minus) distinct from unshifted AZERTY number-row keys.
-_MAC_NUMBER_ROW = {code: number for number, code in enumerate((0x12, 0x13, 0x14, 0x15, 0x17, 0x16), 1)}
+_LABELS = ("Very poor", "Poor", "Acceptable", "Good", "Very good")
+_NUMBER_ROW = (1, 2, 3, 4, 5, 6, 7, 8, 9, 0)
+# Cocoa uses the NSEvent virtual codes for the physical number row.
+_MAC_NUMBER_ROW = dict(zip((0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D), _NUMBER_ROW, strict=True))
 _MODIFIERS = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier
 
 
@@ -31,18 +25,35 @@ def _rating_key(event, platform: str) -> int | None:
     if modifiers & ~_MODIFIERS:
         return None
     key = event.key()
-    if Qt.Key.Key_1 <= key <= Qt.Key.Key_6:
+    if Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
         return key - Qt.Key.Key_0  # also Qt's digit events from the numeric keypad
     if modifiers & Qt.KeyboardModifier.KeypadModifier:
         return None
+    # Use physical positions when an AZERTY number-row key produces a symbol.
+    # A literal minus from another key keeps its normal zoom behavior.
     scan = event.nativeScanCode()
-    if platform == "windows" and 2 <= scan <= 7:
-        return scan - 1
-    if (platform == "xcb" or platform.startswith("wayland")) and 10 <= scan <= 15:
-        return scan - 9
-    if platform == "cocoa":
+    if platform == "windows":
+        scan &= 0x1FF  # Win32 set-1 scan code, including the extended-key bit
+        if 0x02 <= scan <= 0x0B:
+            return _NUMBER_ROW[scan - 0x02]
+        vk = event.nativeVirtualKey()
+        if not scan and 0x30 <= vk <= 0x39:
+            return vk - 0x30
+    elif (platform == "xcb" or platform.startswith("wayland")) and 10 <= scan <= 19:
+        return _NUMBER_ROW[scan - 10]
+    elif platform == "cocoa":
         return _MAC_NUMBER_ROW.get(event.nativeVirtualKey())
     return None
+
+
+def _editing_text(widget: QWidget | None) -> bool:
+    while widget is not None:
+        if isinstance(widget, (QComboBox, QAbstractSpinBox)):
+            return True
+        if isinstance(widget, (QLineEdit, QPlainTextEdit, QTextEdit)):
+            return not widget.isReadOnly()
+        widget = widget.parentWidget()
+    return False
 
 
 class ImageRatings(QObject):
@@ -56,8 +67,8 @@ class ImageRatings(QObject):
         self._panels = []
         install_app_filter(self)
 
-    def attach(self, form, *scopes):
-        panel = RatingPanel(self, form, scopes)
+    def attach(self, form):
+        panel = RatingPanel(self, form)
         self._panels.append(panel)
         return panel
 
@@ -70,63 +81,60 @@ class ImageRatings(QObject):
             return await rate_output(self.state, identity, dimension, value)
 
     def eventFilter(self, watched, event):
-        if event.type() != QEvent.Type.KeyPress or not isinstance(watched, QWidget):
+        kind = event.type()
+        if kind not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) or not isinstance(watched, QWidget):
+            return False
+        window = self.parent()
+        if watched.window() is not window or self.runner.closed:
             return False
         key = _rating_key(event, self._platform)
-        if key is None or self.runner.closed or QApplication.activePopupWidget() or QApplication.activeModalWidget():
+        if key is None or QApplication.activePopupWidget() or QApplication.activeModalWidget():
             return False
-        inline = getattr(self.parent(), "_inline_feedback", None)
-        if inline is not None and inline.owns_keyboard():
+        inline = getattr(window, "_inline_feedback", None)
+        if (inline is not None and inline.owns_keyboard()) or _editing_text(QApplication.focusWidget() or watched):
             return False
-        focus = QApplication.focusWidget()
-        if focus is None or watched is not focus:
+        # The visible rating panel owns shortcuts throughout the active review workspace.
+        # Focus can sit on remounted Gallery chrome, a scroll viewport, or the window.
+        panel = next((panel for panel in self._panels if panel.accepts_shortcuts()), None)
+        if panel is None:
             return False
-        current = focus
-        while current is not None:
-            if isinstance(current, (QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit, QTextEdit)):
-                return False
-            if current.testAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled):
-                return False
-            current = current.parentWidget()
-        for panel in self._panels:
-            if panel.accepts(focus):
-                if not event.isAutoRepeat():
-                    panel.press_key(key)
-                return True
-        return False
+        if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            panel.press_key(key)
+        event.accept()
+        return True
 
 
 class RatingPanel(QObject):
-    """Keep control state tied to one selection and discard results from old selections."""
+    """Display pending edits immediately and settle them against the captured output."""
 
-    def __init__(self, owner, form, scopes):
+    def __init__(self, owner, form):
         super().__init__(form)
-        self.owner, self.form, self.scopes = owner, form, scopes
+        self.owner, self.form = owner, form
         self._identity = None
         self._selection = 0
-        self._values = (None, None)
-        self._known = False
+        self._values: tuple[int | None, int | None] | None = None
+        self._pending: dict[str, tuple[object, int | None]] = {}
+        self._feedback: dict[str, str] = {}
+        self._load_failed = False
         self._ready = False
-        self._buttons = {}
+        self._rows = {}
         for dimension in _DIMENSIONS:
-            for level in _LEVELS:
-                button = getattr(form, f"{dimension}{level or 0}Button")
-                self._buttons[dimension, level] = button
-                button.clicked.connect(lambda _, d=dimension, v=level: self.save(d, v))
+            buttons = tuple(getattr(form, f"{dimension}{level}Button") for level in range(1, 6))
+            for level, button in enumerate(buttons, 1):
+                button.clicked.connect(lambda _, d=dimension, v=level: self._star_clicked(d, v))
+            self._rows[dimension] = buttons, getattr(form, f"{dimension}Status")
         form.installEventFilter(self)
         form.hide()
 
-    def accepts(self, widget):
-        return (
-            self._ready
-            and self.form.isVisible()
-            and self.form.isEnabled()
-            and any(root is widget or root.isAncestorOf(widget) for root in self.scopes)
-        )
+    def accepts_shortcuts(self) -> bool:
+        return self._ready and self.form.isVisible() and self.form.isEnabled()
 
     def press_key(self, key: int) -> None:
-        index, level = divmod(key - 1, 3)
-        self._buttons[_DIMENSIONS[index], level + 1].click()
+        index, level = divmod(_NUMBER_ROW.index(key), 5)
+        self.save(_DIMENSIONS[index], level + 1)
+
+    def _star_clicked(self, dimension: str, level: int) -> None:
+        self.save(dimension, None if level == self._score(dimension) else level)
 
     def select(self, identity, *, ready=True):
         self._ready = ready and identity is not None
@@ -135,8 +143,10 @@ class RatingPanel(QObject):
             return
         self._identity = identity
         self._selection += 1
-        self._known = False
-        self.form.ratingStatus.clear()
+        self._values = None
+        self._pending.clear()
+        self._feedback.clear()
+        self._load_failed = False
         self._sync()
         if identity is None:
             self.form.hide()
@@ -159,39 +169,65 @@ class RatingPanel(QObject):
         if self._identity is None or self.owner.runner.closed:
             return
         selection = self._selection
-        self.owner.runner.submit(
-            self.owner.read(self._identity),
-            lambda values, error: self._loaded(selection, values, error),
-        )
-
-    def _loaded(self, selection, values, error):
-        if selection == self._selection:
-            self._known = error is None
-            if self._known:
-                self._values = values
-            self.form.ratingStatus.setText("" if self._known else "Ratings unavailable")
-            self._sync()
-
-    def _sync(self):
-        for dimension, active in zip(_DIMENSIONS, self._values, strict=True):
-            for level in _LEVELS:
-                self._buttons[dimension, level].setChecked(self._known and level == active)
-        if self._known or self._identity is None:
-            self.form.ratingStatus.clear()
-        self.form.ratingStatus.setVisible(bool(self.form.ratingStatus.text()))
-
-    def save(self, dimension, value):
-        self._sync()  # checked states describe confirmed values
-        if not self._ready or self.owner.runner.closed:
-            return
-        identity = self._identity
 
         def done(values, error):
+            if selection != self._selection:
+                return
+            self._load_failed = error is not None
+            if error is None:
+                self._values = values
+            self._sync()
+
+        self.owner.runner.submit(self.owner.read(self._identity), done)
+
+    def _score(self, dimension: str) -> int | None:
+        if dimension in self._pending:
+            return self._pending[dimension][1]
+        return self._values[_DIMENSIONS.index(dimension)] if self._values is not None else None
+
+    def _sync(self):
+        for dimension, (buttons, status) in self._rows.items():
+            score = self._score(dimension)
+            for level, button in enumerate(buttons, 1):
+                filled = score is not None and level <= score
+                button.setChecked(filled)
+                button.setText("★" if filled else "☆")
+            if dimension in self._pending:
+                message = "Saving…"
+            elif dimension in self._feedback:
+                message = self._feedback[dimension]
+            elif self._values is None:
+                message = "Unavailable" if self._load_failed else "Loading…"
+            else:
+                message = "Saved" if score is not None else "Unrated"
+            status.setText(message)
+            status.setToolTip(f"{_LABELS[score - 1]} · {score}/5 · {message}" if score is not None else message)
+
+    def save(self, dimension, value):
+        if not self._ready or self.owner.runner.closed:
+            return
+        identity, selection = self._identity, self._selection
+        edit = object()
+        self._pending[dimension] = (edit, value)
+        self._feedback.pop(dimension, None)
+        self._sync()
+
+        def done(values, error):
+            if selection == self._selection:
+                if error is None:
+                    self._values = values
+                    self._load_failed = False
+                if self._pending.get(dimension) == (edit, value):
+                    del self._pending[dimension]
+                    if error is not None:
+                        self._feedback[dimension] = "Not saved"
+                    elif value is None:
+                        self._feedback[dimension] = "Cleared"
+                self._sync()
             if error is not None:
+                log.warning("Image rating save failed (%s).", type(error).__name__)
                 InlineNotice.warning(
-                    self.form, "Rating not saved", "The saved image or its ratings could not be updated. Try again."
+                    self.form, "Rating not saved", "The change could not be confirmed. Please try again."
                 )
-            elif identity == self._identity:
-                self._loaded(self._selection, values, None)
 
         self.owner.runner.submit(self.owner.write(identity, dimension, value), done)
