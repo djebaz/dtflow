@@ -168,9 +168,9 @@ class RatingExplorer(QObject):
         gallery.runner.shutdown_started.connect(self.shutdown)
         # Ratings saved from the Gallery panel or from Generate both make an analysis stale.
         owner = getattr(gallery._ratings, "owner", None)
-        for panel in getattr(owner, "_panels", None) or [gallery._ratings]:
-            if hasattr(panel, "saved"):
-                panel.saved.connect(self._ratings_saved)
+        saved = getattr(owner, "saved", None) or getattr(gallery._ratings, "saved", None)
+        if saved is not None:
+            saved.connect(self._ratings_saved)
         self._reselect = None
 
     # ----------------------------------------------------------------------------------------------- building
@@ -805,6 +805,7 @@ class RatingExplorer(QObject):
 
     def _tab(self, key: str) -> None:
         self.tab = key
+        self._clear_caps()  # the previous tab's note must not outlive it
         self.pages.setCurrentIndex([k for k, _, _i in TABS].index(key))
         self._reproject()
 
@@ -835,6 +836,7 @@ class RatingExplorer(QObject):
             if revision != self._view_revision:
                 return
             if error is not None:
+                self._reselect = None
                 self.selected_label.setText("This view could not be computed; the chart shown is out of date.")
                 return
             self.result, self.result_view = result, view
@@ -1234,7 +1236,10 @@ class RatingExplorer(QObject):
                 return
             self.inspect.setEnabled(self.selection is not None)
             self.selected_label.setText(self._describe(self.selection) if self.selection is not None else "")
-            if error is not None or not identities:
+            if error is not None:
+                self.selected_label.setText("The outputs behind this selection could not be found.")
+                return
+            if not identities:
                 self.selected_label.setText("No saved outputs are behind this selection.")
                 return
             self.gallery.inspect_identities(identities, label)

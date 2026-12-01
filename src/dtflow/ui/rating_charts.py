@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QScrollArea, QToolTip, QWidget
 
 from dtflow.ui.theme import load_tokens
 
@@ -114,6 +114,21 @@ class _Hit(QWidget):
         """Selectable keys in reading order, for keyboard navigation."""
         return []
 
+    def rect_of(self, key) -> QRectF | None:
+        """Where ``key`` is drawn, so keyboard selection can scroll it into view."""
+        return None
+
+    def _reveal(self) -> None:
+        rect = self.rect_of(self.current)
+        if rect is None:
+            return
+        parent = self.parentWidget()
+        while parent is not None:
+            if isinstance(parent, QScrollArea) and parent.widget() is not None:
+                corner = self.mapTo(parent.widget(), rect.topLeft().toPoint())
+                parent.ensureVisible(corner.x() + int(rect.width() / 2), corner.y() + int(rect.height() / 2), 40, 40)
+            parent = parent.parentWidget()
+
     def keyPressEvent(self, event):
         keys = [key for key in self.keys() if key is not None]
         step = {Qt.Key.Key_Down: 1, Qt.Key.Key_Right: 1, Qt.Key.Key_Up: -1, Qt.Key.Key_Left: -1}.get(event.key())
@@ -127,8 +142,12 @@ class _Hit(QWidget):
                 index = 0 if step > 0 else len(keys) - 1
             else:
                 index = min(max(index + step, 0), len(keys) - 1)
+            if keys[index] == self.current:  # at an end: leave the key to the page, which scrolls
+                event.ignore()
+                return
             self.current = keys[index]
             self.update()
+            self._reveal()
             self.selected.emit(self.current)
         elif keys and self.current is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.activated.emit(self.current)
@@ -195,6 +214,12 @@ class BarTable(_Hit):
 
     def keys(self):
         return [row.key for row in self.rows]
+
+    def rect_of(self, key):
+        for index, row in enumerate(self.rows):
+            if row.key is not None and row.key == key:
+                return QRectF(0, self.HEAD + index * self.ROW, self.width(), self.ROW)
+        return None
 
     def hit(self, point):
         index = int((point.y() - self.HEAD) // self.ROW)
@@ -277,6 +302,12 @@ class Heatmap(_Hit):
 
     def sizeHint(self):
         return self.minimumSize()
+
+    def rect_of(self, key):
+        for (row, col), value in self.cells.items():
+            if value[3] == key:
+                return QRectF(self.LABEL_W + col * self.cell_w, self.HEAD + row * self.CELL_H, self.cell_w, self.CELL_H)
+        return None
 
     def keys(self):
         return [

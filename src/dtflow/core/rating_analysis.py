@@ -506,18 +506,19 @@ def _compare(strata: dict, key: tuple, minimum: int) -> tuple[Comparison, set]:
 
 
 def _term_strata(records: list[Record], minimum: int) -> dict[str, dict]:
+    # Count each term once first: only terms that reach the minimum get a tally per set.
+    counts: Counter = Counter()
+    for record in records:
+        counts.update(record.terms)
+    wanted = frozenset(term for term, count in counts.items() if count >= minimum)
     totals: dict[tuple, Tally] = {}
     withs: dict[str, dict[tuple, Tally]] = {}
     for record in records:
         key = stratum(record)
         totals.setdefault(key, Tally()).add(record)
-        for term in record.terms:
+        for term in record.terms & wanted:
             withs.setdefault(term, {}).setdefault(key, Tally()).add(record)
-    result = {}
-    for term, by_stratum in withs.items():
-        if sum(t.n for t in by_stratum.values()) >= minimum:
-            result[term] = {key: (t, totals[key]) for key, t in by_stratum.items()}
-    return result
+    return {term: {key: (t, totals[key]) for key, t in by_stratum.items()} for term, by_stratum in withs.items()}
 
 
 def _strata_of_term(records: list[Record], term: str) -> dict:
@@ -585,17 +586,28 @@ def terms(records: list[Record], view: View) -> TermResult:
     return TermResult(view.lora, tuple(rows), columns, matrix, shown, len(ordered))
 
 
-def _trigger_strata(records: list[Record], lora: str, phrase: str):
+def _trigger_index(records: list[Record], lora: str | None = None, phrase: str | None = None):
+    """One pass over the records: observations per (LoRA, phrase) and the outputs whose trigger metadata is unknown."""
+    entries: dict[tuple, list] = {}
+    unknown: dict[str, list] = {}
+    for record in records:
+        for t in record.triggers:
+            if lora is not None and t[0] != lora:
+                continue
+            if t[2] == "unknown":
+                unknown.setdefault(t[0], []).append(record)
+            elif phrase is None or t[1] == phrase:
+                entries.setdefault((t[0], t[1]), []).append((record, t))
+    return entries, unknown
+
+
+def _trigger_strata(entries: list, unknown_records: list):
     totals: dict[tuple, Tally] = {}
     withs: dict[tuple, Tally] = {}
     unknown = Tally()
-    for record in records:
-        state = next((t for t in record.triggers if t[0] == lora and t[1] in (phrase, "")), None)
-        if state is None:
-            continue
-        if state[2] == "unknown":
-            unknown.add(record)
-            continue
+    for record in unknown_records:
+        unknown.add(record)
+    for record, state in entries:
         key = stratum(record)
         totals.setdefault(key, Tally()).add(record)
         if state[2] == "present":
@@ -614,17 +626,12 @@ def _emphasis_row(state: str, weight: float | None):
 
 
 def triggers(records: list[Record], view: View) -> TriggerResult:
-    wanted = (view.lora,) if view.lora else lora_names(records)
-    pairs_seen: Counter = Counter()
-    for record in records:
-        for name, phrase, _state, _ in record.triggers:
-            if phrase and (not view.lora or name == view.lora):
-                pairs_seen[name, phrase] += 1
+    index, unknown_index = _trigger_index(records, view.lora or None)
     rows, used_by = [], {}
-    for (name, phrase), _count in sorted(pairs_seen.items(), key=lambda p: (-p[1], p[0])):
-        if name not in wanted:
+    for (name, phrase), seen in sorted(index.items(), key=lambda p: (-len(p[1]), p[0])):
+        if not phrase:
             continue
-        strata, unknown = _trigger_strata(records, name, phrase)
+        strata, unknown = _trigger_strata(seen, unknown_index.get(name, []))
         comparison, used = _compare(strata, ("trigger", name, phrase), view.min_samples)
         rows.append(TriggerRow(name, phrase, comparison, _group(unknown)))
         used_by[name, phrase] = used
@@ -639,12 +646,9 @@ def triggers(records: list[Record], view: View) -> TriggerResult:
     emphasis: dict[tuple, Tally] = {}
     for row in rows:
         used = used_by[row.lora, row.phrase]
-        for record in records:
-            if stratum(record) not in used:
-                continue
-            for name, p, state, weight in record.triggers:
-                if name == row.lora and p == row.phrase and state == "present" and weight is not None:
-                    emphasis.setdefault(("emph", name, p, weight), Tally()).add(record)
+        for record, (name, p, state, weight) in index[row.lora, row.phrase]:
+            if state == "present" and weight is not None and stratum(record) in used:
+                emphasis.setdefault(("emph", name, p, weight), Tally()).add(record)
     entries = tuple(
         Entry(key, _group(t)) for key, t in sorted(emphasis.items(), key=lambda p: (p[0][1], p[0][2], p[0][3]))
     )
@@ -659,10 +663,11 @@ def triggers(records: list[Record], view: View) -> TriggerResult:
             (PLAIN, "present, no explicit weight"),
             *((w, f"w = {w:.2f}") for w in weights),
         )
+        seen = index.get((view.lora, phrase), [])
         edges = sorted(
             {
                 _bin(w, view.bin_width)
-                for r in records
+                for r, _t in seen
                 if stratum(r) in used and (w := _lora_weight(r, view.lora)) is not None
             }
         )
@@ -670,12 +675,11 @@ def triggers(records: list[Record], view: View) -> TriggerResult:
         position = {edge: i for i, edge in enumerate(columns)}
         row_index = {key: i for i, (key, _) in enumerate(matrix_rows)}
         tallies: dict[tuple, Tally] = {}
-        for record in records:
+        for record, state in seen:
             if stratum(record) not in used:
                 continue
             weight = _lora_weight(record, view.lora)
-            state = next((t for t in record.triggers if t[0] == view.lora and t[1] == phrase), None)
-            if weight is None or state is None or state[2] == "unknown":
+            if weight is None:
                 continue
             row = _emphasis_row(state[2], state[3])
             if row in row_index:
@@ -740,7 +744,8 @@ def select(records: list[Record], view: View, key: tuple) -> tuple[str, ...]:
                 r for r in scoped if (t := next((t for t in r.triggers if t[0] == name), None)) and t[2] == "unknown"
             ]
         else:
-            strata, _ = _trigger_strata(scoped, name, phrase)
+            index, _ = _trigger_index(scoped, name, phrase)
+            strata, _ = _trigger_strata(index.get((name, phrase), []), [])
             chosen = _compare(strata, ("trigger", name, phrase), view.min_samples)[1]
             picked = []
             for r in scoped:

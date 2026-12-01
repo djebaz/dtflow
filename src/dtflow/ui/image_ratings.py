@@ -68,6 +68,8 @@ def _editing_text(widget: QWidget | None) -> bool:
 class ImageRatings(QObject):
     """Serialize this window's rating reads and writes across Generate and Images."""
 
+    saved = Signal(str)  # every attached panel forwards its saved ratings here, whenever it was attached
+
     def __init__(self, window, runner, state):
         super().__init__(window)
         self.runner, self.state = runner, state
@@ -78,6 +80,7 @@ class ImageRatings(QObject):
 
     def attach(self, form):
         panel = RatingPanel(self, form)
+        panel.saved.connect(self.saved)
         self._panels.append(panel)
         return panel
 
