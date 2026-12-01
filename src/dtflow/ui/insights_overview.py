@@ -332,7 +332,13 @@ class InsightsOverview(QObject):
         maximum = RatingHistogram.common_maximum(f, q)
         self.hist_f.set_distribution(f, maximum, self.result.minimum)
         self.hist_q.set_distribution(q, maximum, self.result.minimum)
-        self.combination_weights.set_rows(combination_weights(setting) if setting else ())
+        self.combination_weights.set_rows(
+            (
+                (*row, poor)
+                for row, poor in zip(combination_weights(setting), setting.joint_poor_weights, strict=True)
+            )
+            if setting else ()
+        )
         self.widget.findChild(QWidget, "combinationWeightsHost").setVisible(setting is not None)
         if setting is None:
             self._label("combinationWeightsTitle", "Not enough ratings")

@@ -371,6 +371,7 @@ class CombinationWeights(QWidget):
         tokens = load_tokens()
         self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
         self._radius = int(tokens["size.radiusSm"].removesuffix("px"))
+        self._poor = QColor(tokens["color.error"])
         self._metric = QFont(self.font())
         self._metric.setPointSizeF(float(tokens["type.analyticsMetric"].removesuffix("pt")))
         self._metric.setWeight(QFont.Weight(int(tokens["type.weightEmphasis"])))
@@ -382,8 +383,16 @@ class CombinationWeights(QWidget):
             self._gutter * 2 + self.fontMetrics().height() + len(self.rows) * self._row_height()
         )
         self.setVisible(bool(self.rows))
-        self.setToolTip("\n".join(f"{name}: {lo:g}" if lo == hi else f"{name}: {lo:g}–{hi:g}"
-                                  for name, lo, hi in self.rows))
+        details = []
+        for name, lo, hi, poor in self.rows:
+            best = f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}"
+            bad = ", ".join(f"{value:g}" for value in poor) or "None found"
+            details.append(f"{name}: {best}\nPoor weights: {bad}")
+        self.setToolTip(
+            "\n\n".join(details)
+            + "\n\nRed: mean rating ≤2 stars with other LoRA weights unchanged. "
+            "Missing red markers do not mean every other weight is good."
+        )
         self.updateGeometry()
         self.update()
 
@@ -396,11 +405,12 @@ class CombinationWeights(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         colors, g = self.colors, self._gutter
-        low = min(0.0, math.floor(min(row[1] for row in self.rows) * 4) / 4)
-        high = max(1.5, math.ceil(max(row[2] for row in self.rows) * 4) / 4)
+        values = [value for _, lo, hi, poor in self.rows for value in (lo, hi, *poor)]
+        low = min(0.0, math.floor(min(values) * 4) / 4)
+        high = max(1.5, math.ceil(max(values) * 4) / 4)
         metric_width = max(
             QFontMetrics(self._metric).horizontalAdvance(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}")
-            for _, lo, hi in self.rows
+            for _, lo, hi, _ in self.rows
         ) + 2 * g
         right = self.width() - g
         axis_width = max(0, min(self.width() * 0.32, self.width() - metric_width - 12 * g))
@@ -421,7 +431,7 @@ class CombinationWeights(QWidget):
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{low:g}")
             painter.drawText(QRectF(axis_left, 0, axis_width, self.fontMetrics().height()),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{high:g}")
-        for i, (name, lo, hi) in enumerate(self.rows):
+        for i, (name, lo, hi, poor) in enumerate(self.rows):
             top = g + self.fontMetrics().height() + i * row_height
             y = top + row_height / 2
             painter.setFont(self.font())
@@ -435,11 +445,21 @@ class CombinationWeights(QWidget):
             if axis_width >= 6 * g:
                 painter.setPen(QPen(colors["borderStrong"], 1))
                 painter.drawLine(QPointF(x(low), y), QPointF(x(high), y))
+                def zone(first, last):
+                    extent = max(2 * g, x(last) - x(first))
+                    start = max(axis_left, min((x(first) + x(last) - extent) / 2, right - extent))
+                    return QRectF(start, y - 4, extent, 8)
+
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(colors["accent"])
-                extent = max(2 * g, x(hi) - x(lo))
-                start = max(axis_left, min((x(lo) + x(hi) - extent) / 2, right - extent))
-                painter.drawRoundedRect(QRectF(start, y - 4, extent, 8), self._radius, self._radius)
+                painter.drawRoundedRect(zone(lo, hi), self._radius, self._radius)
+                painter.setBrush(self._poor)
+                for value in poor:
+                    painter.drawRoundedRect(zone(value, value), self._radius, self._radius)
+                if any(lo <= value <= hi for value in poor):
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(colors["focus"], 1))
+                    painter.drawRoundedRect(zone(lo, hi).adjusted(-1, -1, 1, 1), self._radius, self._radius)
             painter.setPen(QPen(colors["border"], 1))
             painter.drawLine(QPointF(g, top + row_height), QPointF(right, top + row_height))
 

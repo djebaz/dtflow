@@ -53,6 +53,7 @@ class Setting:
     supported_values: int = 0
     weight_marks: tuple = ()
     poor_weight_runs: tuple = ()
+    joint_poor_weights: tuple = ()
 
     @property
     def key(self) -> tuple:
@@ -339,19 +340,34 @@ def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | 
             candidates.append(
                 Setting("combination", scoped, "", vectors, evidence(selected), (), row.note, len(anchors) > 1)
             )
-    return (
-        max(
-            candidates,
-            key=lambda r: (
-                r.evidence.score(metric, minimum),
-                r.evidence.support(metric),
-                len(r.values),
-                repr(r.values),
-            ),
-        )
-        if candidates
-        else None
+    if not candidates:
+        return None
+    chosen = max(
+        candidates,
+        key=lambda r: (
+            r.evidence.score(metric, minimum),
+            r.evidence.support(metric),
+            len(r.values),
+            repr(r.values),
+        ),
     )
+    # A red weight must belong to a poor joint vector differing from a
+    # selected observed vector in only that coordinate. Never attribute a
+    # multi-coordinate change to an individual LoRA.
+    selected_vectors = set(chosen.values)
+    fixed_contexts = [
+        {vector[:axis] + vector[axis + 1:] for vector in selected_vectors}
+        for axis in range(len(chosen.values[0]))
+    ]
+    poor = [set() for _ in fixed_contexts]
+    for vector, ev in supported:
+        if ev.score(metric, minimum) > 2:
+            continue
+        for axis, contexts in enumerate(fixed_contexts):
+            if vector[:axis] + vector[axis + 1:] in contexts:
+                poor[axis].add(vector[axis])
+    return replace(chosen, joint_poor_weights=tuple(tuple(sorted(values)) for values in poor))
+
 
 
 def overview(records: list[Record], view) -> Overview:

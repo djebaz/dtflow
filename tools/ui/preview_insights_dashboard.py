@@ -206,7 +206,7 @@ def populate(root):
                     (part.rsplit(" ", 1)[0], *(
                         (float(bounds[0]), float(bounds[-1]))
                         if (bounds := part.rsplit(" ", 1)[1].split("–")) else (0.0, 0.0)
-                    ))
+                    ), (0.25, 1.25))
                     for part in name.split(" + ")
                 )
             )
