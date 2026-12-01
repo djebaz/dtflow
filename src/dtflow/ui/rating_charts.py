@@ -124,7 +124,7 @@ class _Hit(QWidget):
 
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip:
-            found = self.hit(event.position())
+            found = self.hit(QPointF(event.pos()))  # QHelpEvent has pos(), not position()
             if found is not None and found[1]:
                 QToolTip.showText(event.globalPos(), found[1], self)
             else:
