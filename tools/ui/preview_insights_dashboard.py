@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6.QtCore import QFile, QIODevice, Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication, QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
@@ -59,6 +59,10 @@ def _poor(f, q):
     return f"{100 * poor_share(f):.1f}% / {100 * poor_share(q):.1f}%"
 
 
+def _best(f, q):
+    return f"{100 * f[5] / rated(f):.1f}% / {100 * q[5] / rated(q):.1f}%"
+
+
 def _widget(root, cls, name):
     child = root.findChild(cls, name)
     if child is None:
@@ -91,6 +95,9 @@ def _table(root, name, rows, selected=0):
             tone = {"Avg. F": "ratingFidelitySplit", "Avg. Q": "ratingQualitySplit"}.get(headers[j])
             if tone:
                 cell.setForeground(QBrush(QColor(tokens[f"color.{tone}"])))
+                font = cell.font()
+                font.setWeight(QFont.Weight(int(tokens["type.weightEmphasis"])))
+                cell.setFont(font)
             table.setItem(i, j, cell)
     table.verticalHeader().hide()
     header = table.horizontalHeader()
@@ -120,7 +127,8 @@ def _trend(root, host, points, title, band, dimensions=("Fidelity", "Quality")):
         line = Series(dimension, color)
         for row in points:
             x, counts = row[0], row[index]
-            line.points.append((x, mean(counts), rated(counts), False, ("preview", host, x), "Illustrative data"))
+            tip = f"{title} {x:g} · {dimension} {mean(counts):.2f} · n={rated(counts):,} (illustrative)"
+            line.points.append((x, mean(counts), rated(counts), False, ("preview", host, x), tip))
         series.append(line)
     xs = [row[0] for row in points]
     chart.set_data(series, xs)
@@ -149,7 +157,7 @@ def populate(root):
     _table(
         root,
         "weightEvidenceTable",
-        [(f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q)) for x, f, q in WEIGHTS],
+        [(f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q), _best(f, q)) for x, f, q in WEIGHTS],
         selected=4,
     )
     _table(
@@ -199,6 +207,7 @@ def populate(root):
     _label(root, "stepsSummary", "Supported observed steps: 20–28 · DPM++ 2M SDE")
     _trend(root, "stepTrendHost", STEPS, "Sampling steps", (20, 28))
     timing = _mount(root, "stepTimeHost", CallTimePlot())
+    timing.show_values = True
     timing.set_points(
         tuple(
             SimpleNamespace(

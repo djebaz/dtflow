@@ -426,6 +426,7 @@ class WeightPlot(_Hit):
         self.labels: list[str] = []
         self.width_step = 0.0
         self.axis_title = "LoRA weight"
+        self.show_counts = True
         self.empty = ""
         self.setMinimumHeight(320)
 
@@ -493,7 +494,7 @@ class WeightPlot(_Hit):
             )
             painter.setPen(QPen(colors["border"], 1))
         painter.setPen(colors["secondary"])
-        label_top = area.bottom() + 30  # below the quality count labels
+        label_top = area.bottom() + (30 if self.show_counts else 8)
         for x, text in zip(self.xs, self.labels, strict=False):
             painter.drawText(QRectF(self._x(x) - 40, label_top, 80, 16), Qt.AlignmentFlag.AlignCenter, text)
         for left, right in zip(self.xs, self.xs[1:], strict=False):
@@ -529,7 +530,7 @@ class WeightPlot(_Hit):
         # Rated counts per series: fidelity above its points, quality below, kept inside the widget.
         for index, series in enumerate(self.series):
             for x, mean, n, gap, _key, _tip in series.points:
-                if not gap and mean is not None:
+                if self.show_counts and not gap and mean is not None:
                     top = max(self._y(mean) - 24, 20.0) if index == 0 else min(self._y(mean) + 10, label_top - 16)
                     painter.setPen(series.color.lighter(150))
                     painter.drawText(QRectF(self._x(x) - 30, top, 60, 14), Qt.AlignmentFlag.AlignCenter, f"n={n:,}")
@@ -940,6 +941,7 @@ class CallTimePlot(_Hit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.points = ()
+        self.show_values = False
         self._gutter = int(_tokens()["size.workspaceGutter"].removesuffix("px"))
         self.setMinimumHeight(190)
 
@@ -950,8 +952,9 @@ class CallTimePlot(_Hit):
 
     def _area(self):
         line = self.fontMetrics().height()
-        left = self.fontMetrics().horizontalAdvance("000.0 s") + self._gutter
-        top = 2 * line + self._gutter
+        label = f"{self._maximum():.1f}"
+        left = self.fontMetrics().horizontalAdvance(label) + 2 * self._gutter
+        top = (3 if self.show_values else 2) * line + self._gutter
         bottom = 3 * line + self._gutter
         return QRectF(left, top, max(1, self.width() - left - 2 * self._gutter), max(1, self.height() - top - bottom))
 
@@ -1013,11 +1016,20 @@ class CallTimePlot(_Hit):
             painter.drawText(
                 QRectF(0, y - line / 2, area.left() - self._gutter, line),
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                f"{maximum * fraction:g}",
+                f"{maximum * fraction:.1f}".removesuffix(".0"),
             )
         previous_right = -1.0
+        value_right = -1.0
         for rect, point in self._bars():
             painter.fillRect(rect, colors["focus"] if self.current == point.key else colors["secondary"])
+            if self.show_values:
+                value = f"{point.evidence.duration:.1f}s"
+                value_width = painter.fontMetrics().horizontalAdvance(value) + self._gutter
+                value_rect = QRectF(rect.center().x() - value_width / 2, rect.top() - line, value_width, line)
+                if value_rect.left() > value_right and value_rect.right() <= self.width():
+                    painter.setPen(colors["text"])
+                    painter.drawText(value_rect, Qt.AlignmentFlag.AlignCenter, value)
+                    value_right = value_rect.right()
             label = f"{point.values[0]:g}"
             width = painter.fontMetrics().horizontalAdvance(label) + self._gutter
             label_rect = QRectF(rect.center().x() - width / 2, area.bottom() + 2, width, line)

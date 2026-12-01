@@ -433,7 +433,7 @@
 <property name="minimumSize">
 <size>
 <width>0</width>
-<height>300</height>
+<height>260</height>
 </size>
 </property>
 <layout class="QVBoxLayout" name="weightTrendHostLayout">
@@ -516,6 +516,11 @@
 <column>
 <property name="text">
 <string>Poor F / Q</string>
+</property>
+</column>
+<column>
+<property name="text">
+<string>5★ F / Q</string>
 </property>
 </column>
 </widget>
@@ -2043,7 +2048,7 @@
 <property name="minimumSize">
 <size>
 <width>0</width>
-<height>300</height>
+<height>260</height>
 </size>
 </property>
 <layout class="QVBoxLayout" name="stepTrendHostLayout">
@@ -2073,7 +2078,7 @@
 <property name="minimumSize">
 <size>
 <width>0</width>
-<height>300</height>
+<height>260</height>
 </size>
 </property>
 <layout class="QVBoxLayout" name="stepTimeHostLayout">
@@ -2353,7 +2358,7 @@
 <property name="minimumSize">
 <size>
 <width>0</width>
-<height>300</height>
+<height>260</height>
 </size>
 </property>
 <layout class="QVBoxLayout" name="guidanceFidelityHostLayout">
@@ -2383,7 +2388,7 @@
 <property name="minimumSize">
 <size>
 <width>0</width>
-<height>300</height>
+<height>260</height>
 </size>
 </property>
 <layout class="QVBoxLayout" name="guidanceQualityHostLayout">

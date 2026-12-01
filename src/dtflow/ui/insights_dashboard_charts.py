@@ -20,6 +20,13 @@ class RangeTrend(WeightPlot):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._band = None
+        self.show_counts = False
+        tokens = load_tokens()
+        self._gutter = int(tokens["size.workspaceGutter"].removesuffix("px"))
+        self._radius = int(tokens["size.radiusSm"].removesuffix("px"))
+        self.TOP = 36
+        self.BOTTOM = 48
+        self.setMinimumHeight(260)
 
     def set_band(self, bounds):
         self._band = bounds
@@ -37,6 +44,34 @@ class RangeTrend(WeightPlot):
                 painter.drawRect(QRectF(left, area.top(), right - left, area.height()))
                 painter.end()
         super().paintEvent(event)
+        if self._band is None or not self.xs:
+            return
+        low, high = self._band
+        if not min(self.xs) <= low < high <= max(self.xs):
+            return
+        painter = QPainter(self)
+        area = self._area()
+        text = f"Supported range: {low:g}–{high:g}"
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(text) + 2 * self._gutter
+        height = metrics.height() + self._gutter
+        if width > area.width() or height + self._gutter > area.height():
+            return
+        center = (self._x(low) + self._x(high)) / 2
+        left = max(area.left(), min(center - width / 2, area.right() - width))
+        rect = QRectF(left, area.bottom() - height - self._gutter, width, height)
+        # The persistent summary remains visible if the annotation would obscure data.
+        if any(
+            mean is not None and not gap and self._y(mean) >= rect.top() - self._gutter
+            for series in self.series
+            for _x, mean, _n, gap, _key, _tip in series.points
+        ):
+            return
+        painter.setBrush(self.colors["selection"])
+        painter.setPen(QPen(self.colors["selectionBorder"], 1))
+        painter.drawRoundedRect(rect, self._radius, self._radius)
+        painter.setPen(self.colors["text"])
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
 
 class RatingHistogram(QWidget):
