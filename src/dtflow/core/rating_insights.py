@@ -126,6 +126,7 @@ def _context_note(records: list[Record]) -> str:
     return " · ".join(
         (
             f"backend {records[0].backend}",
+            editing_text,
             "Sampler "
             + (next(iter(samplers)) if len(samplers) == 1 else f"mixed ({len(samplers)})" if samplers else "unknown"),
             numeric("steps", [r.steps for r in records]),
@@ -140,7 +141,6 @@ def _context_note(records: list[Record]) -> str:
             ),
             f"LoRA configurations {len(loras)}",
             f"advanced configurations {len(advanced)}",
-            editing_text,
         )
     )
 

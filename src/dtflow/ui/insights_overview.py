@@ -164,7 +164,10 @@ class InsightsOverview(QObject):
         )
 
     def render(self, result):
-        keep_lora, keep_sampler = self.lora.currentData(), self.sampler.currentData()
+        old_lora = self._choice(self.lora, self.result.weights) if self.result else None
+        old_sampler = self._choice(self.sampler, self.result.sampling) if self.result else None
+        keep_lora = old_lora.key if old_lora else None
+        keep_sampler = old_sampler.setting.key if old_sampler else None
         self.result = result
         self._setting = True
         empty = "Insufficient supported evidence for this criterion. Lower the minimum or choose an independent F/Q criterion."
@@ -199,8 +202,8 @@ class InsightsOverview(QObject):
         ):
             combo.clear()
             for row in rows:
-                combo.addItem(setting_label(row), row.key)
-            index = combo.findData(keep)
+                combo.addItem(setting_label(row))
+            index = next((i for i, row in enumerate(rows) if row.key == keep), -1)
             combo.setCurrentIndex(max(0, index))
             self.owner._widen(combo)
         self._setting = False
@@ -217,31 +220,36 @@ class InsightsOverview(QObject):
 
     def _selected_weight(self, key):
         if key is not None:
-            index = self.lora.findData(key)
+            index = next((i for i, row in enumerate(self.result.weights) if row.key == key), -1)
             if index >= 0:
                 self.lora.setCurrentIndex(index)
 
     def _selected_sampler(self, key):
         if key is not None:
-            index = self.sampler.findData(key)
+            index = next((i for i, row in enumerate(self.result.sampling) if row.setting.key == key), -1)
             if index >= 0:
                 self.sampler.setCurrentIndex(index)
 
     def _lora_detail(self, *_):
         if self._setting or self.result is None:
             return
-        setting = next((x for x in self.result.weights if x.key == self.lora.currentData()), None)
+        setting = self._choice(self.lora, self.result.weights)
         self._curve("weights", setting)
 
     def _sampler_detail(self, *_):
         if self._setting or self.result is None:
             return
-        sampler = next((x for x in self.result.sampling if x.setting.key == self.sampler.currentData()), None)
+        sampler = self._choice(self.sampler, self.result.sampling)
         self._curve("steps", sampler.steps if sampler else None)
         self._curve("guidance", sampler.guidance if sampler else None)
         timing_points = sampler.steps.points if sampler is not None and sampler.steps is not None else ()
         self.timing.set_points(timing_points)
         self.widget.findChild(QWidget, "stepsTimingHost").setVisible(bool(self.timing.points))
+
+    @staticmethod
+    def _choice(combo, rows):
+        index = combo.currentIndex()
+        return rows[index] if 0 <= index < len(rows) else None
 
     def _curve(self, name, setting):
         axis, plot, table, note = self.curves[name]
