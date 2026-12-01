@@ -66,7 +66,7 @@ def setting_label(setting):
 
 
 def _checkpoint(setting):
-    return _checkpoint(setting)
+    return setting.context[0].removesuffix(".ckpt").replace("_", " ")
 
 
 class InsightsOverview(QObject):
