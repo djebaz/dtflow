@@ -36,7 +36,7 @@ from dtflow.services.lora_naming import display_label
 from dtflow.services.catalogue import FAMILY_LABELS, FAMILY_ORDER, checkpoint_family
 from dtflow.services.rating_analysis import project_ratings, select_ratings, scan_ratings, scope_query
 from dtflow.ui.gallery_detail_preview import ASSETS
-from dtflow.ui.rating_charts import BarTable, Cell, Heatmap, Legend, Row, Series, WeightPlot, palette
+from dtflow.ui.rating_charts import BarTable, Cell, Heatmap, Legend, MeanScale, Row, Series, WeightPlot, palette
 
 TABS = (
     ("loras", "LoRAs", "layers"),
@@ -457,6 +457,7 @@ class RatingExplorer(QObject):
         left = self._card(
             "LoRA pair matrix",
             self._h_scroll(self.pairs),
+            MeanScale(),
             note="Pair cells count every saved output that contains both LoRAs, including larger combinations. The "
             "diagonal (Single) counts outputs with exactly that one LoRA. Dark cells: fewer rated outputs than the minimum.",
         )
@@ -487,6 +488,7 @@ class RatingExplorer(QObject):
         right = self._card(
             "Term × weight",
             self._h_scroll(self.term_matrix),
+            MeanScale(),
             note="Mean rating of outputs containing the term, by weight of the selected LoRA.",
         )
         body = QHBoxLayout()
@@ -514,7 +516,7 @@ class RatingExplorer(QObject):
             "checkpoint (and the selected LoRA); unknown metadata is its own row and is never counted as absent. Only an "
             "explicit (phrase:number) weight is classified as emphasis; other syntax stays unclassified.",
         )
-        right = self._card("Emphasis × weight", self._h_scroll(self.emphasis_matrix))
+        right = self._card("Emphasis × weight", self._h_scroll(self.emphasis_matrix), MeanScale())
         body = QHBoxLayout()
         body.addWidget(left, 3)
         body.addWidget(right, 2)

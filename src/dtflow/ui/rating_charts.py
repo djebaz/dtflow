@@ -33,8 +33,10 @@ def level_colors(colors: dict[str, QColor]) -> list[QColor]:
     return [colors["accent"], colors["ratingLowMid"], colors["ratingMid"], colors["ratingHighMid"], colors["runStart"]]
 
 
-ADHERENCE_SHADES = ("#364958", "#466078", "#286395", "#165B98", "#0068B8")  # 1★ … 5★, blue family
-QUALITY_SHADES = ("#493B58", "#5D4B76", "#604295", "#5B32AC", "#6F3BD6")  # 1★ … 5★, purple family
+def shades(kind: str) -> tuple[QColor, ...]:
+    """1★ … 5★ shades of a rating dimension from the theme tokens: ``Adherence`` (blue) or ``Quality`` (purple)."""
+    tokens = load_tokens()
+    return tuple(QColor(tokens[f"color.rating{kind}{level}"]) for level in range(1, 6))
 
 
 def mean_color(colors: dict[str, QColor], value: float) -> QColor:
@@ -54,7 +56,7 @@ def _text_on(color: QColor) -> QColor:
     return QColor("#ffffff") if color.lightness() < 170 else QColor("#1f1f1f")
 
 
-def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, shades=ADHERENCE_SHADES) -> None:
+def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey: bool, kind: str = "Adherence") -> None:
     """Normalized five-level stacked bar of rated outputs; neutral grey when the sample is insufficient."""
     total = sum(counts[1:])
     painter.setPen(Qt.PenStyle.NoPen)
@@ -62,7 +64,7 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         painter.setBrush(colors["border"])
         painter.drawRoundedRect(rect, 2, 2)
         return
-    stops = [QColor(code) for code in shades]
+    stops = shades(kind)
     x = rect.left()
     for level in (1, 2, 3, 4, 5):
         width = rect.width() * counts[level] / total
@@ -72,9 +74,10 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
         painter.setBrush(shade)
         painter.drawRect(QRectF(x, rect.top(), width, rect.height()))
         x += width
-        if x < rect.right() - 1:  # thin dimmed separator between segments
+        if x < rect.right() - 1:  # dimmed separator; stronger between poor (1-2★) and the rest
             painter.setBrush(shade.darker(160))
-            painter.drawRect(QRectF(x - 0.5, rect.top(), 1.0, rect.height()))
+            thick = 2.0 if level == 2 else 1.0
+            painter.drawRect(QRectF(x - thick / 2, rect.top(), thick, rect.height()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,16 +278,16 @@ class BarTable(_Hit):
 
     def _bars(self, painter, area, cell) -> None:
         painter.setPen(self.colors["secondary"])
-        for offset, letter, counts, grey, shades in (
-            (9, "A", cell.a, cell.grey, ADHERENCE_SHADES),
-            (25, "Q", cell.q, cell.grey_q, QUALITY_SHADES),
+        for offset, letter, counts, grey, kind in (
+            (9, "A", cell.a, cell.grey, "Adherence"),
+            (25, "Q", cell.q, cell.grey_q, "Quality"),
         ):
-            painter.setPen(self.colors["secondary"])
+            painter.setPen(shades(kind)[4].lighter(150))  # the dimension's own colour, lightened to read on dark
             painter.drawText(
                 QRectF(area.left(), area.top() + offset - 3, 12, 14), Qt.AlignmentFlag.AlignVCenter, letter
             )
             bar = QRectF(area.left() + 14, area.top() + offset, max(10.0, area.width() - 14), 10)
-            paint_distribution(painter, bar, counts or (0,) * 6, self.colors, grey=grey, shades=shades)
+            paint_distribution(painter, bar, counts or (0,) * 6, self.colors, grey=grey, kind=kind)
 
 
 class Heatmap(_Hit):
@@ -524,23 +527,48 @@ class WeightPlot(_Hit):
 
 
 class Legend(QWidget):
-    """The rating sequence key: 5★ (highest) to 1★ (lowest) beside the five bar colours."""
+    """The rating key: A (blue) and Q (purple) swatches for 5★ (highest) down to 1★ (lowest)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.colors = palette()
-        self.setMinimumSize(150, 96)
+        self.setMinimumSize(150, 116)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        adherence, quality = shades("Adherence"), shades("Quality")
+        for x, letter, tint in ((2, "A", adherence[4]), (20, "Q", quality[4])):
+            painter.setPen(tint.lighter(150))
+            painter.drawText(QRectF(x, 0, 16, 14), Qt.AlignmentFlag.AlignCenter, letter)
+        labels = {5: "5★ (highest)", 4: "4★", 3: "3★", 2: "2★", 1: "1★ (lowest)"}
+        for index, level in enumerate((5, 4, 3, 2, 1)):
+            y = 20 + index * 18
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(adherence[level - 1])
+            painter.drawRoundedRect(QRectF(2, y + 2, 14, 10), 2, 2)
+            painter.setBrush(quality[level - 1])
+            painter.drawRoundedRect(QRectF(20, y + 2, 14, 10), 2, 2)
+            painter.setPen(self.colors["text"])
+            painter.drawText(QRectF(42, y, 112, 14), Qt.AlignmentFlag.AlignVCenter, labels[level])
+
+
+class MeanScale(QWidget):
+    """The heatmap key: the mean-rating gradient from 1★ to 5★ (heatmaps do not use the bar palettes)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.colors = palette()
+        self.setFixedHeight(34)
+        self.setMinimumWidth(180)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setPen(Qt.PenStyle.NoPen)
-        labels = {5: "5★ (highest)", 4: "4★", 3: "3★", 2: "2★", 1: "1★ (lowest)"}
-        for index, level in enumerate((5, 4, 3, 2, 1)):
-            y = 2 + index * 18
-            painter.setBrush(QColor(ADHERENCE_SHADES[level - 1]))
-            painter.drawRoundedRect(QRectF(2, y + 2, 14, 10), 2, 2)
-            painter.setBrush(QColor(QUALITY_SHADES[level - 1]))
-            painter.drawRoundedRect(QRectF(20, y + 2, 14, 10), 2, 2)
-            painter.setPen(self.colors["text"])
-            painter.drawText(QRectF(42, y, 112, 14), Qt.AlignmentFlag.AlignVCenter, labels[level])
-            painter.setPen(Qt.PenStyle.NoPen)
+        left, width = 2.0, max(10.0, min(self.width() - 4.0, 240.0))
+        steps = 40
+        for step in range(steps):
+            painter.setBrush(mean_color(self.colors, 1.0 + 4.0 * step / (steps - 1)))
+            painter.drawRect(QRectF(left + width * step / steps, 2, width / steps + 1, 10))
+        painter.setPen(self.colors["secondary"])
+        painter.drawText(QRectF(left, 14, 120, 16), Qt.AlignmentFlag.AlignLeft, "1★ mean")
+        painter.drawText(QRectF(left + width - 120, 14, 120, 16), Qt.AlignmentFlag.AlignRight, "5★ mean")
