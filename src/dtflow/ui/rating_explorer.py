@@ -4,7 +4,7 @@ from datetime import datetime
 from threading import Event
 
 from PySide6.QtCore import QEvent, QObject, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -111,6 +111,32 @@ class _FitScroll(QScrollArea):
         if widget is not None:
             bar = self.horizontalScrollBar().sizeHint().height()
             self.setFixedHeight(max(widget.minimumSize().height(), widget.sizeHint().height(), 120) + bar + 2)
+
+
+class _Overlay(QWidget):
+    """Dimmed cover over the results with one centered button, shown until an analysis exists."""
+
+    def __init__(self, host: QWidget, button: QPushButton) -> None:
+        super().__init__(host)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        column = QVBoxLayout(self)
+        column.addStretch(1)
+        column.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
+        column.addStretch(1)
+        host.installEventFilter(self)
+        self.setGeometry(host.rect())
+        self.raise_()
+
+    def eventFilter(self, watched, event):
+        if watched is self.parentWidget() and event.type() == QEvent.Type.Resize:
+            self.setGeometry(self.parentWidget().rect())
+        return super().eventFilter(watched, event)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        color = QColor(self.palette().window().color())
+        color.setAlpha(205)
+        painter.fillRect(self.rect(), color)
 
 
 class RatingExplorer(QObject):
@@ -225,6 +251,12 @@ class RatingExplorer(QObject):
 
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
+        self.first = QPushButton("Analyze first")
+        self.first.setProperty("role", "primary")
+        self.first.setMinimumWidth(160)
+        self.first.setFixedHeight(34)
+        self.first.clicked.connect(self.start)
+        self.overlay = _Overlay(self.pages, self.first)
         self.page = {}
         for key, _text, _icon in TABS:
             self.page[key] = getattr(self, f"_page_{key}")()
@@ -268,6 +300,7 @@ class RatingExplorer(QObject):
         self.timer.setInterval(250)
         self.timer.timeout.connect(self._reproject)
         self.minimum.valueChanged.connect(lambda _=0: self.timer.start())
+        QTimer.singleShot(0, self._sync_overlay)  # after the pages exist, so the cover is above them
 
     @staticmethod
     def _row(layout) -> QWidget:
@@ -571,6 +604,10 @@ class RatingExplorer(QObject):
         if not self._setting and self.scan is not None:
             self.mark_stale("The scope changed after this analysis. Click Analyze to read it again.")
 
+    def _sync_overlay(self) -> None:
+        self.overlay.setVisible(self.scan is None and not self._scanning)
+        self.overlay.raise_()
+
     def mark_stale(self, reason: str) -> None:
         if self.scan is None:
             return
@@ -616,6 +653,7 @@ class RatingExplorer(QObject):
             if part
         )
         self.analyze.setEnabled(False)
+        self._sync_overlay()
         self.cancel.setVisible(True)
         self.bar.setRange(0, 0)
         self.bar.setVisible(True)
@@ -628,10 +666,12 @@ class RatingExplorer(QObject):
             self.analyze.setEnabled(True)
             self.cancel.setVisible(False)
             self.bar.setVisible(False)
+            self._sync_overlay()
             if error is not None:
                 self.info.setText("Analysis unavailable. No complete result was produced; click Analyze to retry.")
                 return
             self.scan, self.scan_models, self.stale = scan, models, ""
+            self._sync_overlay()
             self.as_of = datetime.now().astimezone().strftime("%H:%M")
             self._fill_loras()
             self._sync_info()
@@ -646,6 +686,7 @@ class RatingExplorer(QObject):
         self.analyze.setEnabled(True)
         self.cancel.setVisible(False)
         self.bar.setVisible(False)
+        self._sync_overlay()
         self._sync_info("Cancelled. " if self.scan is not None else "")
         if self.scan is None:
             self.info.setText("Cancelled. Click Analyze to start again.")
