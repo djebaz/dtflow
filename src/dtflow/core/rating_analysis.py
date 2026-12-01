@@ -450,8 +450,8 @@ def pairs(records: list[Record], view: View) -> PairResult:
 
 
 def stratum(record: Record) -> tuple[str, tuple[str, ...]]:
-    """Same checkpoint and same LoRA set: the only outputs a with/without comparison may pool."""
-    return record.model, names(record)
+    """The checkpoint: the only outputs a with/without comparison may pool. A selected LoRA is already the scope."""
+    return record.model
 
 
 def _compare(strata: dict, key: tuple, minimum: int) -> tuple[Comparison, set]:

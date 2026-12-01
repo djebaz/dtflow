@@ -479,7 +479,7 @@ class RatingExplorer(QObject):
         left = self._card(
             "Prompt terms",
             self.term_table,
-            note="Each term is compared only inside the same checkpoint and LoRA set, then pooled across the sets "
+            note="Each term is compared only inside the same checkpoint (and the selected LoRA), then pooled across the checkpoints "
             "where both sides have at least the minimum rated outputs. Dark rows: no comparison possible. "
             "Counts of the compared sets are added together unweighted, so a term concentrated in one set weighs more there. "
             "Terms appear with a rating pattern; they do not cause it.",
@@ -511,7 +511,7 @@ class RatingExplorer(QObject):
             QLabel("Emphasis (explicit weight)"),
             self.emphasis_table,
             note="Trigger words are the LoRA's current metadata. Present and absent are compared inside the same "
-            "checkpoint and LoRA set; unknown metadata is its own row and is never counted as absent. Only an "
+            "checkpoint (and the selected LoRA); unknown metadata is its own row and is never counted as absent. Only an "
             "explicit (phrase:number) weight is classified as emphasis; other syntax stays unclassified.",
         )
         right = self._card("Emphasis × weight", self._h_scroll(self.emphasis_matrix))
@@ -1045,7 +1045,7 @@ class RatingExplorer(QObject):
             Cell(delta, grey=not comparison.comparable),
         )
         tip = (
-            f"{title}\nSets compared (same checkpoint and LoRA set, both sides at least {view.min_samples} rated): "
+            f"{title}\nSets compared (same checkpoint and selected LoRA, both sides at least {view.min_samples} rated): "
             f"{comparison.used} of {comparison.strata}.\n"
             f"With term: {_rated_text(comparison.with_)} · Without: {_rated_text(comparison.without)}"
             + ("\nAdherence has no set with enough rated outputs on both sides." if not comparison.ok_a else "")
