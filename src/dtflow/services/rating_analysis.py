@@ -47,8 +47,7 @@ def _analyze(state, query, mode, cancelled):
             request = json.loads(row["request_json"])
             assets = request.get("prepared_assets", []) if isinstance(request, dict) else []
             for asset in assets if isinstance(assets, list) else []:
-                if (isinstance(asset, dict) and isinstance(asset.get("sha256"), str)
-                        and type(asset.get("size")) is int):
+                if isinstance(asset, dict) and isinstance(asset.get("sha256"), str) and type(asset.get("size")) is int:
                     contents.add((asset["sha256"], asset["size"]))
         try:
             # Unknown or unbound names never borrow another file's trigger words.
@@ -75,7 +74,9 @@ def _analyze(state, query, mode, cancelled):
         effective = metadata.get("effective_configuration")
         effective = effective if isinstance(effective, dict) else {}
         artifacts = metadata.get("artifacts", [])
-        output = next((x.get("metadata", {}) for x in artifacts if isinstance(x, dict) and x.get("path") == row["path"]), {})
+        output = next(
+            (x.get("metadata", {}) for x in artifacts if isinstance(x, dict) and x.get("path") == row["path"]), {}
+        )
         output = output if isinstance(output, dict) else {}
         keys = comparison_keys(safe_metadata(request), effective, output, mode, triggers)
         new_keys = set(keys) - groups.keys()

@@ -65,6 +65,7 @@ def read_lora_trigger_metadata(directory: Path, contents: tuple[tuple[str, int],
                     result[digest, size] = words
     return result
 
+
 if TYPE_CHECKING:
     from dtflow.services.lora_naming import LoraPrepareMetadata
 

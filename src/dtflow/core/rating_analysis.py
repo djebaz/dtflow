@@ -128,8 +128,7 @@ def comparison_keys(request: dict, effective: dict, output: dict, mode: str, tri
                 result.append(f"{name} · [{low:g}, {low + 0.25:g})")
         else:
             bound = [
-                x for x in request.get("prepared_assets", [])
-                if isinstance(x, dict) and x.get("identifier") == name
+                x for x in request.get("prepared_assets", []) if isinstance(x, dict) and x.get("identifier") == name
             ]
             words = triggers.get((bound[0].get("sha256"), bound[0].get("size"))) if len(bound) == 1 else None
             result.append(f"{name} · {trigger_use(request.get('prompt'), words)}")
