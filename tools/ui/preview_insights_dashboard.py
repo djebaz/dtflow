@@ -212,10 +212,7 @@ def populate(root):
     _table(
         root,
         "guidanceEvidenceTable",
-        [
-            (f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q), "5.1 s")
-            for x, f, q in GUIDANCE
-        ],
+        [(f"{x:g}", _counts(f, q), _number(f), _number(q), _poor(f, q), "5.1 s") for x, f, q in GUIDANCE],
         selected=4,
     )
     _distributions(root, "guidanceDistributionHost", [(f"{x:g}", f, q) for x, f, q in GUIDANCE], "CFG")
