@@ -86,7 +86,7 @@ def paint_distribution(painter: QPainter, rect: QRectF, counts, colors, *, grey:
             separators.append((x, QColor(colors["text"]) if grey else _soft(stops[4])))
     for edge, tone in separators:  # drawn last so the next segment never covers them
         painter.setBrush(tone)
-        painter.drawRect(QRectF(round(edge) - 0.5, rect.top(), 1.0, rect.height()))
+        painter.drawRect(QRectF(round(edge) - 1.0, rect.top(), 2.0, rect.height()))
 
 
 @dataclass(frozen=True, slots=True)
