@@ -15,7 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication, QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
-from dtflow.core.rating_analysis import mean, poor_share, rated
+from dtflow.core.rating_analysis import mean, rated
 from dtflow.core.rating_insights import size_band_label, size_group
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
@@ -60,19 +60,24 @@ GUIDANCE = tuple((x, f, q) for x, (_, f, q) in zip((2, 2.5, 3, 4, 5, 6, 7), WEIG
 
 
 def _number(counts):
-    return f"{mean(counts):.2f}"
+    # Like the app: a dimension below the minimum rated sample shows no mean.
+    return f"{mean(counts):.2f}" if rated(counts) >= MINIMUM else "—"
 
 
 def _counts(f, q):
     return f"{rated(f):,} / {rated(q):,}"
 
 
+def _share(counts, value):
+    return f"{100 * value / rated(counts):.1f}%" if rated(counts) >= MINIMUM else "—"
+
+
 def _poor(f, q):
-    return f"{100 * poor_share(f):.1f}% / {100 * poor_share(q):.1f}%"
+    return f"{_share(f, f[1] + f[2])} / {_share(q, q[1] + q[2])}"
 
 
 def _best(f, q):
-    return f"{100 * f[5] / rated(f):.1f}% / {100 * q[5] / rated(q):.1f}%"
+    return f"{_share(f, f[5])} / {_share(q, q[5])}"
 
 
 def _widget(root, cls, name):
@@ -140,7 +145,7 @@ def _trend(root, host, points, title, band, dimensions=("Fidelity", "Quality")):
         for row in points:
             x, counts = row[0], row[index]
             n = rated(counts)
-            tip = f"{title} {x:g} · {dimension} {mean(counts):.2f} · n={n:,} (illustrative)"
+            tip = f"{title} {x:g} · {dimension} {_number(counts)} · n={n:,} (illustrative)"
             line.points.append((x, mean(counts) if n else None, n, n == 0, ("preview", host, x), tip))
         series.append(line)
     chart.configure(title, band, MINIMUM)
@@ -259,9 +264,9 @@ def populate(root, sparse=False):
         for label, (name, _, _, f, q) in zip(labels, RESOLUTIONS, strict=True)
     )
     resolution_means = _mount(root, "resolutionMeanHost", ResolutionMeans())
-    resolution_means.configure(("Image size group", "Mean rating · 1–5"), (2, 5))
+    resolution_means.configure(("Image size group", "Mean rating · 1–5"), (4, 5))
     resolution_dist = _mount(root, "resolutionDistributionHost", ResolutionDistribution())
-    resolution_dist.configure(("Image size group", ""), (2, 5))
+    resolution_dist.configure(("Image size group", ""), (4, 5))
     for chart in (resolution_means, resolution_dist):
         chart.set_sizes(sizes)
         chart.set_rows(resolution_rows)

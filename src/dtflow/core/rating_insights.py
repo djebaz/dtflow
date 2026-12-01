@@ -62,6 +62,7 @@ class Setting:
     joint_poor_weights: tuple = ()
     joint_weight_set_count: int = 0
     sizes: tuple = ()  # resolution groups: the most frequent exact (width, height, images)
+    size_count: int = 0  # resolution groups: distinct exact sizes, including those beyond `sizes`
     mean_pixels: float = 0.0  # resolution groups: mean pixel count of the group's images
 
     @property
@@ -172,16 +173,22 @@ def size_group(width: int, height: int) -> tuple[str, int]:
     if abs(ratio * near[1] / near[0] - 1) <= RATIO_TOLERANCE:
         label = f"{near[0]}:{near[1]}"
     else:
-        label = f"{ratio:.2f}:1"
+        label = f"≈{ratio:.2f}:1"
     return label, sum(width * height / 1e6 >= cut for cut in SIZE_CUTS_MP)
+
+
+def ratio_value(label: str) -> float:
+    """Width over height of a ratio label from `size_group`."""
+    wide, high = label.removeprefix("≈").split(":")
+    return float(wide) / float(high)
 
 
 def size_band_label(band: int) -> str:
     low, high = SIZE_CUTS_MP[0], SIZE_CUTS_MP[-1]
     span = (
-        f"under {low:g} MP"
+        f"<{low:g} MP"
         if band == 0
-        else f"above {high:g} MP"
+        else f">{high:g} MP"
         if band == len(SIZE_CUTS_MP)
         else f"{SIZE_CUTS_MP[band - 1]:g}–{SIZE_CUTS_MP[band]:g} MP"
     )
@@ -466,6 +473,7 @@ def overview(records: list[Record], view) -> Overview:
                     (group,),
                     evidence([r for _, items in parts for r in items]),
                     sizes=tuple(sizes[:8]),
+                    size_count=len(sizes),
                     mean_pixels=sum(w * h * n for w, h, n in sizes) / images,
                 )
             )

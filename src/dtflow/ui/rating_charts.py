@@ -200,8 +200,7 @@ class _Hit(QWidget):
             if keys[index] == self.current:  # at an end: leave the key to the page, which scrolls
                 event.ignore()
                 return
-            self.current = keys[index]
-            self.update()
+            self.select(keys[index])
             self._reveal()
             self.selected.emit(self.current)
         elif keys and self.current is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -212,8 +211,7 @@ class _Hit(QWidget):
     def mousePressEvent(self, event):
         found = self.hit(event.position())
         if found is not None and found[0] is not None:
-            self.current = found[0]
-            self.update()
+            self.select(found[0])
             self.selected.emit(found[0])
 
     def mouseDoubleClickEvent(self, event):

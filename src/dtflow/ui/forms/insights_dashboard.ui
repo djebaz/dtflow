@@ -885,7 +885,7 @@
 <string>analyticsTable</string>
 </property>
 <property name="wordWrap">
-<bool>false</bool>
+<bool>true</bool>
 </property>
 <property name="verticalScrollBarPolicy">
 <enum>Qt::ScrollBarAlwaysOff</enum>
@@ -1449,6 +1449,28 @@
 </widget>
 </item>
 </layout>
+</widget>
+</item>
+<item>
+<widget class="QLabel" name="resolutionSelected">
+<property name="sizePolicy">
+<sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+<horstretch>0</horstretch>
+<verstretch>0</verstretch>
+</sizepolicy>
+</property>
+<property name="visible">
+<bool>false</bool>
+</property>
+<property name="textRole" stdset="0">
+<string>supporting</string>
+</property>
+<property name="wordWrap">
+<bool>true</bool>
+</property>
+<property name="textFormat">
+<enum>Qt::PlainText</enum>
+</property>
 </widget>
 </item>
 <item>

@@ -116,11 +116,12 @@ class RangeTrend(WeightPlot):
 
     def _legend_items(self):
         items = [(_line_swatch(s.marker, s.color), s.name) for s in self.series]
-        items.append((None, "Larger = more ratings"))
-        if any(point[2] < self.minimum for s in self.series for point in s.points if point[1] is not None):
-            items.append((_dot_swatch(self.colors["secondary"], hollow=True), f"Under {self.minimum} ratings"))
+        # The band note comes first: it is dropped last when the row is narrow, and the band is unexplained without it.
         if self._band_rect(self._area()) is not None:
             items.append((_zone_swatch(self._band_fill), f"Within {TOLERANCE:.2f}★ of best"))
+        if any(point[2] < self.minimum for s in self.series for point in s.points if point[1] is not None):
+            items.append((_dot_swatch(self.colors["secondary"], hollow=True), f"Under {self.minimum} ratings"))
+        items.append((None, "Larger = more ratings"))
         return items
 
     def _paint_frame(self, painter, area, rows):
@@ -149,8 +150,9 @@ class RangeTrend(WeightPlot):
         line = metrics.height()
         painter.setPen(colors["secondary"])
         right = -1.0
+        slot = metrics.horizontalAdvance("n=0000/0000")  # one thinning rule, so paired plots show the same ticks
         for x, label, note in zip(self.xs, self.labels, self._notes(), strict=True):
-            width = max(metrics.horizontalAdvance(label), metrics.horizontalAdvance(note)) + g
+            width = max(metrics.horizontalAdvance(label), metrics.horizontalAdvance(note), slot) + g
             left = self._x(x) - width / 2
             if left <= right:
                 continue

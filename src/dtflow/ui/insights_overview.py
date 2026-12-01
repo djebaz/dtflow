@@ -9,7 +9,7 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
-from dtflow.core.rating_insights import SIZE_BANDS, TOLERANCE, size_band_label
+from dtflow.core.rating_insights import SIZE_BANDS, TOLERANCE, ratio_value, size_band_label
 from dtflow.services.lora_naming import display_label
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
@@ -59,10 +59,14 @@ def setting_label(setting):
         value = values[0]
     else:
         value = f"{feature.capitalize()} {_range(values)}"
-    checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+    checkpoint = _checkpoint(setting)
     if feature in ("weight", "combination"):
         return f"{value} · {checkpoint} · {setting.context[2]}"
     return f"{checkpoint} · {setting.context[2]} · {value}"
+
+
+def _checkpoint(setting):
+    return _checkpoint(setting)
 
 
 class InsightsOverview(QObject):
@@ -76,6 +80,7 @@ class InsightsOverview(QObject):
         self.result = None
         self._setting = False
         self._objects = {}
+        self._resolution_text = {}
         source = QFile(str(Path(__file__).with_name("forms") / "insights_dashboard.ui"))
         if not source.open(QIODevice.OpenModeFlag.ReadOnly):
             raise OSError("Cannot open Insights dashboard")
@@ -103,9 +108,9 @@ class InsightsOverview(QObject):
         self.hist_f = self._mount("combinationFidelityHost", RatingHistogram("Fidelity"), False)
         self.hist_q = self._mount("combinationQualityHost", RatingHistogram("Quality"), False)
         self.res_means = self._mount("resolutionMeanHost", ResolutionMeans())
-        self.res_means.configure(("Image size group", "Mean rating · 1–5"), (2, 5))
+        self.res_means.configure(("Image size group", "Mean rating · 1–5"), (4, 5))
         self.res_dist = self._mount("resolutionDistributionHost", ResolutionDistribution())
-        self.res_dist.configure(("Image size group", ""), (2, 5))
+        self.res_dist.configure(("Image size group", ""), (4, 5))
         self.cfg_table = self._mount("guidanceDistributionHost", DistributionTable())
         self.cfg_table.configure(("CFG", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (2, 3, 2, 2, 7))
         self.cfg_range = self._mount("guidanceRangeDistributionHost", DistributionTable())
@@ -116,6 +121,8 @@ class InsightsOverview(QObject):
             table = self.widget.findChild(QTableWidget, name)
             self.tables[name] = table
             self.table_keys[name] = ()
+            if table.wordWrap():  # names wrap, so a window resize changes the row heights
+                table.horizontalHeader().sectionResized.connect(lambda *_, name=name: self._fit_table(name))
             table.currentCellChanged.connect(
                 lambda row, _col, _old_row, _old_col, name=name: self._table_selected(name, row)
             )
@@ -136,6 +143,7 @@ class InsightsOverview(QObject):
             self.cfg_range,
         ):
             chart.selected.connect(self._clear_table_selection)
+            chart.selected.connect(self._resolution_selected)
         for name in (
             "weightTrendHost",
             "stepTrendHost",
@@ -178,6 +186,12 @@ class InsightsOverview(QObject):
     def _counts(ev):
         return f"{rated(ev.group.f):,} / {rated(ev.group.q):,}"
 
+    @staticmethod
+    def _sizes_text(setting):
+        text = ", ".join(f"{w}×{h} ×{n:,}" for w, h, n in setting.sizes)
+        more = setting.size_count - len(setting.sizes)
+        return text + (f" +{more} more sizes" if more > 0 else "")
+
     def _tip(self, setting):
         ev = setting.evidence
         return (
@@ -191,11 +205,7 @@ class InsightsOverview(QObject):
                 if setting.feature == "combination"
                 else ""
             )
-            + (
-                "\nGrouped sizes: " + ", ".join(f"{w}×{h} ×{n:,}" for w, h, n in setting.sizes)
-                if setting.feature == "resolution"
-                else ""
-            )
+            + ("\nGrouped sizes: " + self._sizes_text(setting) if setting.feature == "resolution" else "")
         )
 
     def _table(self, name, rows):
@@ -220,20 +230,33 @@ class InsightsOverview(QObject):
                         font.setWeight(QFont.Weight(int(self.tokens["type.weightEmphasis"])))
                         item.setFont(font)
                     table.setItem(i, j, item)
+            # The first column (names) takes the slack; count and mean columns never clip their headers.
             header = table.horizontalHeader()
-            header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-            if name in ("combinationRankingTable", "samplerRankingTable"):
-                header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-                header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-            table.resizeRowsToContents()
-            gutter = int(self.tokens["size.workspaceGutter"].removesuffix("px"))
-            height = header.sizeHint().height() + sum(table.rowHeight(i) for i in range(len(rows))) + 2 * gutter
-            table.setFixedHeight(height)
+            header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            self._fit_table(name)
             table.setVisible(bool(rows))
             table.clearSelection()
             table.setCurrentItem(None)
         finally:
             table.blockSignals(blocked)
+
+    def _fit_table(self, name):
+        """Row heights follow the (wrapping) cell text at the current width; the table shows all its rows."""
+        table = self.tables[name]
+        table.resizeRowsToContents()
+        gutter = int(self.tokens["size.workspaceGutter"].removesuffix("px"))
+        rows = len(self.table_keys[name])
+        table.setFixedHeight(
+            table.horizontalHeader().sizeHint().height() + sum(table.rowHeight(i) for i in range(rows)) + 2 * gutter
+        )
+
+    def _resolution_selected(self, key):
+        """Visible path to the exact sizes of the selected resolution group (no hover needed)."""
+        text = self._resolution_text.get(key, "")
+        label = self._find(QLabel, "resolutionSelected")
+        label.setText(text)
+        label.setVisible(bool(text))
 
     def _clear_table_selection(self, *_):
         for table in self.tables.values():
@@ -270,7 +293,7 @@ class InsightsOverview(QObject):
         loras = " + ".join(
             f"{name} {lo:g}" if lo == hi else f"{name} {lo:g}–{hi:g}" for name, lo, hi in combination_weights(setting)
         )
-        checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+        checkpoint = _checkpoint(setting)
         return f"{index}. {loras}\n{checkpoint} · {setting.context[2]}"
 
     def _dist_row(self, setting, label, ev=None, key=None):
@@ -340,29 +363,33 @@ class InsightsOverview(QObject):
                 table.blockSignals(blocked)
             distributions = []
             sizes = []
+            self._resolution_text = {}
+            multiple = len({s.context[0] for s in result.resolutions}) > 1
             for s in result.resolutions:
                 ratio, band = s.values[0]
-                label = f"{ratio} · {size_band_label(band)} · {s.context[0]}"
-                ev = s.evidence
+                label = f"{ratio} · {size_band_label(band)}" + (f" · {_checkpoint(s)}" if multiple else "")
                 distributions.append(self._dist_row(s, label))
-                aspect = float(ratio.split(":")[0]) / float(ratio.split(":")[1])
-                # Glyph: the group's ratio at its mean pixel count.
+                self._resolution_text[s.key] = f"Selected: {label} (grouped) · exact sizes: {self._sizes_text(s)}"
+                aspect = ratio_value(ratio)
+                # Glyph: the group's ratio at its mean pixel count; hollow when the ranking dimension is too thin.
                 sizes.append(
                     (
                         math.sqrt(s.mean_pixels * aspect),
                         math.sqrt(s.mean_pixels / aspect),
-                        min(rated(ev.group.f), rated(ev.group.q)) < self.result.minimum,
+                        s.evidence.support(result.metric) < result.minimum,
                     )
                 )
             for chart in (self.res_means, self.res_dist):
                 chart.set_sizes(sizes)
                 chart.set_rows(tuple(distributions), "No observed resolutions")
+            self._resolution_selected(None)
             best = next(
                 (s for s in result.resolutions if s.evidence.score(result.metric, result.minimum) is not None), None
             )
             self._label(
                 "resolutionSummary",
                 f"Best group: {best.values[0][0]} · {SIZE_BANDS[best.values[0][1]].lower()}"
+                + (f" · {_checkpoint(best)}" if multiple else "")
                 if best
                 else "Not enough ratings",
             )
@@ -428,7 +455,7 @@ class InsightsOverview(QObject):
             return
         index = next(i for i, row in enumerate(self.result.combinations, 1) if row.key == setting.key)
         ev = setting.evidence
-        checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+        checkpoint = _checkpoint(setting)
         self._label(
             "combinationWeightsTitle",
             f"Combination #{index} · {checkpoint} · {setting.context[2]}"
