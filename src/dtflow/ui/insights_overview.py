@@ -58,7 +58,8 @@ def setting_label(setting):
         value = values[0]
     else:
         value = f"{feature.capitalize()} {_range(values)}"
-    return f"{setting.context[0]} · {setting.context[2]} · {value}"
+    checkpoint = setting.context[0].removesuffix(".ckpt").replace("_", " ")
+    return f"{checkpoint} · {setting.context[2]} · {value}"
 
 
 class InsightsOverview(QObject):
@@ -348,6 +349,15 @@ class InsightsOverview(QObject):
             text += " Fixed/near-fixed or fewer than three supported values: no curve drawn."
         note.setToolTip(text)
         summary = f"Observed {_range(setting.values)} · {setting.observed_values} supported value(s)"
+        if name != "weights":
+            group = setting.evidence.group
+            for dimension, letter in (("fidelity", "F"), ("quality", "Q")):
+                counts = group.counts(dimension)
+                n = rated(counts)
+                value = _number(mean(counts)) if n >= self.result.minimum else "—"
+                summary += f" · {letter} {value} (n={n})"
+            if setting.evidence.duration is not None and name == "steps":
+                summary += f" · {setting.evidence.duration:.2f} s/call"
         if not series:
             summary += " · not enough variation for a curve"
         if name == "steps":
