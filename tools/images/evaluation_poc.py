@@ -1,9 +1,10 @@
-"""CPU-only MobileCLIP2-S0 evaluation POC (Refs #657).
+"""CPU-only MobileCLIP2 evaluation POC (Refs #657).
 
 Run with uv run --with "tokenizers==0.22.2" python tools/images/evaluation_poc.py -r 1-10.
 Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
 Use -r to override the sampling pool and -d to repeat a draw on unchanged history.
 Use -p letterbox to compare full-frame evaluation against the default center crop.
+Use -m s2 to select MobileCLIP2-S2 INT8; the default is S0.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
 
@@ -31,7 +32,10 @@ from dtflow.logging_setup import configure_logging
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = ROOT / "tmp" / "evaluation_poc"
-MODEL = "AX1Y2JP/MobileCLIP2-S0-ONNX"
+MODELS = {
+    "mobileclip2-s0-int8": "AX1Y2JP/MobileCLIP2-S0-ONNX",
+    "mobileclip2-s2-int8": "AX1Y2JP/MobileCLIP2-S2-ONNX",
+}
 ASSETS = ("tokenizer.json", "onnx/vision_model_int8.onnx", "onnx/text_model_int8.onnx")
 LOG = logging.getLogger("dtflow.evaluation_poc")
 
@@ -78,11 +82,13 @@ def arguments():
     parser.add_argument("-s", "--sample", type=int,
                         help="Randomly select this many distinct outputs from the range.")
     parser.add_argument("-d", "--seed", type=int, help="Repeat a random draw on unchanged output history.")
-    parser.add_argument("-m", "--model", choices=["mobileclip2-s0-int8"], default="mobileclip2-s0-int8")
+    parser.add_argument("-m", "--model", choices=["s0", "s2", *MODELS], default="s0",
+                        help="MobileCLIP2 INT8 variant (default: s0).")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
     parser.add_argument("-p", "--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
                         help="Image preprocessing: original center crop or full-frame resize with gray padding.")
     args = parser.parse_args()
+    args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8"}.get(args.model, args.model)
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive.")
     if args.sample is None and args.seed is not None:
@@ -139,9 +145,10 @@ def prompt_for(row):
     return prompt
 
 
-def acquire():
-    """Download only selected assets, using atomic publication and a reusable cache."""
-    model_dir = SCRATCH / "models" / "mobileclip2-s0-int8"
+def acquire(model):
+    """Download only selected assets into the selected model cache."""
+    upstream = MODELS[model]
+    model_dir = SCRATCH / "models" / model
     paths = {}
     for name in ASSETS:
         path = model_dir / name
@@ -151,7 +158,7 @@ def acquire():
         if not cached:
             temp = path.with_name(path.name + "." + uuid4().hex + ".part")
             try:
-                with urlopen(f"https://huggingface.co/{MODEL}/resolve/main/{name}", timeout=60) as response:
+                with urlopen(f"https://huggingface.co/{upstream}/resolve/main/{name}", timeout=60) as response:
                     expected = response.headers.get("Content-Length")
                     with temp.open("xb") as output:
                         shutil.copyfileobj(response, output)
@@ -163,7 +170,7 @@ def acquire():
                 temp.unlink(missing_ok=True)
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        emit("asset", model=MODEL, asset=name, cache_hit=cached, size_bytes=path.stat().st_size,
+        emit("asset", model=upstream, asset=name, cache_hit=cached, size_bytes=path.stat().st_size,
              sha256=digest, acquisition_ms=(perf_counter() - started) * 1000)
         paths[name] = path
     return paths
@@ -367,7 +374,7 @@ def run(args, report_rows):
         print(f"Random sample seed: {args.seed}", flush=True)
     if not selected:
         raise ValueError("No modern saved images in the selected range.")
-    assets = acquire()
+    assets = acquire(args.model)
     emit("stage", stage="session_options")
     options = ort.SessionOptions()
     options.intra_op_num_threads = args.threads
@@ -520,7 +527,7 @@ def main():
     report_rows = []
     report_path = session.path.with_suffix(".html")
     try:
-        emit("start", run_id=run_id, model=args.model, upstream=MODEL, precision="int8_weight_only",
+        emit("start", run_id=run_id, model=args.model, upstream=MODELS[args.model], precision="int8_weight_only",
              license="apple-amlr", revision="main", threads=args.threads, first=args.range[0], last=args.range[1],
              selection_mode="random" if args.sample is not None else "range",
              sample_count=args.sample, sample_seed=args.seed,
