@@ -154,6 +154,7 @@ def run(args, rows):
          sample_seed=args.seed, requested=args.sample if args.sample is not None else last-first+1)
     if not selected:
         raise ValueError("No saved images selected.")
+    print(f"Selected {len(selected)} images. Preparing {args.model} model...", flush=True)
     paths = acquire(args)
     config = json.loads(paths["config"].read_text(encoding="utf-8"))
     tc = config["text_config"]
@@ -217,6 +218,7 @@ def run(args, rows):
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
     def load(role):
+        print(f"Loading {role} model...", flush=True)
         before = perf_counter()
         session = ort.InferenceSession(str(paths[role]), sess_options=opts, providers=["CPUExecutionProvider"])
         emit("model_loaded", role=role, load_ms=(perf_counter()-before)*1000,
@@ -283,7 +285,7 @@ def run(args, rows):
         return dict(yes_preference=yes/(yes+no), answer_mass=(yes+no)/float(weights.sum()),
                     top_answer=tok.decode([int(logits.argmax())], skip_special_tokens=False))
 
-    def caption(ids, features):
+    def caption(ids, features, progress):
         # Keep the exact prompt and selected tokens locally, even when decoding
         # removes every generated token. No private token IDs enter diagnostics.
         input_ids = ids[0].tolist()
@@ -293,6 +295,7 @@ def run(args, rows):
         suppressed_stops = []
         terminal = None
         finish = "token_limit"
+        caption_started = perf_counter()
         for _ in range(args.tokens):
             before = perf_counter()
             logits = next_logits(ids, features)
@@ -323,6 +326,8 @@ def run(args, rows):
                 break
             generated.append(token)
             ids = np.concatenate((ids, np.asarray([[token]], dtype=np.int64)), axis=1)
+            elapsed = perf_counter() - caption_started
+            progress(f"Caption {len(generated)}/{args.tokens} tokens | {len(generated)/elapsed:.1f} tok/s")
 
         def token_details(token_ids):
             return [
@@ -354,24 +359,54 @@ def run(args, rows):
 
     timings = []
     failures = 0
-    for rank, row in selected:
+    interactive = sys.stdout.isatty()
+    line_width = 0
+    last_update = 0.0
+
+    def progress(message, *, force=False):
+        """Show completed work in the console without adding diagnostic events."""
+        nonlocal line_width, last_update
+        now = perf_counter()
+        if not interactive and not force and now-last_update < 5:
+            return
+        line = f"[{position}/{len(selected)}] #{rank} {message} | {now-started:.1f}s"
+        if interactive:
+            print("\r" + line.ljust(line_width), end="", flush=True)
+            line_width = len(line)
+        else:
+            print(line, flush=True)
+        last_update = now
+
+    def finish_progress():
+        nonlocal line_width
+        if line_width:
+            print(flush=True)
+            line_width = 0
+
+    for position, (rank, row) in enumerate(selected, 1):
         _, attempt, ordinal, image, _, _ = row
         identity = f"{attempt}:{ordinal}"
         stage = "preprocess"
         started, cpu = perf_counter(), process_time()
         item = dict(rank=rank, output_id=identity, image=image)
         try:
+            progress("Preprocessing", force=True)
             before = perf_counter()
             pixels, w, h = preprocess(np, Image, image, args.preprocess)
             preprocess_ms = (perf_counter()-before)*1000
             stage = "vision"
+            progress("Encoding vision...", force=True)
             before = perf_counter()
             features = encode_image(pixels)
             vision_ms = (perf_counter()-before)*1000
             stage = "decoder"
+            if args.model == "base":
+                progress(f"Caption 0/{args.tokens} tokens | vision {vision_ms/1000:.1f}s", force=True)
+            else:
+                progress(f"Questions 0/{len(prompts)} | vision {vision_ms/1000:.1f}s", force=True)
             before = perf_counter()
             if args.model == "base":
-                item.update(caption(prompts[0], features))
+                item.update(caption(prompts[0], features, progress))
                 evidence = dict(generated_count=item["token_count"],
                                 finish_reason=item["finish_reason"],
                                 first_token_ms=item["first_token_ms"],
@@ -384,6 +419,7 @@ def run(args, rows):
                     answer = question_score(ids, features)
                     answer["question_ms"] = (perf_counter()-qstart)*1000
                     answers.append(answer)
+                    progress(f"Questions {index}/{len(prompts)}", force=True)
                     emit("question", rank=rank, output_id=identity, question_index=index,
                          yes_preference=answer["yes_preference"], answer_mass=answer["answer_mass"],
                          question_ms=answer["question_ms"])
@@ -396,22 +432,31 @@ def run(args, rows):
                                preprocess_ms=preprocess_ms, image_ms=vision_ms, decoder_ms=decoder_ms,
                                total_ms=total, cpu_core_percent=100*(process_time()-cpu)/(total/1000),
                                peak_rss_bytes=resources(), **evidence)
+            finish_progress()
             if item.get("caption_empty", False):
                 failures += 1
                 item.update(error_type="EmptyCaption", stage="decoder")
                 emit("evaluation_failed", stage="decoder", error_type="EmptyCaption", **measurement)
-                print(f"{rank}: empty caption after {item['token_count']} tokens "
+                print(f"[{position}/{len(selected)}] #{rank}: empty caption after {item['token_count']} tokens "
                       f"({item['finish_reason']}); {total:.1f} ms. See local HTML token trace.",
                       file=sys.stderr, flush=True)
             else:
                 timings.append(total)
                 emit("evaluation", **measurement)
-                print(f"{rank}: {total:.1f} ms (vision {vision_ms:.1f}, decoder {decoder_ms:.1f})", flush=True)
+                result = (f"{item['token_count']} tokens ({item['finish_reason']})"
+                          if args.model == "base" else f"{len(prompts)} questions")
+                print(f"[{position}/{len(selected)}] #{rank}: succeeded, {result}; "
+                      f"{total/1000:.1f}s (vision {vision_ms/1000:.1f}s, decoder {decoder_ms/1000:.1f}s)",
+                      flush=True)
         except Exception as exc:
+            finish_progress()
             failures += 1
             item.update(error_type=type(exc).__name__, stage=stage)
             emit("evaluation_failed", rank=rank, output_id=identity, stage=stage, **failure_data(exc))
-            print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr, flush=True)
+            print(f"[{position}/{len(selected)}] #{rank}: failed during {stage} ({type(exc).__name__})",
+                  file=sys.stderr, flush=True)
+        finally:
+            finish_progress()
         rows.append(item)
     warm = [row["total_ms"] for row in rows[1:] if "total_ms" in row and "error_type" not in row]
     emit("summary", selected=len(selected), succeeded=len(timings), failed=failures,
@@ -419,6 +464,7 @@ def run(args, rows):
          warm_p95_ms=float(np.percentile(warm, 95)) if warm else None,
          successful_images_per_second=1000*len(timings)/sum(timings) if timings else None,
          peak_rss_bytes=resources())
+    print(f"Completed {len(selected)} images: {len(timings)} succeeded, {failures} failed.", flush=True)
     return 1 if failures else 0
 
 
