@@ -2,8 +2,8 @@
 
 Run with uv run --with "tokenizers==0.22.2" python tools/images/evaluation_poc.py -r 1-10.
 Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
-Use -r to override the sampling pool and --seed to repeat a draw on unchanged history.
-Use --preprocess letterbox to compare full-frame evaluation against the default center crop.
+Use -r to override the sampling pool and -d to repeat a draw on unchanged history.
+Use -p letterbox to compare full-frame evaluation against the default center crop.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
 
@@ -77,10 +77,10 @@ def arguments():
                         help="Inclusive newest-first ranks (default: 1-10, or 1-5000 with --sample).")
     parser.add_argument("-s", "--sample", type=int,
                         help="Randomly select this many distinct outputs from the range.")
-    parser.add_argument("--seed", type=int, help="Repeat a random draw on unchanged output history.")
+    parser.add_argument("-d", "--seed", type=int, help="Repeat a random draw on unchanged output history.")
     parser.add_argument("-m", "--model", choices=["mobileclip2-s0-int8"], default="mobileclip2-s0-int8")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
-    parser.add_argument("--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
+    parser.add_argument("-p", "--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
                         help="Image preprocessing: original center crop or full-frame resize with gray padding.")
     args = parser.parse_args()
     if args.sample is not None and args.sample < 1:
