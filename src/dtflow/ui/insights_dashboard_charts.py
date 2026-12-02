@@ -832,7 +832,8 @@ class WeightSetMap(_Hit):
                 painter.drawEllipse(center, radius + 3, radius + 3)
             if not hollow:  # a soft glow in the dot's own colour makes it stand out on the dark canvas
                 glow = QRadialGradient(center, radius * 2.2)
-                strong, clear = QColor(color), QColor(color)
+                strong = QColor(color).lighter(165)  # the dot's own colour, lighter
+                clear = QColor(strong)
                 strong.setAlpha(60 if dim else 190)
                 clear.setAlpha(0)
                 glow.setColorAt(0.35, strong)
