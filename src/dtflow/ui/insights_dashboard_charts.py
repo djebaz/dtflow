@@ -841,7 +841,11 @@ class WeightSetMap(_Hit):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(glow)
                 painter.drawEllipse(center, radius * 1.6, radius * 1.6)
-            _marker(painter, "circle", center, radius, color, hollow=hollow, width=2 if hollow else 1)
+            edge = None
+            if not hollow and not ring:  # a very thin whitish contour on every dot that is not the chosen one
+                edge = QColor(self.colors["text"])
+                edge.setAlpha(60 if dim else 150)
+            _marker(painter, "circle", center, radius, color, hollow=hollow, outline=edge, width=2 if hollow else 0.75)
 
     def _legend(self, painter, rect):
         low, high = self._score_range
