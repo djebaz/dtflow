@@ -69,7 +69,7 @@ class Setting:
     @property
     def key(self) -> tuple:
         # A run is contiguous in the fixed scan. Its inclusive bounds select exactly those recorded values.
-        # Joint runs vary only one coordinate, so this never expands to an unobserved Cartesian product.
+        # A combination's box (and a single weight set's degenerate box) only contains vectors observed for its exact context.
         mode = (
             "span"
             if self.feature in ("weight", "steps", "guidance")
