@@ -12,6 +12,7 @@ import os
 import platform
 import shutil
 import sys
+import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter, process_time
@@ -31,6 +32,25 @@ LOG = logging.getLogger("dtflow.evaluation_poc")
 
 def emit(name, **data):
     event(LOG, "evaluation_poc." + name, data=data)
+
+
+def failure_data(exc):
+    """Record actionable failure locations without logging prompts, paths or locals."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    data = {
+        "error_type": type(exc).__name__,
+        "frames": [
+            {"module": Path(frame.filename).name, "function": frame.name, "line": frame.lineno}
+            for frame in frames[-8:]
+        ],
+    }
+    if isinstance(exc, AttributeError):
+        name = exc.name
+        if isinstance(name, str) and name.isidentifier() and len(name) <= 100:
+            data["missing_attribute"] = name
+        if exc.obj is not None:
+            data["object_type"] = type(exc.obj).__name__
+    return data
 
 
 def image_range(value):
@@ -177,12 +197,15 @@ def cpu_features():
 
 
 def run(args):
+    emit("stage", stage="import_runtime")
     import numpy as np
     import onnxruntime as ort
+    import tokenizers
     from PIL import Image
     from tokenizers import Tokenizer
 
-    emit("runtime", onnxruntime=ort.__version__, numpy=np.__version__, cpu_provider="CPUExecutionProvider")
+    emit("runtime", onnxruntime=ort.__version__, numpy=np.__version__,
+         tokenizers=tokenizers.__version__, cpu_provider="CPUExecutionProvider")
     rows = discover(args.out)
     start, stop = args.range
     selected = rows[start - 1:stop]
@@ -191,20 +214,26 @@ def run(args):
     if not selected:
         raise ValueError("No modern saved images in the selected range.")
     assets = acquire()
+    emit("stage", stage="session_options")
     options = ort.SessionOptions()
     options.intra_op_num_threads = args.threads
     options.inter_op_num_threads = 1
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    emit("stage", stage="tokenizer_load")
     before = perf_counter()
     tokenizer = Tokenizer.from_file(str(assets["tokenizer.json"]))
+    emit("stage", stage="tokenizer_configure")
     tokenizer.enable_truncation(max_length=77)
     tokenizer.enable_padding(length=77, pad_id=0)
     tokenizer_ms = (perf_counter() - before) * 1000
 
     def load(name, expected):
+        emit("stage", stage="encoder_load", asset=name)
         before = perf_counter()
         session = ort.InferenceSession(str(assets[name]), sess_options=options, providers=["CPUExecutionProvider"])
-        if [node.name for node in session.get_inputs()] != [expected]:
+        actual = [node.name for node in session.get_inputs()]
+        emit("encoder_inputs", asset=name, expected=expected, actual=actual)
+        if actual != [expected]:
             raise ValueError("Unexpected encoder input contract.")
         emit("model_loaded", asset=name, load_ms=(perf_counter()-before)*1000,
              providers=session.get_providers(), input_name=expected,
@@ -273,7 +302,7 @@ def run(args):
         except Exception as exc:
             failures += 1
             emit("evaluation_failed", rank=rank, output_id=identity, stage=stage,
-                 error_type=type(exc).__name__)
+                 **failure_data(exc))
             print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr)
     warm = [item["total_ms"] for item in successes if item["rank"] != start]
     emit("summary", selected=len(selected), succeeded=len(successes), failed=failures,
@@ -307,8 +336,13 @@ def main():
         status = "interrupted"
         return 130
     except Exception as exc:
-        emit("run_failed", error_type=type(exc).__name__)
-        print(f"Benchmark failed ({type(exc).__name__}). Check diagnostics and installed dependencies.", file=sys.stderr)
+        details = failure_data(exc)
+        emit("run_failed", **details)
+        frame = details["frames"][-1] if details["frames"] else {}
+        location = f'{frame.get("module", "?")}:{frame.get("line", "?")}'
+        attribute = details.get("missing_attribute")
+        suffix = f": missing attribute {attribute}" if attribute else ""
+        print(f"Benchmark failed ({type(exc).__name__}) at {location}{suffix}. Check diagnostics.", file=sys.stderr)
         return 1
     finally:
         emit("finished", status=status, peak_rss_bytes=resources())
