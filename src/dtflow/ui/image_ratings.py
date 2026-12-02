@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 _DIMENSIONS = ("fidelity", "quality")
 _LABELS = ("Very poor", "Poor", "Acceptable", "Good", "Very good")
 _NUMBER_ROW = (1, 2, 3, 4, 5, 6, 7, 8, 9, 0)
+_RATING_KEYS = {**{key: ("fidelity", key) for key in range(1, 6)}, 7: ("quality", 1), 8: ("quality", 3), 9: ("quality", 5)}
 # Cocoa uses the NSEvent virtual codes for the physical number row.
 _MAC_NUMBER_ROW = dict(zip((0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D), _NUMBER_ROW, strict=True))
 _MODIFIERS = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier
@@ -100,7 +101,7 @@ class ImageRatings(QObject):
         if watched.window() is not window or self.runner.closed:
             return False
         key = _rating_key(event, self._platform)
-        if key is None or QApplication.activePopupWidget() or QApplication.activeModalWidget():
+        if key not in _RATING_KEYS or QApplication.activePopupWidget() or QApplication.activeModalWidget():
             return False
         inline = getattr(window, "_inline_feedback", None)
         if (inline is not None and inline.owns_keyboard()) or _editing_text(QApplication.focusWidget() or watched):
@@ -147,8 +148,9 @@ class RatingPanel(QObject):
         return self._ready and self.form.isVisible() and self.form.isEnabled()
 
     def press_key(self, key: int) -> None:
-        index, level = divmod(_NUMBER_ROW.index(key), 5)
-        self.save(_DIMENSIONS[index], level + 1)
+        rating = _RATING_KEYS.get(key)
+        if rating is not None:
+            self.save(*rating)
 
     def _segment_clicked(self, dimension: str, level: int) -> None:
         self.save(dimension, None if level == self._score(dimension) else level)

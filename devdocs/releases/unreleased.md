@@ -8,6 +8,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- Faster manual image rating shortcuts: 1–5 for Fidelity and 7/8/9 for Quality scores 1/3/5. All five Quality levels remain available with the mouse; 6 and 0 have no rating action.
+
 ## Fixed
 
 ## Upgrade and compatibility
