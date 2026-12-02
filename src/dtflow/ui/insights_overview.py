@@ -127,7 +127,7 @@ class InsightsOverview(QObject):
         self.widget.findChild(QWidget, "combinationWeightsHost").layout().addWidget(self.weight_scroll)
         self.weight_sets.configure(("Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (4, 3, 2, 2, 7))
         # The map and the list show the same sets: hover and selection follow in both.
-        self.weight_map.emphasized.connect(self._weight_emphasized)
+        self.weight_map.emphasized.connect(self.weight_sets.emphasize)
         self.weight_sets.hovered.connect(lambda key: self.weight_map.emphasize(key))
         self.weight_map.selected.connect(self._weight_selected)
         self.weight_sets.selected.connect(self.weight_map.select)
@@ -510,15 +510,12 @@ class InsightsOverview(QObject):
     WEIGHT_SET_ROWS = 8  # rows visible before the list scrolls
     SMALL_N = 5  # up to this many ratings per dimension, a distribution bar says nothing: list the ratings
 
-    def _weight_emphasized(self, primary, secondary):
-        self.weight_sets.emphasize(primary, secondary)
-        if primary is not None:
-            self.weight_sets._reveal(primary)  # the capped list scrolls to the hovered set's row
-
     def _weight_selected(self, key):
+        """A click on a dot selects its row and scrolls only the list (not the page) to it; hover never scrolls."""
         self.weight_sets.select(key)
-        if key is not None:
-            self.weight_sets._reveal()
+        rect = self.weight_sets.rect_of(key) if key is not None else None
+        if rect is not None:
+            self.weight_scroll.ensureVisible(0, int(rect.center().y()), 0, int(rect.height() / 2))
 
     def _set_ratings(self, ev):
         f, q = ev.group.f, ev.group.q
