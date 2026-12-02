@@ -12,6 +12,8 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from dtflow.core.models import is_finite_number
+
 POOR = (1, 2)
 MAX_TERMS_PER_OUTPUT = 200
 MAX_TERM_ROWS = 60
@@ -36,6 +38,16 @@ class Record:
     triggers: tuple[tuple[str, str, str, float | None], ...]
     fidelity: int  # 0 = unrated, else 1..5
     quality: int
+    backend: str = ""
+    operation: str = ""
+    width: int | None = None
+    height: int | None = None
+    sampler: str = ""
+    steps: int | None = None
+    guidance: float | None = None
+    advanced: str = ""  # canonical recorded settings; empty = unknown
+    duration: float | None = None  # recorded backend-call elapsed seconds, never timestamp subtraction
+    conditioning: str = ""  # matched editing configuration; source attempt identity is not a setting
 
 
 class Tally:
@@ -156,6 +168,34 @@ def trigger_observations(prompt: str, words: str | None, lora: str) -> tuple[tup
     return tuple(result)
 
 
+def _conditioning(request: dict) -> str:
+    """Use the historical v1 defaults documented by request_records; v2 editing evidence stays explicit."""
+    legacy = request.get("schema_version", 1) == 1
+    operation = request.get("operation", "txt2img" if legacy else "")
+    strength = request.get("strength", 1.0 if legacy else None)
+    if operation not in ("txt2img", "img2img", "inpaint") or not is_finite_number(strength):
+        return ""
+    pose, inputs = request.get("pose_control"), request.get("image_inputs")
+    if pose is not None and not isinstance(pose, dict):
+        return ""
+    if inputs is not None and not isinstance(inputs, dict):
+        return ""
+    if operation != "txt2img" and inputs is None:
+        return ""
+    # Input content/fitting/mask evidence is retained, but staging a new attempt does not create a new setting.
+    inputs = {k: v for k, v in inputs.items() if k != "attempt_id"} if inputs is not None else None
+    pose = {k: v for k, v in pose.items() if k != "evidence"} if pose is not None else None
+    try:
+        return json.dumps(
+            {"strength": float(strength), "inputs": inputs, "control": pose},
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError):
+        return ""
+
+
 def parse_record(
     identity: str,
     attempt: str,
@@ -163,6 +203,10 @@ def parse_record(
     fidelity,
     quality,
     trigger_words: dict[tuple[str, int], str],
+    *,
+    backend: str = "",
+    duration: float | None = None,
+    output_size: tuple | None = None,
 ) -> Record | None:
     """None when the recorded request lacks the model or valid LoRA fields (counted as missing metadata)."""
     try:
@@ -208,6 +252,16 @@ def parse_record(
         tuple(triggers),
         fidelity if type(fidelity) is int and 1 <= fidelity <= 5 else 0,
         quality if type(quality) is int and 1 <= quality <= 5 else 0,
+        backend,
+        request.get("operation", "txt2img" if request.get("schema_version", 1) == 1 else ""),
+        output_size[0] if output_size is not None else request.get("width_px"),
+        output_size[1] if output_size is not None else request.get("height_px"),
+        request.get("sampler_id") if isinstance(request.get("sampler_id"), str) else "",
+        request.get("steps") if type(request.get("steps")) is int and request["steps"] > 0 else None,
+        float(request["guidance"]) if is_finite_number(request.get("guidance")) else None,
+        json.dumps(request.get("advanced"), sort_keys=True, separators=(",", ":")),
+        duration,
+        _conditioning(request),
     )
 
 
@@ -691,6 +745,10 @@ def triggers(records: list[Record], view: View) -> TriggerResult:
 def project(records: list[Record], view: View):
     """The single in-memory projection for the active tab over the LoRA-scoped records."""
     scoped = in_scope(records, view)
+    if view.tab == "overview":
+        from dtflow.core.rating_insights import overview
+
+        return overview(scoped, view)
     if view.tab == "weights":
         return weight_curve(scoped, view)
     if view.tab == "combinations":
@@ -713,6 +771,10 @@ def select(records: list[Record], view: View, key: tuple) -> tuple[str, ...]:
     """
     scoped = in_scope(records, view)
     kind = key[0]
+    if kind == "insight":
+        from dtflow.core.rating_insights import matching
+
+        return tuple(r.identity for r in scoped if matching(r, key))
     if kind == "lora":
         picked = [r for r in scoped if (key[1] in names(r) if key[1] else not r.loras)]
     elif kind == "model":

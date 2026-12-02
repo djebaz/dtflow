@@ -725,7 +725,24 @@ def rating_records(db: sqlite3.Connection, query: GalleryQuery):
     """Stream every matching rated saved image with its ratings and original request evidence, no row limit."""
     scores, join, where, values, order = _rating_select(db, query, True)
     return db.execute(
-        BASE + f"SELECT records.identity, records.attempt_id, records.request_json, {scores} "
+        BASE
+        + f"SELECT records.identity, records.attempt_id, records.request_json, {scores}, records.backend_id, records.width, records.height "
         f"FROM records {join} WHERE {where}",
+        values,
+    )
+
+
+def rating_durations(db: sqlite3.Connection, query: GalleryQuery):
+    """Existing successful settlement timings bound to exact attempts; never estimate from timestamps."""
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='queue_events' AND type='table'").fetchone():
+        return ()
+    _, join, where, values, _ = _rating_select(db, query, True)
+    return db.execute(
+        BASE + "SELECT json_extract(e.detail_json, '$.attempt_id'), "
+        "json_extract(e.detail_json, '$.backend_elapsed_seconds') FROM queue_events e "
+        "WHERE e.kind='item_settled' AND json_valid(e.detail_json) "
+        "AND json_extract(e.detail_json, '$.state')='succeeded' "
+        "AND json_type(e.detail_json, '$.backend_elapsed_seconds') IN ('real','integer') "
+        f"AND json_extract(e.detail_json, '$.attempt_id') IN (SELECT records.attempt_id FROM records {join} WHERE {where})",
         values,
     )

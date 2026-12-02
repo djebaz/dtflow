@@ -1,5 +1,9 @@
 # Current development status
 
+## In review: descriptive Insights Overview (#661, PR #662; 2026-12-01)
+
+Phase 8 Gallery refinement adds a scrollable Overview inside the existing Analysis view: observed LoRA weights, joint combinations, resolution/aspect-ratio alternatives, sampler/step evidence and guidance. The implementation reuses the rated scan, in-memory projections and exact Inspect/Back membership, without new persistence or predictive modeling. [The implementation plan](plans/2026-12-01-insights-overview.md) owns ranking rules, review corrections and evidence boundaries. Source/static checks are separate from CI, Windows smoke and packaged acceptance, which remain pending for the corrected head.
+
 ## Release candidate: 6.6.0 (2026-11-27)
 
 Merged scope through PR #647 is consolidated in the [6.6.0 notes](releases/v6.6.0.md): advanced generation settings (HiRes, seed mode, tiled decoding), Controlnet Canny, depth and segmentation, Constant LoRAs, generation throughput and startup responsiveness, and the next-100-releases forecast. [6.5.5](https://github.com/djebaz/dtflow/releases/tag/v6.5.5) is the published baseline; the 6.6.0 executable still needs Windows smoke acceptance before publication.

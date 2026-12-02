@@ -127,6 +127,12 @@ existing execution database. It does not initialize or migrate the store or
 change other records. Run with the desktop closed; there is no cross-process
 notification to invalidate an open Analysis result.
 
+## Analysis Insights Overview
+
+`core/rating_insights.py` is a Qt-free, descriptive projection of the existing compact `rating_analysis.Record` scan, not a model or another store. Optional resolved-request parameters, the Gallery's canonical output dimensions and exact editing/conditioning semantics accompany each rating. Supported historical missing/null advanced settings retain the existing request-decoder semantics. Nuisance settings can vary in descriptive groups and are disclosed; checkpoint/backend/mode and editing semantics are not pooled. Sampler comparisons choose one common evidenced editing context per checkpoint. `persistence/gallery.rating_durations` reads successful `queue_events.item_settled` evidence by exact attempt; `services/queue.py` supplies that attempt and `backend_elapsed_seconds` from the saved generation result. Conflicting or absent evidence remains unknown. No sidecar reads or event timestamp subtraction are introduced.
+
+The worker publishes bounded chart projections (12 ranked rows per panel, at most 80 actual detail points); it retains fixed-scan typed membership rules for full Inspect resolution without expanding Cartesian LoRA combinations. The UI's canonical `insights_overview.ui` mounts visual chart seams and optional collapsed data tables. The controller stages a new scan and its scope/time until the matching projection succeeds; pending target views cannot accept selections, and inspection always uses the committed result scan/view. Failed/cancelled scans or projections retain the last successful result and scope. No new cache, durable state, retry, provider or submission boundary exists. The [plan](../plans/2026-12-01-insights-overview.md) records statistical rules and evidence limits.
+
 ## User-selected image exports
 
 Connection's middle-panel export hub copies committed outputs into one

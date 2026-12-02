@@ -5,6 +5,7 @@ reads sidecar files, decodes images or contacts a provider. Rating filters of th
 """
 
 import asyncio
+import math
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -54,6 +55,15 @@ def _scan(state, query: GalleryQuery, cancelled: Event, progress: Callable[[int,
         progress(0, total)
         if cancelled.is_set():
             raise AnalysisCancelled
+        durations = {}
+        for attempt, seconds in gallery.rating_durations(db, query):
+            if cancelled.is_set():
+                raise AnalysisCancelled
+            if type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0:
+                if attempt not in durations:
+                    durations[attempt] = float(seconds)
+                elif durations[attempt] != seconds:
+                    durations[attempt] = None  # conflicting evidence is unknown, not an arbitrary winner
         contents = sorted(gallery.rating_contents(db, query))
         try:
             # Unknown or unbound names never borrow another file's trigger words.
@@ -66,7 +76,17 @@ def _scan(state, query: GalleryQuery, cancelled: Event, progress: Callable[[int,
         for scanned, row in enumerate(gallery.rating_records(db, query), 1):
             if cancelled.is_set():
                 raise AnalysisCancelled
-            record = parse_record(row[0], row[1], row[2], row[3], row[4], triggers)
+            record = parse_record(
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+                row[4],
+                triggers,
+                backend=row[5],
+                duration=durations.get(row[1]),
+                output_size=(row[6], row[7]),
+            )
             if record is None:
                 unreadable += 1
             else:
