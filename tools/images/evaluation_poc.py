@@ -215,15 +215,24 @@ def cpu_features():
 
 
 def clip_tokens(tokenizer, prompt, start_id, end_id):
-    """Build the fixed CLIP context, retaining EOS even for long prompts."""
-    ids = list(tokenizer.encode(prompt, add_special_tokens=False).ids)
-    result = [start_id, *ids[:75], end_id]
-    return result + [0] * (77 - len(result)), len(ids) > 75
+    """Encode raw content once and build the fixed CLIP context."""
+    encoded = tokenizer.encode(prompt, add_special_tokens=False)
+    ids = list(encoded.ids)
+    used = ids[:75]
+    result = [start_id, *used, end_id]
+    padding_count = 77 - len(result)
+    evidence = dict(content_count=len(ids), retained_count=len(used),
+                    dropped_count=len(ids) - len(used), padding_count=padding_count,
+                    eos_position=len(used) + 1)
+    # Private text and IDs are exclusively for the local HTML report.
+    private = dict(encoded_text=tokenizer.decode(used, skip_special_tokens=False),
+                   content_pieces=encoded.tokens[:75], omitted_pieces=encoded.tokens[75:],
+                   input_ids=result + [0] * padding_count)
+    return private["input_ids"], evidence, private
 
 
-def clip_special_ids(path):
+def clip_special_ids(config):
     """Resolve CLIP boundary tokens from the downloaded vocabulary."""
-    config = json.loads(path.read_text(encoding="utf-8"))
     vocabulary = dict(config["model"]["vocab"])
     vocabulary.update({item["content"]: item["id"] for item in config.get("added_tokens", [])})
     for start, end in (("<|startoftext|>", "<|endoftext|>"), ("<start_of_text>", "<end_of_text>")):
@@ -255,6 +264,17 @@ def write_report(path, args, rows, status):
                 f'<strong>Cosine similarity: {score}</strong>'
                 f'<p>Prompt truncated: {"Yes" if row["prompt_truncated"] else "No"}'
                 f' · Text embedding: {"Cached" if row["cache_hit"] else "New"}</p>'
+                f'<p>Content tokens: {row["content_count"]} · Used: {row["retained_count"]}/75'
+                f' · Omitted: {row["dropped_count"]} · Padding: {row["padding_count"]}'
+                f' · EOS index (zero-based): {row["eos_position"]}</p>'
+                f'<p>Image: {row["image_width"]} × {row["image_height"]}'
+                f' · Resized: {row["resized_width"]} × {row["resized_height"]}'
+                f' · 256 × 256 center crop at ({row["crop_left"]}, {row["crop_top"]})</p>'
+                f'<h3>Decoded content sent to text encoder</h3><p class="prompt">{escape(row["encoded_text"])}</p>'
+                f'<details><summary>Tokenization details</summary>'
+                f'<h3>Retained token pieces</h3><p class="prompt">{escape(json.dumps(row["content_pieces"], ensure_ascii=False))}</p>'
+                f'<h3>Omitted token pieces</h3><p class="prompt">{escape(json.dumps(row["omitted_pieces"], ensure_ascii=False))}</p>'
+                f'<h3>Actual input IDs (77 positions)</h3><p class="prompt">{escape(json.dumps(row["input_ids"]))}</p></details>'
                 f'<p>Total: {timing(row["total_ms"])} · Image: {timing(row["image_ms"])}'
                 f' · Text: {timing(row["text_ms"])} · Tokenization: {timing(row["tokenize_ms"])}'
                 f' · Preprocessing: {timing(row["preprocess_ms"])}</p>'
@@ -267,6 +287,10 @@ def write_report(path, args, rows, status):
         )
 
     succeeded = sum("cosine_similarity" in row for row in rows)
+    truncated_count = sum(row.get("dropped_count", 0) > 0 for row in rows)
+    def flag(name):
+        value = getattr(args, name, None)
+        return "Unknown" if value is None else ("Yes" if value else "No")
     body = "\n".join(cards)
     start, stop = args.range
     selection = f"Requested ranks: {start}–{stop}"
@@ -276,16 +300,19 @@ def write_report(path, args, rows, status):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DTFlow image evaluation</title>
 <style>
-* {{box-sizing:border-box}} body {{font:15px/1.5 system-ui,sans-serif;color:#202124;background:#f5f5f5;margin:24px auto;padding:0 18px;max-width:1400px}}
-article {{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:20px;background:white;border:1px solid #ddd;border-radius:8px;padding:16px;margin:16px 0}}
+:root {{color-scheme:dark}}
+* {{box-sizing:border-box}} body {{font:15px/1.5 system-ui,sans-serif;color:#e4e7eb;background:#202124;margin:24px auto;padding:0 18px;max-width:1400px}}
+article {{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:20px;background:#2c2e32;border:1px solid #494c52;border-radius:8px;padding:16px;margin:16px 0}}
+a {{color:#9fc7ff}} details {{background:#24262a;border:1px solid #494c52;border-radius:6px;padding:10px}} summary {{cursor:pointer;color:#c4d8f5}}
 img {{display:block;max-width:100%;max-height:520px;object-fit:contain;margin:auto}} h2 {{font-size:16px;overflow-wrap:anywhere;margin:0 0 12px}} h3 {{font-size:14px;margin-bottom:4px}}
-strong {{font-size:20px}} .prompt {{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:0}}
+strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:0}}
 @media(max-width:650px) {{article {{grid-template-columns:1fr}}}}
 </style></head><body><h1>DTFlow image evaluation</h1>
 <p>Session: {escape(path.stem)} · Model: {escape(args.model)} · Threads: {args.threads} · {escape(selection)}</p>
-<p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded}</p>
+<p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
+<p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly.</p>
 <p>Cosine similarity is an embedding similarity, not a calibrated adherence rating.
-A dash means no measurement (including cached text encoding). The full original prompt is shown even if the model input was truncated.
+A dash means no measurement (including cached text encoding). The full original prompt and decoded retained content are shown separately. Decoded text may differ from original whitespace or capitalization because of tokenizer normalization. Raw text and input IDs stay in this local report, not the shared JSONL.
 This local report contains private prompts and links to original images; keep it on your machine unless you intend to share them.</p>
 {body}</body></html>"""
     temp = path.with_suffix(".html.part")
@@ -333,9 +360,18 @@ def run(args, report_rows):
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     emit("stage", stage="tokenizer_load")
     before = perf_counter()
-    tokenizer = Tokenizer.from_file(str(assets["tokenizer.json"]))
+    config = json.loads(assets["tokenizer.json"].read_text(encoding="utf-8"))
     emit("stage", stage="tokenizer_configure")
-    start_id, end_id = clip_special_ids(assets["tokenizer.json"])
+    start_id, end_id = clip_special_ids(config)
+    args.export_padding = config.get("padding") is not None
+    args.export_truncation = config.get("truncation") is not None
+    emit("text_input_config", export_padding=args.export_padding,
+         export_truncation=args.export_truncation, context_length=77,
+         content_limit=75, preprocessing_revision=2)
+    # Disable serialized padding/truncation without changing the cached asset.
+    config["padding"] = None
+    config["truncation"] = None
+    tokenizer = Tokenizer.from_str(json.dumps(config))
     emit("tokenizer_api", tokenizer_type=type(tokenizer).__name__,
          tokenizer_module=type(tokenizer).__module__,
          encode_available=callable(getattr(tokenizer, "encode", None)))
@@ -390,16 +426,17 @@ def run(args, report_rows):
             hit = prompt in cache
             tokenize_ms = text_ms = None
             if hit:
-                txt, truncated = cache[prompt]
+                txt, text_evidence, private_text = cache[prompt]
             else:
                 before = perf_counter()
-                token_ids, truncated = clip_tokens(tokenizer, prompt, start_id, end_id)
+                token_ids, text_evidence, private_text = clip_tokens(tokenizer, prompt, start_id, end_id)
                 ids = np.asarray([token_ids], dtype=np.int64)
                 tokenize_ms = (perf_counter() - before) * 1000
                 before = perf_counter()
                 txt = text.run(None, {"input_ids": ids})[0].reshape(-1)
                 text_ms = (perf_counter() - before) * 1000
-                cache[prompt] = (txt, truncated)
+                cache[prompt] = (txt, text_evidence, private_text)
+            truncated = text_evidence["dropped_count"] > 0
             stage = "vision"
             before = perf_counter()
             img = vision.run(None, {"pixel_values": pixels})[0].reshape(-1)
@@ -415,9 +452,12 @@ def run(args, report_rows):
             result = dict(rank=rank, output_id=identity, model=args.model, cosine_similarity=score,
                           cache_hit=hit, prompt_truncated=truncated, tokenize_ms=tokenize_ms, text_ms=text_ms,
                           image_ms=vision_ms, preprocess_ms=preprocess_ms, total_ms=elapsed*1000,
-                          cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources())
+                          cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources(),
+                          **text_evidence)
             successes.append(result)
-            report_rows.append(dict(result, image=image, prompt=prompt))
+            report_rows.append(dict(result, image=image, prompt=prompt, **private_text,
+                                    image_width=w, image_height=h, resized_width=rgb.width,
+                                    resized_height=rgb.height, crop_left=left, crop_top=top))
             emit("evaluation", **result)
             print(f"{rank}: cosine={score:.4f}, {elapsed*1000:.1f} ms (text cache: {hit})", flush=True)
         except Exception as exc:
@@ -433,6 +473,7 @@ def run(args, report_rows):
          warm_p95_ms=float(np.percentile(warm, 95)) if warm else None,
          cached_count=sum(item["cache_hit"] for item in successes),
          uncached_count=sum(not item["cache_hit"] for item in successes),
+         truncated_count=sum(item["dropped_count"] > 0 for item in successes),
          successful_images_per_second=len(successes)/total_wall if total_wall else None,
          cpu_core_percent=100*total_cpu/total_wall if total_wall else None,
          peak_rss_bytes=resources())
