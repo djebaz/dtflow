@@ -5,6 +5,7 @@ Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
 Use -r to override the sampling pool and -d to repeat a draw on unchanged history.
 Use -p letterbox to compare full-frame evaluation against the default center crop.
 Use -m s2 for MobileCLIP2-S2 INT8 or -m oc for OpenCLIP LAION-2B FP32; the default is S0.
+Use -m tiny for TinyCLIP INT8 or -m ov for OpenVision Small INT8 (see evaluation-poc.md).
 Use -q "red jacket, sitting on a bench" to replace the text used for similarity scoring.
 Use -a "red jacket; sitting on a bench; standing" to score independent additional descriptions.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
@@ -31,6 +32,10 @@ from uuid import uuid4
 from dtflow.core.output_layout import companion_names, parse_final
 from dtflow.diagnostics import event
 from dtflow.logging_setup import configure_logging
+from prepare_evaluation_models import (
+    OV, OV_REPO, OV_REVISION, SPLIT_ASSETS, TINY, TINY_REPO, TINY_REVISION,
+    prepared_assets, prepare_tiny,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = ROOT / "tmp" / "evaluation_poc"
@@ -38,6 +43,8 @@ MODELS = {
     "mobileclip2-s0-int8": "AX1Y2JP/MobileCLIP2-S0-ONNX",
     "mobileclip2-s2-int8": "AX1Y2JP/MobileCLIP2-S2-ONNX",
     "openclip-vit-b32-laion2b-fp32": "amikos/openclip-vit-b-32-laion2b-s34b-b79k-onnx",
+    TINY: TINY_REPO,
+    OV: OV_REPO,
 }
 ASSETS = ("tokenizer.json", "onnx/vision_model_int8.onnx", "onnx/text_model_int8.onnx")
 OPENCLIP = "openclip-vit-b32-laion2b-fp32"
@@ -60,7 +67,12 @@ LOG = logging.getLogger("dtflow.evaluation_poc")
 
 def preprocessing_description(args):
     """Describe the actual image preprocessing for the selected model."""
-    size, interpolation, normalization = (224, "bicubic", "CLIP mean/std") if args.model == OPENCLIP else (256, "bilinear", "/255")
+    if args.model == OV:
+        size, interpolation, normalization = 224, "bilinear", "ImageNet mean/std"
+    elif args.model in (OPENCLIP, TINY):
+        size, interpolation, normalization = 224, "bicubic", "CLIP mean/std"
+    else:
+        size, interpolation, normalization = 256, "bilinear", "/255"
     mode = "longest-edge gray letterbox (RGB 128, 128, 128)" if args.preprocess == "letterbox" else "shortest-edge center crop"
     return f"RGB {size} × {size}; {mode}; {interpolation} resize; {normalization}"
 
@@ -107,8 +119,8 @@ def arguments():
     parser.add_argument("-s", "--sample", type=int,
                         help="Randomly select this many distinct outputs from the range.")
     parser.add_argument("-d", "--seed", type=int, help="Repeat a random draw on unchanged output history.")
-    parser.add_argument("-m", "--model", choices=["s0", "s2", "oc", *MODELS], default="s0",
-                        help="Model: s0, s2 (MobileCLIP2 INT8), or oc (OpenCLIP LAION-2B FP32); default s0.")
+    parser.add_argument("-m", "--model", choices=["s0", "s2", "oc", "tiny", "ov", *MODELS], default="s0",
+                        help="Model: s0/s2 (MobileCLIP2 INT8), oc (OpenCLIP FP32), tiny (TinyCLIP INT8), or ov (OpenVision Small INT8); default s0.")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
     parser.add_argument("-p", "--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
                         help="Image preprocessing: original center crop or full-frame resize with gray padding.")
@@ -123,7 +135,7 @@ def arguments():
             parser.error("--add requires nonblank semicolon-separated descriptions.")
     if args.prompt is not None and not args.prompt.strip():
         parser.error("--prompt must not be blank.")
-    args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8", "oc": OPENCLIP}.get(args.model, args.model)
+    args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8", "oc": OPENCLIP, "tiny": TINY, "ov": OV}.get(args.model, args.model)
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive.")
     if args.sample is None and args.seed is not None:
@@ -183,6 +195,28 @@ def prompt_for(row):
 def acquire(model):
     """Download only selected assets into the selected model cache."""
     upstream = MODELS[model]
+    if model in (TINY, OV):
+        started = perf_counter()
+        paths = prepared_assets(model)
+        cached = paths is not None
+        if not cached:
+            if model == OV:
+                print("OpenVision requires a one-time export on a modern machine. See tools/images/evaluation-poc.md.",
+                      file=sys.stderr)
+                raise FileNotFoundError("OpenVision prepared encoders unavailable.")
+            print("Preparing TinyCLIP split encoders; see tools/images/evaluation-poc.md if ONNX is missing.",
+                  flush=True)
+            prepare_tiny()
+            paths = prepared_assets(model)
+        if paths is None:
+            raise ValueError("Prepared encoders missing or invalid.")
+        manifest = json.loads((SCRATCH / "models" / model / "manifest.json").read_text(encoding="utf-8"))
+        emit("prepared_model", model=upstream, provenance=manifest["provenance"],
+             preparation_ms=(perf_counter()-started)*1000, cache_hit=cached)
+        for name, path in paths.items():
+            emit("asset", model=upstream, asset=name, cache_hit=cached,
+                 size_bytes=path.stat().st_size, sha256=manifest["assets"][name])
+        return paths
     model_dir = SCRATCH / "models" / model
     paths = {}
     revision = OPENCLIP_REVISION if model == OPENCLIP else "main"
@@ -274,20 +308,24 @@ def cpu_features():
     return {"avx": None, "avx2": None}
 
 
-def clip_tokens(tokenizer, prompt, start_id, end_id, pad_id=0):
+def clip_tokens(tokenizer, prompt, start_id, end_id, pad_id=0, *, openvision=False):
     """Encode raw content once and build the fixed CLIP context."""
     encoded = tokenizer.encode(prompt, add_special_tokens=False)
     ids = list(encoded.ids)
-    used = ids[:75]
+    limit = 77 if openvision else 75
+    used = ids[:limit]
     result = [start_id, *used, end_id]
-    padding_count = 77 - len(result)
+    padding_count = (79 if openvision else 77) - len(result)
+    assembled = result + [pad_id] * padding_count
+    if openvision:
+        assembled.append(101)  # Upstream CLIPS tokenizer pools the final CLS position.
     evidence = dict(content_count=len(ids), retained_count=len(used),
                     dropped_count=len(ids) - len(used), padding_count=padding_count,
                     eos_position=len(used) + 1)
     # Private text and IDs are exclusively for the local HTML report.
     private = dict(encoded_text=tokenizer.decode(used, skip_special_tokens=False),
-                   content_pieces=encoded.tokens[:75], omitted_pieces=encoded.tokens[75:],
-                   input_ids=result + [pad_id] * padding_count)
+                   content_pieces=encoded.tokens[:limit], omitted_pieces=encoded.tokens[limit:],
+                   input_ids=assembled)
     return private["input_ids"], evidence, private
 
 
@@ -367,7 +405,7 @@ def write_report(path, args, rows, status):
                 + "".join(preferences) +
                 f'<p>Prompt truncated: {"Yes" if row["prompt_truncated"] else "No"}'
                 f' · Text embedding: {"Cached" if row["cache_hit"] else "New"}</p>'
-                f'<p>Content tokens: {row["content_count"]} · Used: {row["retained_count"]}/75'
+                f'<p>Content tokens: {row["content_count"]} · Used: {row["retained_count"]}/{77 if args.model == OV else 75}'
                 f' · Omitted: {row["dropped_count"]} · Padding: {row["padding_count"]}'
                 f' · EOS index (zero-based): {row["eos_position"]}</p>'
                 f'<p>Image: {row["image_width"]} × {row["image_height"]}'
@@ -377,7 +415,7 @@ def write_report(path, args, rows, status):
                 f'<details><summary>Tokenization details</summary>'
                 f'<h3>Retained token pieces</h3><p class="prompt">{escape(json.dumps(row["content_pieces"], ensure_ascii=False))}</p>'
                 f'<h3>Omitted token pieces</h3><p class="prompt">{escape(json.dumps(row["omitted_pieces"], ensure_ascii=False))}</p>'
-                f'<h3>Actual input IDs (77 positions)</h3><p class="prompt">{escape(json.dumps(row["input_ids"]))}</p></details>'
+                f'<h3>Actual input IDs ({80 if args.model == OV else 77} positions)</h3><p class="prompt">{escape(json.dumps(row["input_ids"]))}</p></details>'
                 f'<p>Total: {timing(row["total_ms"])} · Image: {timing(row["image_ms"])}'
                 f' · Text: {timing(row["text_ms"])} · Tokenization: {timing(row["tokenize_ms"])}'
                 f' · Preprocessing: {timing(row["preprocess_ms"])}'
@@ -420,7 +458,7 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 {override_html}
 <p>Image preprocessing: {escape(args.preprocess)} · {escape(preprocessing_description(args))}. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
-<p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly. {"EOS padding and attention mask" if args.model == OPENCLIP else "Zero padding"}.</p>
+<p>Text context: {80 if args.model == OV else 77} positions, {77 if args.model == OV else 75} content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly. {"CLIPS BOS/EOS, zero padding, final CLS" if args.model == OV else "EOS padding; attention mask when required" if args.model in (OPENCLIP, TINY) else "Zero padding"}.</p>
 <p>All displayed scores are raw values multiplied by 100 (score points, not percentages). JSONL diagnostics retain raw values. Prompt cosine ranges from −100 to +100 and measures image-text alignment, not a calibrated adherence rating.
 Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, displayed range −200 to +200; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
 Additional semantic scores are independent image-text cosines, in input order, not probabilities or an aggregate rating. Additional descriptions stay in this local report; JSONL records only numbered raw scores.
@@ -468,8 +506,13 @@ def run(args, report_rows):
         raise ValueError("No modern saved images in the selected range.")
     assets = acquire(args.model)
     openclip = args.model == OPENCLIP
-    size = 224 if openclip else 256
-    resampling = Image.Resampling.BICUBIC if openclip else Image.Resampling.BILINEAR
+    tiny = args.model == TINY
+    openvision = args.model == OV
+    named_embeddings = openclip or tiny or openvision
+    clip_norm = openclip or tiny
+    context = 80 if openvision else 77
+    size = 224 if named_embeddings else 256
+    resampling = Image.Resampling.BICUBIC if clip_norm else Image.Resampling.BILINEAR
     emit("stage", stage="session_options")
     options = ort.SessionOptions()
     options.intra_op_num_threads = args.threads
@@ -479,13 +522,13 @@ def run(args, report_rows):
     before = perf_counter()
     config = json.loads(assets["tokenizer.json"].read_text(encoding="utf-8"))
     emit("stage", stage="tokenizer_configure")
-    start_id, end_id = clip_special_ids(config)
-    pad_id = end_id if openclip else 0
+    start_id, end_id = (1, 2) if openvision else clip_special_ids(config)
+    pad_id = end_id if clip_norm else 0
     args.export_padding = config.get("padding") is not None
     args.export_truncation = config.get("truncation") is not None
     emit("text_input_config", export_padding=args.export_padding,
-         export_truncation=args.export_truncation, context_length=77,
-         content_limit=75, preprocessing_revision=2)
+         export_truncation=args.export_truncation, context_length=context,
+         content_limit=77 if openvision else 75, preprocessing_revision=3 if (tiny or openvision) else 2)
     # Disable serialized padding/truncation without changing the cached asset.
     config["padding"] = None
     config["truncation"] = None
@@ -504,30 +547,31 @@ def run(args, report_rows):
         session = ort.InferenceSession(str(assets[name]), sess_options=options, providers=["CPUExecutionProvider"])
         actual = [node.name for node in session.get_inputs()]
         emit("encoder_inputs", asset=name, expected=expected, actual=actual)
-        if actual != expected:
+        if set(actual) != set(expected) and not (tiny and expected == ["input_ids", "attention_mask"] and actual == ["input_ids"]):
             raise ValueError("Unexpected encoder input contract.")
         emit("model_loaded", asset=name, load_ms=(perf_counter()-before)*1000,
              providers=session.get_providers(), input_name=expected[0], input_names=expected,
              threads=args.threads, peak_rss_bytes=resources())
         return session
 
-    names = OPENCLIP_ASSETS if openclip else ASSETS
+    names = SPLIT_ASSETS if (tiny or openvision) else OPENCLIP_ASSETS if openclip else ASSETS
     vision = load(names[1], ["pixel_values"])
-    text = load(names[2], ["input_ids", "attention_mask"] if openclip else ["input_ids"])
-    if openclip:
+    text = load(names[2], ["input_ids", "attention_mask"] if clip_norm else ["input_ids"])
+    use_mask = any(node.name == "attention_mask" for node in text.get_inputs())
+    if named_embeddings:
         for session, name in ((vision, "image_embeds"), (text, "text_embeds")):
             if [node.name for node in session.get_outputs()] != [name]:
-                raise ValueError("Unexpected OpenCLIP embedding output contract.")
+                raise ValueError("Unexpected named embedding output contract.")
 
     def encode_text(token_ids, evidence):
         ids = np.asarray([token_ids], dtype=np.int64)
         feed = {"input_ids": ids}
-        if openclip:
-            mask = [1] * (77 - evidence["padding_count"]) + [0] * evidence["padding_count"]
+        if use_mask:
+            mask = [1] * (context - evidence["padding_count"]) + [0] * evidence["padding_count"]
             feed["attention_mask"] = np.asarray([mask], dtype=np.int64)
-        return text.run(["text_embeds"] if openclip else None, feed)[0].reshape(-1)
+        return text.run(["text_embeds"] if named_embeddings else None, feed)[0].reshape(-1)
 
-    emit("tokenizer_loaded", load_ms=tokenizer_ms, context_length=77,
+    emit("tokenizer_loaded", load_ms=tokenizer_ms, context_length=context,
          start_token_id=start_id, end_token_id=end_id, pad_token_id=pad_id, truncation="manual")
     # Encode six fixed reference descriptions once per session, outside image timings.
     emit("stage", stage="quality_reference_encoding")
@@ -536,7 +580,7 @@ def run(args, report_rows):
     for name, pair in QUALITY_PAIRS.items():
         embeddings = []
         for description in pair:
-            token_ids, evidence, _ = clip_tokens(tokenizer, description, start_id, end_id, pad_id)
+            token_ids, evidence, _ = clip_tokens(tokenizer, description, start_id, end_id, pad_id, openvision=openvision)
             embeddings.append(encode_text(token_ids, evidence))
         references[name] = embeddings
     emit("quality_references_loaded", count=2*len(references),
@@ -547,7 +591,7 @@ def run(args, report_rows):
         emit("stage", stage="additional_text_encoding")
         before = perf_counter()
         for index, description in enumerate(args.add, 1):
-            token_ids, evidence, _ = clip_tokens(tokenizer, description, start_id, end_id, pad_id)
+            token_ids, evidence, _ = clip_tokens(tokenizer, description, start_id, end_id, pad_id, openvision=openvision)
             additional_embeddings[f"ADD {index}"] = encode_text(token_ids, evidence)
         emit("additional_references_loaded", count=len(additional_embeddings),
              load_ms=(perf_counter()-before)*1000)
@@ -590,7 +634,11 @@ def run(args, report_rows):
                 geometry.update(preprocess_mode=args.preprocess, encoder_image_size=size, image_width=w, image_height=h,
                                 resized_width=rgb.width, resized_height=rgb.height)
                 pixels = np.asarray(frame, dtype=np.float32) / 255
-                if openclip:
+                if openvision:
+                    mean = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
+                    std = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
+                    pixels = (pixels - mean) / std
+                elif clip_norm:
                     mean = np.asarray([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
                     std = np.asarray([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
                     pixels = (pixels - mean) / std
@@ -603,7 +651,7 @@ def run(args, report_rows):
                 txt, text_evidence, private_text = cache[evaluation_prompt]
             else:
                 before = perf_counter()
-                token_ids, text_evidence, private_text = clip_tokens(tokenizer, evaluation_prompt, start_id, end_id, pad_id)
+                token_ids, text_evidence, private_text = clip_tokens(tokenizer, evaluation_prompt, start_id, end_id, pad_id, openvision=openvision)
                 tokenize_ms = (perf_counter() - before) * 1000
                 before = perf_counter()
                 txt = encode_text(token_ids, text_evidence)
@@ -612,7 +660,7 @@ def run(args, report_rows):
             truncated = text_evidence["dropped_count"] > 0
             stage = "vision"
             before = perf_counter()
-            img = vision.run(["image_embeds"] if openclip else None, {"pixel_values": pixels})[0].reshape(-1)
+            img = vision.run(["image_embeds"] if named_embeddings else None, {"pixel_values": pixels})[0].reshape(-1)
             vision_ms = (perf_counter() - before) * 1000
             stage = "score"
             score = cosine_similarity(np, img, txt)
@@ -682,9 +730,9 @@ def main():
     report_rows = []
     report_path = session.path.with_suffix(".html")
     try:
-        emit("start", run_id=run_id, model=args.model, upstream=MODELS[args.model], precision="fp32" if args.model == OPENCLIP else "int8_weight_only",
-             license="mit" if args.model == OPENCLIP else "apple-amlr",
-             revision=OPENCLIP_REVISION if args.model == OPENCLIP else "main", threads=args.threads, first=args.range[0], last=args.range[1],
+        emit("start", run_id=run_id, model=args.model, upstream=MODELS[args.model], precision="fp32" if args.model == OPENCLIP else "dynamic_int8_matmul" if args.model == OV else "upstream_int8" if args.model == TINY else "int8_weight_only",
+             license="apache-2.0" if args.model == OV else "mit" if args.model in (OPENCLIP, TINY) else "apple-amlr",
+             revision={OPENCLIP: OPENCLIP_REVISION, TINY: TINY_REVISION, OV: OV_REVISION}.get(args.model, "main"), threads=args.threads, first=args.range[0], last=args.range[1],
              selection_mode="random" if args.sample is not None else "range",
              sample_count=args.sample, sample_seed=args.seed,
              default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
