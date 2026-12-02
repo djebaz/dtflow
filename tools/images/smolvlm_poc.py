@@ -36,6 +36,8 @@ INSTRUCT_ASSETS = {
 }
 BASE_NAMES = dict(config="config.json", tokenizer="tokenizer.json", processor="preprocessor_config.json",
                   vision="vision.onnx", embed="embed.onnx", decoder="decoder.onnx")
+DEFAULT_CAPTION_PREFIX = "A detailed photograph showing"
+DEFAULT_MIN_TOKENS = 32
 DEFAULT_QUESTIONS = ("Are the person's feet visible in this image?",
                      "Is the person wearing shoes?")
 LOG = logging.getLogger("dtflow.smolvlm_poc")
@@ -54,9 +56,12 @@ def arguments():
     parser.add_argument("-o", "--out", type=Path, default=ROOT / ".dtflow" / "outputs")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=2)
     parser.add_argument("-a", "--add", help="Instruct: semicolon-separated yes/no questions.")
-    parser.add_argument("-q", "--prompt", help="Base: optional raw caption continuation prefix.")
-    parser.add_argument("-n", "--tokens", type=int, default=32,
-                        help="Base: maximum new caption tokens (1–128; default 32).")
+    parser.add_argument("-q", "--prompt",
+                        help='Base: caption prefix (default: "A detailed photograph showing"; empty string disables).')
+    parser.add_argument("-l", "--min-tokens", type=int,
+                        help="Base: minimum new tokens before EOS (0–128; default 32, capped by -n).")
+    parser.add_argument("-n", "--tokens", type=int, default=128,
+                        help="Base: maximum new caption tokens (1–128; default 128).")
     parser.add_argument("-p", "--preprocess", choices=["letterbox", "center-crop"], default="letterbox")
     args = parser.parse_args()
     if args.sample is not None and args.sample < 1:
@@ -69,6 +74,17 @@ def arguments():
         parser.error("--add is for Instruct; Base generates a caption.")
     if args.model == "instruct" and args.prompt is not None:
         parser.error("--prompt is for Base; use --add for Instruct questions.")
+    if args.model == "instruct" and args.min_tokens is not None:
+        parser.error("--min-tokens is for Base.")
+    if args.model == "base":
+        if args.min_tokens is None:
+            args.min_tokens = min(DEFAULT_MIN_TOKENS, args.tokens)
+        if not 0 <= args.min_tokens <= args.tokens:
+            parser.error("--min-tokens must be between 0 and --tokens.")
+        if args.prompt is None:
+            args.prompt = DEFAULT_CAPTION_PREFIX
+    else:
+        args.min_tokens = 0
     args.questions = tuple(part.strip() for part in args.add.split(";")) if args.add is not None else DEFAULT_QUESTIONS
     if not all(args.questions):
         parser.error("Questions must be nonblank.")
@@ -168,7 +184,7 @@ def run(args, rows):
 
     if args.model == "base":
         # Raw image-conditioned continuation: no conversational wrapper or
-        # forced binary response. The optional prefix is purely experimental.
+        # forced binary response. A textual prefix guides caption continuation.
         bos = tok.id_to_token(tc["bos_token_id"])
         if not bos:
             raise ValueError("Missing Base beginning-of-sequence token.")
@@ -274,6 +290,7 @@ def run(args, rows):
         generated = []
         first_ms = None
         first_candidates = []
+        suppressed_stops = []
         terminal = None
         finish = "token_limit"
         for _ in range(args.tokens):
@@ -289,6 +306,13 @@ def run(args, rows):
                         token_id=candidate, piece=tok.id_to_token(candidate),
                         logit=float(logits[candidate]),
                     ))
+            if token in stop_ids and len(generated) < args.min_tokens:
+                # Preserve raw first-step candidates above; only prevent
+                # termination before the requested minimum. Never invent
+                # features for a predicted image or exceed the token cap.
+                suppressed_stops.append(dict(step=len(generated)+1, token_id=token))
+                logits[list(stop_ids)] = -np.inf
+                token = int(logits.argmax())
             if token in stop_ids:
                 terminal, finish = token, "eos"
                 break
@@ -313,6 +337,7 @@ def run(args, rows):
         return dict(
             caption=text, token_count=len(generated), finish_reason=finish,
             first_token_ms=first_ms, caption_empty=not bool(text.strip()),
+            suppressed_stop_count=len(suppressed_stops),
             caption_trace=dict(
                 input_ids=input_ids,
                 input_raw=tok.decode(input_ids, skip_special_tokens=False),
@@ -323,6 +348,7 @@ def run(args, rows):
                 predicted_tokens=token_details(predicted),
                 terminal_id=terminal,
                 first_candidates=first_candidates,
+                suppressed_stops=suppressed_stops,
             ),
         )
 
@@ -349,7 +375,8 @@ def run(args, rows):
                 evidence = dict(generated_count=item["token_count"],
                                 finish_reason=item["finish_reason"],
                                 first_token_ms=item["first_token_ms"],
-                                caption_empty=item["caption_empty"])
+                                caption_empty=item["caption_empty"],
+                                suppressed_stop_count=item["suppressed_stop_count"])
             else:
                 answers = []
                 for index, ids in enumerate(prompts, 1):
@@ -408,7 +435,11 @@ def report(path, args, rows, status):
                 '<p><strong>Failed: empty caption</strong></p>'
                 if row["caption_empty"] else f'<p>{escape(row["caption"])}</p>'
             )
-            detail += f'<p>{row["token_count"]} tokens; {escape(row["finish_reason"])}</p>'
+            detail += (
+                f'<p>Prefix: <code>{escape(repr(args.prompt))}</code></p>'
+                f'<p>{row["token_count"]} generated tokens; requested {args.min_tokens}–{args.tokens}; '
+                f'{escape(row["finish_reason"])}; {row["suppressed_stop_count"]} early stop predictions suppressed.</p>'
+            )
             # repr makes otherwise invisible whitespace and control characters
             # inspectable. Escape all model-derived content before rendering.
             def inspect_value(value):
@@ -423,6 +454,7 @@ def report(path, args, rows, status):
                 f'<p>Raw continuation: <code>{inspect_value(trace["generated_raw"])}</code></p>'
                 f'<p>Raw output including termination: <code>{inspect_value(trace["predicted_raw"])}</code></p>'
                 f'<p>Terminal token ID: {inspect_value(trace["terminal_id"])}</p>'
+                f'<p>Suppressed stop predictions: <code>{inspect_value(trace["suppressed_stops"])}</code></p>'
                 '<table><thead><tr><th>ID</th><th>Token piece</th><th>Raw decoded</th>'
                 '<th>Decoded without special tokens</th></tr></thead><tbody>'
             )
@@ -475,6 +507,7 @@ def main():
              logical_cpus=os.cpu_count(), cpu_features=cpu_features(), preprocess=args.preprocess,
              image_size=512, visual_tokens=64, first=args.range[0], last=args.range[1],
              question_count=len(args.questions) if args.model == "instruct" else 0,
+             min_new_tokens=args.min_tokens,
              max_new_tokens=args.tokens if args.model == "base" else 0)
         code = run(args, rows)
         status = "succeeded" if code == 0 else "failed"
