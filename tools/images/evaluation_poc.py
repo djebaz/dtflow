@@ -6,6 +6,7 @@ Use -r to override the sampling pool and -d to repeat a draw on unchanged histor
 Use -p letterbox to compare full-frame evaluation against the default center crop.
 Use -m s2 for MobileCLIP2-S2 INT8 or -m oc for OpenCLIP LAION-2B FP32; the default is S0.
 Use -q "red jacket, sitting on a bench" to replace the text used for similarity scoring.
+Use -a "red jacket; sitting on a bench; standing" to score independent additional descriptions.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
 
@@ -112,7 +113,14 @@ def arguments():
     parser.add_argument("-p", "--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
                         help="Image preprocessing: original center crop or full-frame resize with gray padding.")
     parser.add_argument("-q", "--prompt", help="Override the evaluation prompt for every selected image.")
+    parser.add_argument("-a", "--add", help="Additional independent text descriptions, separated by semicolons.")
     args = parser.parse_args()
+    if args.add is None:
+        args.add = []
+    else:
+        args.add = [part.strip() for part in args.add.split(";")]
+        if not all(args.add):
+            parser.error("--add requires nonblank semicolon-separated descriptions.")
     if args.prompt is not None and not args.prompt.strip():
         parser.error("--prompt must not be blank.")
     args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8", "oc": OPENCLIP}.get(args.model, args.model)
@@ -346,8 +354,15 @@ def write_report(path, args, rows, status):
                     f' · {escape(positive)} {display_score(row[f"{name}_positive"])}'
                     f' · {escape(negative)} {display_score(row[f"{name}_negative"])}</p>'
                 )
+            additional = ""
+            if args.add:
+                additional = '<h3>Additional semantic scores</h3>' + "".join(
+                    f'<p class="prompt">{escape(description)}: <b>{display_score(row["additional_scores"][f"ADD {index}"])}</b></p>'
+                    for index, description in enumerate(args.add, 1)
+                )
             detail = (
                 f'<strong>Prompt cosine similarity: {score}</strong>'
+                + additional +
                 '<h3>Experimental visual scores</h3>'
                 + "".join(preferences) +
                 f'<p>Prompt truncated: {"Yes" if row["prompt_truncated"] else "No"}'
@@ -408,6 +423,7 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 <p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly. {"EOS padding and attention mask" if args.model == OPENCLIP else "Zero padding"}.</p>
 <p>All displayed scores are raw values multiplied by 100 (score points, not percentages). JSONL diagnostics retain raw values. Prompt cosine ranges from −100 to +100 and measures image-text alignment, not a calibrated adherence rating.
 Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, displayed range −200 to +200; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
+Additional semantic scores are independent image-text cosines, in input order, not probabilities or an aggregate rating. Additional descriptions stay in this local report; JSONL records only numbered raw scores.
 A dash means no measurement (including cached text encoding). The full original prompt and decoded retained content are shown separately. When an override is active, tokenization and prompt cosine refer to the shared evaluation prompt, not the saved prompt. Decoded text may differ from original whitespace or capitalization because of tokenizer normalization. Raw text and input IDs stay in this local report, not the shared JSONL.
 This local report contains private prompts and links to original images; keep it on your machine unless you intend to share them.</p>
 {body}</body></html>"""
@@ -526,6 +542,15 @@ def run(args, report_rows):
     emit("quality_references_loaded", count=2*len(references),
          load_ms=(perf_counter()-before)*1000, score_method="cosine_margin_v1")
     cache = {}
+    additional_embeddings = {}
+    if args.add:
+        emit("stage", stage="additional_text_encoding")
+        before = perf_counter()
+        for index, description in enumerate(args.add, 1):
+            token_ids, evidence, _ = clip_tokens(tokenizer, description, start_id, end_id, pad_id)
+            additional_embeddings[f"ADD {index}"] = encode_text(token_ids, evidence)
+        emit("additional_references_loaded", count=len(additional_embeddings),
+             load_ms=(perf_counter()-before)*1000)
     successes, failures = [], 0
     total_cpu, total_wall = 0.0, 0.0
     for rank, row in selected:
@@ -599,6 +624,15 @@ def run(args, report_rows):
                 visual_scores.update({f"{name}_positive": pos, f"{name}_negative": neg,
                                       f"{name}_margin": pos-neg})
             quality_score_ms = (perf_counter()-before)*1000
+            additional_data = {}
+            if additional_embeddings:
+                before = perf_counter()
+                additional_scores = {
+                    name: cosine_similarity(np, img, embedding)
+                    for name, embedding in additional_embeddings.items()
+                }
+                additional_data = dict(additional_scores=additional_scores,
+                                       additional_score_ms=(perf_counter()-before)*1000)
             elapsed, consumed = perf_counter() - wall, process_time() - cpu
             total_cpu += consumed
             total_wall += elapsed
@@ -607,11 +641,14 @@ def run(args, report_rows):
                           image_ms=vision_ms, preprocess_ms=preprocess_ms, total_ms=elapsed*1000,
                           cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources(),
                           quality_score_ms=quality_score_ms, **visual_scores,
-                          **text_evidence, **geometry)
+                          **text_evidence, **geometry, **additional_data)
             successes.append(result)
             report_rows.append(dict(result, image=image, prompt=prompt, **private_text))
             emit("evaluation", **result)
-            print(f'{rank}: cosine={display_score(score)}, quality={display_score(visual_scores["quality_margin"], signed=True)} (×100), '
+            additional_log = "".join(
+                f", {name}={value:.4f}" for name, value in additional_data.get("additional_scores", {}).items()
+            )
+            print(f'{rank}: cosine={display_score(score)}, quality={display_score(visual_scores["quality_margin"], signed=True)} (×100){additional_log}, '
                   f'{elapsed*1000:.1f} ms (text cache: {hit})', flush=True)
         except Exception as exc:
             failures += 1
@@ -654,6 +691,7 @@ def main():
              os=platform.platform(), cpu=os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or None,
              logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory="tmp/evaluation_poc/logs",
              text_source="original" if args.prompt is None else "override",
+             additional_count=len(args.add),
              preprocess_mode=args.preprocess,
              preprocessing=preprocessing_description(args), score="cosine")
         code = run(args, report_rows)
