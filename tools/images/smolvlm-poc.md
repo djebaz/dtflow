@@ -45,6 +45,12 @@ Empty or whitespace-only decoded captions are now counted as unsuccessful evalua
 
 Token IDs, pieces, decoded text and logits for individual candidate tokens stay in the local report. Share only the diagnostic excerpt if comfortable with its contents. Numerical comparison against the original PyTorch checkpoint (using matched pixels and input IDs) remains a separate investigation; ONNX loading or nonempty output does not establish parity.
 
+## Console progress
+
+Both modes show model preparation and loading, the selected image count, and the current image's position in the batch and saved-image rank. While evaluating an image, the console identifies preprocessing, vision encoding, and decoder work. Base updates after each generated token, with its current count relative to the maximum token budget, average decoder tokens per second, and elapsed image time. Instruct updates after each completed question. The completion line reports the actual token count and stop reason (Base) or question count (Instruct), together with total, vision and decoder times. Failures are shown explicitly and the batch ends with succeeded/failed counts.
+
+In an interactive console, the current progress line is updated in place. When stdout is redirected, progress is written as ordinary lines at stage/question boundaries and approximately every five seconds of token generation. No extra dependency, background timer, console flag, or model preparation is needed. Progress is updated between inference calls; there is no invented percentage or ETA during a single vision encoder or decoder call. Caption text and questions remain private in the HTML report. Structured JSONL event names and payloads are unchanged; measured decoder time includes the small console-update overhead.
+
 ## Evidence
 
 Local HTML and shared JSONL are in ignored `tmp/smolvlm_poc/logs/`. The HTML includes original image links, captions or question scores and top tokens, plus timing. Do not share it unintentionally: it contains private image-derived descriptions and question text. JSONL records numeric question preferences and answer mass, safe output IDs, asset identity/hash, timings, peak process RSS, generated token count, requested minimum/maximum, early-stop suppression count, finish reason, failures and completion. Captions, question text and custom caption prefixes are not included in shared diagnostics. Compare matched output IDs, not ranks if saved history changes.
