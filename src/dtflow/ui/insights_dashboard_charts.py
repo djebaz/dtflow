@@ -578,6 +578,7 @@ class WeightSetMap(_Hit):
         self._max_count = 1
         self._lane: dict = {}
         self._rows: list[float] = []
+        self._best_at: list[dict] = []  # per LoRA row: weight -> (best score or None, number of sets)
         self.setAccessibleName("Tested weight sets on each LoRA's weight axis")
 
     def set_data(self, names, marks, metric: str) -> None:
@@ -592,7 +593,7 @@ class WeightSetMap(_Hit):
         scores = [m.score for m in self.marks if m.score is not None]
         self._score_range = (min(scores), max(scores)) if scores else (1.0, 5.0)
         self._max_count = max((m.count for m in self.marks), default=1) or 1
-        self._lane, self._rows = {}, []
+        self._lane, self._rows, self._best_at = {}, [], []
         for i in range(len(self.names)):
             groups: dict = {}
             for m in self.marks:
@@ -603,7 +604,11 @@ class WeightSetMap(_Hit):
                 lanes = max(lanes, used)
                 for index, key in enumerate(same):
                     self._lane[(i, key)] = (index % self.MAX_LANES, used)
-            self._rows.append(max(2 * self._head, (lanes - 1) * self.LANE + 2 * 7 + self._gutter))
+            self._rows.append(max(2 * self._head, (lanes - 1) * self.LANE + 2 * 7 + self._gutter) + self._head)
+            self._best_at.append({})
+            for value, same in groups.items():
+                scored = [m.score for m in self.marks if m.vector[i] == value and m.score is not None]
+                self._best_at[i][value] = (max(scored, default=None), len(same))
         self.setMinimumHeight(int(3 * self._gutter + 2 * self._head + sum(self._rows)) if self.marks else 0)
         self.setVisible(bool(self.marks))
         self.updateGeometry()
@@ -629,17 +634,30 @@ class WeightSetMap(_Hit):
     def _center(self, row, mark, left, right, tops):
         lane, used = self._lane[(row, mark.key)]
         top, bottom = tops[row]
-        return QPointF(self._x(mark.vector[row], left, right), (top + bottom) / 2 + (lane - (used - 1) / 2) * self.LANE)
+        return QPointF(
+            self._x(mark.vector[row], left, right),
+            (top + bottom - self._head) / 2 + (lane - (used - 1) / 2) * self.LANE,
+        )
+
+    def _level(self, mark):
+        """0 (worst shown) to 1 (best shown): the set's place in the scores on the map."""
+        low, high = self._score_range
+        return 1.0 if high <= low else (mark.score - low) / (high - low)
 
     def _radius(self, mark):
-        return 3.0 + 3.0 * (mark.count / self._max_count) ** 0.5
+        size = 3.0 + 3.0 * (mark.count / self._max_count) ** 0.5
+        return size if mark.score is None else size * (0.7 + 0.3 * self._level(mark))  # poor sets are smaller
+
+    def _ramp(self, t):
+        """The rating ramp, darker towards the poor end and lighter towards the best, so lightness also ranks."""
+        return mean_color(self.colors, 1 + 4 * t).lighter(int(75 + 55 * t))
 
     def _color(self, mark):
         if mark.score is None:
             return self.colors["secondary"]
-        low, high = self._score_range
-        t = 1.0 if high <= low else (mark.score - low) / (high - low)
-        return mean_color(self.colors, 1 + 4 * t)
+        color = self._ramp(self._level(mark))
+        color.setAlpha(int(140 + 115 * self._level(mark)))  # and poor sets are dimmer
+        return color
 
     # interaction ----------------------------------------------------------------------------------------------
     def keys(self):
@@ -738,14 +756,50 @@ class WeightSetMap(_Hit):
             dim = state is not None and mark.key not in secondary
             self._mark(painter, mark, left, right, tops, dim=dim)
         chosen = next((m for m in self.marks if m.key == primary), None)
+        if chosen is None and state is None:  # by default only the best set's line, dimmed
+            chosen = next((m for m in self.marks if m.score is not None), None)
+            faint = True
+        else:
+            faint = False
         if chosen is not None:
             points = [self._center(i, chosen, left, right, tops) for i in range(len(self.names))]
-            painter.setPen(QPen(colors["text"], 1.5))
+            line = QColor(colors["text"])
+            line.setAlpha(90 if faint else 255)
+            painter.setPen(QPen(line, 1 if faint else 1.5))
             for a, b in zip(points, points[1:], strict=False):
                 painter.drawLine(a, b)
-            self._mark(painter, chosen, left, right, tops, ring=True)
+            if not faint:
+                self._mark(painter, chosen, left, right, tops, ring=True)
+        self._value_labels(painter, left, right, tops)
         painter.setFont(self.font())
         self._legend(painter, QRectF(g, bottom + g, self.width() - 2 * g, head))
+
+    def _value_labels(self, painter, left, right, tops):
+        """Under each tested weight: its best score and number of sets, where they fit without touching."""
+        small = QFont(self.font())
+        small.setPointSizeF(small.pointSizeF() * 0.85)
+        painter.setFont(small)
+        painter.setPen(self.colors["secondary"])
+        metrics = painter.fontMetrics()
+        for i, (_top, bottom) in enumerate(tops):
+            edge = -1e9
+            for value in sorted(self._best_at[i]):
+                best, count = self._best_at[i][value]
+                text = (
+                    f"best {best:.1f} · {count} {'set' if count == 1 else 'sets'}"
+                    if best is not None
+                    else (f"{count} {'set' if count == 1 else 'sets'}")
+                )
+                width = metrics.horizontalAdvance(text)
+                x = self._x(value, left, right)
+                if x - width / 2 > edge + 6 and x - width / 2 >= 0 and x + width / 2 <= self.width():
+                    painter.drawText(
+                        QRectF(x - width / 2, bottom - self._head, width, self._head),
+                        Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine,
+                        text,
+                    )
+                    edge = x + width / 2
+        painter.setFont(self.font())
 
     def _mark(self, painter, mark, left, right, tops, *, dim=False, ring=False):
         color = QColor(self._color(mark))
@@ -774,7 +828,7 @@ class WeightSetMap(_Hit):
         x += metrics.horizontalAdvance(low_text) + 6
         ramp = QLinearGradient(x, 0, x + 72, 0)
         for stop in range(5):
-            ramp.setColorAt(stop / 4, mean_color(self.colors, 1 + stop))
+            ramp.setColorAt(stop / 4, self._ramp(stop / 4))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(ramp)
         painter.drawRoundedRect(QRectF(x, rect.center().y() - 4, 72, 8), 4, 4)

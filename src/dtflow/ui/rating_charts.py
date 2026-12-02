@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from functools import cache
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QScrollArea, QToolTip, QWidget
 
@@ -230,11 +230,21 @@ class _Hit(QWidget):
         if found is not None and found[0] is not None:
             self.activated.emit(found[0])
 
+    def _tooltip_position(self, point, text):
+        """Keep the tooltip inside the screen: Qt can place a wide one so its left edge is cut off."""
+        screen = self.screen()
+        if screen is None:
+            return point
+        area = screen.availableGeometry()
+        size = QFontMetrics(QToolTip.font()).boundingRect(0, 0, area.width() // 2, 0, Qt.TextFlag.TextWordWrap, text)
+        width = size.width() + 24  # tooltip frame and margins
+        return QPoint(max(area.left() + 4, min(point.x(), area.right() - width - 4)), point.y())
+
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip:
             found = self.hit(QPointF(event.pos()))  # QHelpEvent has pos(), not position()
             if found is not None and found[1]:
-                QToolTip.showText(event.globalPos(), found[1], self)
+                QToolTip.showText(self._tooltip_position(event.globalPos(), found[1]), found[1], self)
             else:
                 QToolTip.hideText()
                 event.ignore()
