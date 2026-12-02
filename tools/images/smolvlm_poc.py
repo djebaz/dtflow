@@ -268,24 +268,63 @@ def run(args, rows):
                     top_answer=tok.decode([int(logits.argmax())], skip_special_tokens=False))
 
     def caption(ids, features):
+        # Keep the exact prompt and selected tokens locally, even when decoding
+        # removes every generated token. No private token IDs enter diagnostics.
+        input_ids = ids[0].tolist()
         generated = []
         first_ms = None
-        stopped = False
+        first_candidates = []
+        terminal = None
+        finish = "token_limit"
         for _ in range(args.tokens):
             before = perf_counter()
-            token = int(next_logits(ids, features).argmax())
+            logits = next_logits(ids, features)
+            token = int(logits.argmax())
             if first_ms is None:
                 first_ms = (perf_counter()-before)*1000
+                top = np.argsort(logits)[-5:][::-1]
+                for candidate in top:
+                    candidate = int(candidate)
+                    first_candidates.append(dict(
+                        token_id=candidate, piece=tok.id_to_token(candidate),
+                        logit=float(logits[candidate]),
+                    ))
             if token in stop_ids:
-                stopped = True
+                terminal, finish = token, "eos"
                 break
             if token == image_id:
                 # A Base continuation can predict another image; we do not
                 # fabricate visual features for a second image.
-                return tok.decode(generated, skip_special_tokens=True), len(generated), "image_token", first_ms
+                terminal, finish = token, "image_token"
+                break
             generated.append(token)
             ids = np.concatenate((ids, np.asarray([[token]], dtype=np.int64)), axis=1)
-        return tok.decode(generated, skip_special_tokens=True), len(generated), "eos" if stopped else "token_limit", first_ms
+
+        def token_details(token_ids):
+            return [
+                dict(token_id=token, piece=tok.id_to_token(token),
+                     decoded=tok.decode([token], skip_special_tokens=False),
+                     visible=tok.decode([token], skip_special_tokens=True))
+                for token in token_ids
+            ]
+
+        predicted = generated + ([terminal] if terminal is not None else [])
+        text = tok.decode(generated, skip_special_tokens=True)
+        return dict(
+            caption=text, token_count=len(generated), finish_reason=finish,
+            first_token_ms=first_ms, caption_empty=not bool(text.strip()),
+            caption_trace=dict(
+                input_ids=input_ids,
+                input_raw=tok.decode(input_ids, skip_special_tokens=False),
+                input_pieces=[tok.id_to_token(token) for token in input_ids],
+                generated_ids=generated,
+                generated_raw=tok.decode(generated, skip_special_tokens=False),
+                predicted_raw=tok.decode(predicted, skip_special_tokens=False),
+                predicted_tokens=token_details(predicted),
+                terminal_id=terminal,
+                first_candidates=first_candidates,
+            ),
+        )
 
     timings = []
     failures = 0
@@ -306,9 +345,11 @@ def run(args, rows):
             stage = "decoder"
             before = perf_counter()
             if args.model == "base":
-                text, count, finish, first_ms = caption(prompts[0], features)
-                item.update(caption=text, token_count=count, finish_reason=finish)
-                evidence = dict(generated_count=count, finish_reason=finish, first_token_ms=first_ms)
+                item.update(caption(prompts[0], features))
+                evidence = dict(generated_count=item["token_count"],
+                                finish_reason=item["finish_reason"],
+                                first_token_ms=item["first_token_ms"],
+                                caption_empty=item["caption_empty"])
             else:
                 answers = []
                 for index, ids in enumerate(prompts, 1):
@@ -323,20 +364,29 @@ def run(args, rows):
                 evidence = dict(question_count=len(answers))
             decoder_ms = (perf_counter()-before)*1000
             total = (perf_counter()-started)*1000
-            timings.append(total)
             item.update(total_ms=total, image_ms=vision_ms, decoder_ms=decoder_ms)
-            emit("evaluation", rank=rank, output_id=identity, image_width=w, image_height=h,
-                 preprocess_ms=preprocess_ms, image_ms=vision_ms, decoder_ms=decoder_ms,
-                 total_ms=total, cpu_core_percent=100*(process_time()-cpu)/(total/1000),
-                 peak_rss_bytes=resources(), **evidence)
-            print(f"{rank}: {total:.1f} ms (vision {vision_ms:.1f}, decoder {decoder_ms:.1f})", flush=True)
+            measurement = dict(rank=rank, output_id=identity, image_width=w, image_height=h,
+                               preprocess_ms=preprocess_ms, image_ms=vision_ms, decoder_ms=decoder_ms,
+                               total_ms=total, cpu_core_percent=100*(process_time()-cpu)/(total/1000),
+                               peak_rss_bytes=resources(), **evidence)
+            if item.get("caption_empty", False):
+                failures += 1
+                item.update(error_type="EmptyCaption", stage="decoder")
+                emit("evaluation_failed", stage="decoder", error_type="EmptyCaption", **measurement)
+                print(f"{rank}: empty caption after {item['token_count']} tokens "
+                      f"({item['finish_reason']}); {total:.1f} ms. See local HTML token trace.",
+                      file=sys.stderr, flush=True)
+            else:
+                timings.append(total)
+                emit("evaluation", **measurement)
+                print(f"{rank}: {total:.1f} ms (vision {vision_ms:.1f}, decoder {decoder_ms:.1f})", flush=True)
         except Exception as exc:
             failures += 1
             item.update(error_type=type(exc).__name__, stage=stage)
             emit("evaluation_failed", rank=rank, output_id=identity, stage=stage, **failure_data(exc))
             print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr, flush=True)
         rows.append(item)
-    warm = [row["total_ms"] for row in rows[1:] if "total_ms" in row]
+    warm = [row["total_ms"] for row in rows[1:] if "total_ms" in row and "error_type" not in row]
     emit("summary", selected=len(selected), succeeded=len(timings), failed=failures,
          warm_median_ms=float(np.median(warm)) if warm else None,
          warm_p95_ms=float(np.percentile(warm, 95)) if warm else None,
@@ -353,7 +403,41 @@ def report(path, args, rows, status):
         except ValueError:
             url = row["image"].resolve().as_uri()
         if "caption" in row:
-            detail = f'<p>{escape(row["caption"]) or "(Empty caption)"}</p><p>{row["token_count"]} tokens; {escape(row["finish_reason"])}</p>'
+            trace = row["caption_trace"]
+            detail = (
+                '<p><strong>Failed: empty caption</strong></p>'
+                if row["caption_empty"] else f'<p>{escape(row["caption"])}</p>'
+            )
+            detail += f'<p>{row["token_count"]} tokens; {escape(row["finish_reason"])}</p>'
+            # repr makes otherwise invisible whitespace and control characters
+            # inspectable. Escape all model-derived content before rendering.
+            def inspect_value(value):
+                return escape(repr(value))
+
+            detail += (
+                '<details open><summary>Base token diagnostics (private)</summary>'
+                f'<p>Input IDs: <code>{inspect_value(trace["input_ids"])}</code></p>'
+                f'<p>Input pieces: <code>{inspect_value(trace["input_pieces"])}</code></p>'
+                f'<p>Input decoded: <code>{inspect_value(trace["input_raw"])}</code></p>'
+                f'<p>Generated IDs: <code>{inspect_value(trace["generated_ids"])}</code></p>'
+                f'<p>Raw continuation: <code>{inspect_value(trace["generated_raw"])}</code></p>'
+                f'<p>Raw output including termination: <code>{inspect_value(trace["predicted_raw"])}</code></p>'
+                f'<p>Terminal token ID: {inspect_value(trace["terminal_id"])}</p>'
+                '<table><thead><tr><th>ID</th><th>Token piece</th><th>Raw decoded</th>'
+                '<th>Decoded without special tokens</th></tr></thead><tbody>'
+            )
+            for token in trace["predicted_tokens"]:
+                detail += (
+                    f'<tr><td>{token["token_id"]}</td><td>{inspect_value(token["piece"])}</td>'
+                    f'<td>{inspect_value(token["decoded"])}</td><td>{inspect_value(token["visible"])}</td></tr>'
+                )
+            detail += '</tbody></table><p>First-step alternatives (raw logits, descending):</p><ul>'
+            for candidate in trace["first_candidates"]:
+                detail += (
+                    f'<li>{candidate["token_id"]}: {inspect_value(candidate["piece"])} '
+                    f'({candidate["logit"]:.4f})</li>'
+                )
+            detail += '</ul></details>'
         elif "answers" in row:
             detail = "".join(
                 f'<p>{escape(question)}<br>Yes preference: {answer["yes_preference"]:.3f}; '
@@ -369,7 +453,9 @@ def report(path, args, rows, status):
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>SmolVLM POC</title>'
         '<style>body{background:#24262a;color:#eee;font:16px sans-serif;margin:24px}'
         'article{display:flex;gap:24px;padding:12px;border-bottom:1px solid #555}'
-        'img{width:40%;height:420px;object-fit:contain}section{flex:1;overflow-wrap:anywhere}</style>'
+        'img{width:40%;height:420px;object-fit:contain}section{flex:1;min-width:0;overflow-wrap:anywhere}'
+        'table{border-collapse:collapse;font-size:13px}th,td{border:1px solid #555;padding:4px;text-align:left}'
+        'code{white-space:pre-wrap;overflow-wrap:anywhere}</style>'
         f'<h1>SmolVLM-256M {escape(args.model)}</h1><p>{escape(status)}; {escape(args.preprocess)}; {args.threads} threads.</p>'
         '<p>Local private report. Yes preference is conditional on the selected single-token Yes/No forms; '
         'answer mass is their combined probability in the full vocabulary. Neither is calibrated.</p>'
