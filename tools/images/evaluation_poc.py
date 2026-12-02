@@ -277,6 +277,11 @@ def image_geometry_label(row):
             f' · Image area retained: {row["retained_area_percent"]:.1f}%')
 
 
+def display_score(value, *, signed=False):
+    """Format a raw cosine or preference margin as readable score points."""
+    return f"{100 * value:+.2f}" if signed else f"{100 * value:.2f}"
+
+
 def write_report(path, args, rows, status):
     """Write a local review report without copying images or logging prompts."""
     def image_url(image):
@@ -295,14 +300,14 @@ def write_report(path, args, rows, status):
         prompt = escape(row["prompt"] if row["prompt"] is not None else "Original prompt unavailable.")
         heading = f'#{row["rank"]} · {escape(row["output_id"])}'
         if "cosine_similarity" in row:
-            score = f'{row["cosine_similarity"]:.4f}'
+            score = display_score(row["cosine_similarity"])
             preferences = []
             for name, (positive, negative) in QUALITY_PAIRS.items():
                 margin = row[f"{name}_margin"]
                 preferences.append(
-                    f'<p><b>{name.capitalize()} preference: {margin:+.4f}</b>'
-                    f' · {escape(positive)} {row[f"{name}_positive"]:.4f}'
-                    f' · {escape(negative)} {row[f"{name}_negative"]:.4f}</p>'
+                    f'<p><b>{name.capitalize()} preference: {display_score(margin, signed=True)}</b>'
+                    f' · {escape(positive)} {display_score(row[f"{name}_positive"])}'
+                    f' · {escape(negative)} {display_score(row[f"{name}_negative"])}</p>'
                 )
             detail = (
                 f'<strong>Prompt cosine similarity: {score}</strong>'
@@ -359,8 +364,8 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 <p>Image preprocessing: {escape(args.preprocess)} · RGB 256 × 256 · Bilinear resize · Pixel values divided by 255. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
 <p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly.</p>
-<p>Prompt cosine measures image-text alignment, not a calibrated adherence rating.
-Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, range −2 to +2; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
+<p>All displayed scores are raw values multiplied by 100 (score points, not percentages). JSONL diagnostics retain raw values. Prompt cosine ranges from −100 to +100 and measures image-text alignment, not a calibrated adherence rating.
+Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, displayed range −200 to +200; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
 A dash means no measurement (including cached text encoding). The full original prompt and decoded retained content are shown separately. Decoded text may differ from original whitespace or capitalization because of tokenizer normalization. Raw text and input IDs stay in this local report, not the shared JSONL.
 This local report contains private prompts and links to original images; keep it on your machine unless you intend to share them.</p>
 {body}</body></html>"""
@@ -541,7 +546,7 @@ def run(args, report_rows):
             successes.append(result)
             report_rows.append(dict(result, image=image, prompt=prompt, **private_text))
             emit("evaluation", **result)
-            print(f'{rank}: cosine={score:.4f}, quality={visual_scores["quality_margin"]:+.4f}, '
+            print(f'{rank}: cosine={display_score(score)}, quality={display_score(visual_scores["quality_margin"], signed=True)} (×100), '
                   f'{elapsed*1000:.1f} ms (text cache: {hit})', flush=True)
         except Exception as exc:
             failures += 1
