@@ -184,9 +184,11 @@ def acquire(model):
         cached = path.is_file() and path.stat().st_size > 0
         started = perf_counter()
         expected_hash = OPENCLIP_HASHES.get(name) if model == OPENCLIP else None
+        digest = None
         if cached and expected_hash:
             with path.open("rb") as stream:
-                cached = hashlib.file_digest(stream, "sha256").hexdigest() == expected_hash
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            cached = digest == expected_hash
         if not cached:
             temp = path.with_name(path.name + "." + uuid4().hex + ".part")
             try:
@@ -200,14 +202,16 @@ def acquire(model):
                     raise ValueError("Incomplete model download.")
                 if expected_hash:
                     with temp.open("rb") as stream:
-                        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_hash:
-                            print(f"Model download checksum mismatch: {name}", file=sys.stderr)
-                            raise ValueError("Model download checksum mismatch.")
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    if digest != expected_hash:
+                        print(f"Model download checksum mismatch: {name}", file=sys.stderr)
+                        raise ValueError("Model download checksum mismatch.")
                 temp.replace(path)
             finally:
                 temp.unlink(missing_ok=True)
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest is None:
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
         emit("asset", model=upstream, asset=name, cache_hit=cached, size_bytes=path.stat().st_size,
              sha256=digest, acquisition_ms=(perf_counter() - started) * 1000)
         paths[name] = path
@@ -300,12 +304,13 @@ def cosine_similarity(np, image_embedding, text_embedding):
 
 def image_geometry_label(row):
     """Describe the actual spatial transformation in the local report."""
+    size = row["encoder_image_size"]
     if row["preprocess_mode"] == "letterbox":
-        return (f'256 × 256 letterbox · Gray padding (RGB 128, 128, 128)'
+        return (f'{size} × {size} letterbox · Gray padding (RGB 128, 128, 128)'
                 f' · Left/top/right/bottom: {row["pad_left"]}/{row["pad_top"]}/'
                 f'{row["pad_right"]}/{row["pad_bottom"]} px'
                 f' · Image content retained: 100%')
-    return (f'256 × 256 center crop at ({row["crop_left"]}, {row["crop_top"]})'
+    return (f'{size} × {size} center crop at ({row["crop_left"]}, {row["crop_top"]})'
             f' · Image area retained: {row["retained_area_percent"]:.1f}%')
 
 
@@ -400,7 +405,7 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 {override_html}
 <p>Image preprocessing: {escape(args.preprocess)} · {escape(preprocessing_description(args))}. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
-<p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly.</p>
+<p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly. {"EOS padding and attention mask" if args.model == OPENCLIP else "Zero padding"}.</p>
 <p>All displayed scores are raw values multiplied by 100 (score points, not percentages). JSONL diagnostics retain raw values. Prompt cosine ranges from −100 to +100 and measures image-text alignment, not a calibrated adherence rating.
 Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, displayed range −200 to +200; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
 A dash means no measurement (including cached text encoding). The full original prompt and decoded retained content are shown separately. When an override is active, tokenization and prompt cosine refer to the shared evaluation prompt, not the saved prompt. Decoded text may differ from original whitespace or capitalization because of tokenizer normalization. Raw text and input IDs stay in this local report, not the shared JSONL.
@@ -486,7 +491,7 @@ def run(args, report_rows):
         if actual != expected:
             raise ValueError("Unexpected encoder input contract.")
         emit("model_loaded", asset=name, load_ms=(perf_counter()-before)*1000,
-             providers=session.get_providers(), input_name=expected,
+             providers=session.get_providers(), input_name=expected[0], input_names=expected,
              threads=args.threads, peak_rss_bytes=resources())
         return session
 
@@ -557,7 +562,7 @@ def run(args, report_rows):
                     frame = rgb.crop((left, top, left+size, top+size))
                     geometry = dict(crop_left=left, crop_top=top,
                                     retained_area_percent=100*size*size/(rgb.width*rgb.height))
-                geometry.update(preprocess_mode=args.preprocess, image_width=w, image_height=h,
+                geometry.update(preprocess_mode=args.preprocess, encoder_image_size=size, image_width=w, image_height=h,
                                 resized_width=rgb.width, resized_height=rgb.height)
                 pixels = np.asarray(frame, dtype=np.float32) / 255
                 if openclip:
