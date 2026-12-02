@@ -290,7 +290,7 @@ def run(args):
 def main():
     args = arguments()
     run_id = uuid4().hex
-    directory = SCRATCH / "runs" / run_id
+    directory = SCRATCH / "logs"
     session = configure_logging(directory=directory, dev=True, session=run_id)
     status = "failed"
     try:
@@ -298,7 +298,7 @@ def main():
              license="apple-amlr", revision="main", threads=args.threads, first=args.range[0], last=args.range[1],
              default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
              os=platform.platform(), cpu=os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or None,
-             logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory=f"tmp/evaluation_poc/runs/{run_id}",
+             logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory="tmp/evaluation_poc/logs",
              preprocessing="RGB shortest-edge 256 bilinear center crop /255", score="cosine")
         code = run(args)
         status = "succeeded" if code == 0 else "failed"
@@ -313,7 +313,7 @@ def main():
     finally:
         emit("finished", status=status, peak_rss_bytes=resources())
         session.close()
-        print(f"Diagnostics: {directory.relative_to(ROOT)}")
+        print(f"Diagnostics: {session.path.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
