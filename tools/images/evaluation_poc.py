@@ -3,6 +3,7 @@
 Run with uv run --with "tokenizers==0.22.2" python tools/images/evaluation_poc.py -r 1-10.
 Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
 Use -r to override the sampling pool and --seed to repeat a draw on unchanged history.
+Use --preprocess letterbox to compare full-frame evaluation against the default center crop.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
 
@@ -79,6 +80,8 @@ def arguments():
     parser.add_argument("--seed", type=int, help="Repeat a random draw on unchanged output history.")
     parser.add_argument("-m", "--model", choices=["mobileclip2-s0-int8"], default="mobileclip2-s0-int8")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
+    parser.add_argument("--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
+                        help="Image preprocessing: original center crop or full-frame resize with gray padding.")
     args = parser.parse_args()
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive.")
@@ -241,6 +244,17 @@ def clip_special_ids(config):
     raise ValueError("CLIP start/end tokens not found in tokenizer vocabulary.")
 
 
+def image_geometry_label(row):
+    """Describe the actual spatial transformation in the local report."""
+    if row["preprocess_mode"] == "letterbox":
+        return (f'256 × 256 letterbox · Gray padding (RGB 128, 128, 128)'
+                f' · Left/top/right/bottom: {row["pad_left"]}/{row["pad_top"]}/'
+                f'{row["pad_right"]}/{row["pad_bottom"]} px'
+                f' · Image content retained: 100%')
+    return (f'256 × 256 center crop at ({row["crop_left"]}, {row["crop_top"]})'
+            f' · Image area retained: {row["retained_area_percent"]:.1f}%')
+
+
 def write_report(path, args, rows, status):
     """Write a local review report without copying images or logging prompts."""
     def image_url(image):
@@ -269,7 +283,7 @@ def write_report(path, args, rows, status):
                 f' · EOS index (zero-based): {row["eos_position"]}</p>'
                 f'<p>Image: {row["image_width"]} × {row["image_height"]}'
                 f' · Resized: {row["resized_width"]} × {row["resized_height"]}'
-                f' · 256 × 256 center crop at ({row["crop_left"]}, {row["crop_top"]})</p>'
+                f' · {image_geometry_label(row)}</p>'
                 f'<h3>Decoded content sent to text encoder</h3><p class="prompt">{escape(row["encoded_text"])}</p>'
                 f'<details><summary>Tokenization details</summary>'
                 f'<h3>Retained token pieces</h3><p class="prompt">{escape(json.dumps(row["content_pieces"], ensure_ascii=False))}</p>'
@@ -309,6 +323,7 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 @media(max-width:650px) {{article {{grid-template-columns:1fr}}}}
 </style></head><body><h1>DTFlow image evaluation</h1>
 <p>Session: {escape(path.stem)} · Model: {escape(args.model)} · Threads: {args.threads} · {escape(selection)}</p>
+<p>Image preprocessing: {escape(args.preprocess)} · RGB 256 × 256 · Bilinear resize · Pixel values divided by 255. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
 <p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly.</p>
 <p>Cosine similarity is an embedding similarity, not a calibrated adherence rating.
@@ -416,10 +431,26 @@ def run(args, report_rows):
             with Image.open(image) as source:
                 rgb = source.convert("RGB")
                 w, h = rgb.size
-                ratio = 256 / min(w, h)
-                rgb = rgb.resize((round(w * ratio), round(h * ratio)), Image.Resampling.BILINEAR)
-                left, top = (rgb.width - 256) // 2, (rgb.height - 256) // 2
-                pixels = np.asarray(rgb.crop((left, top, left+256, top+256)), dtype=np.float32)
+                if args.preprocess == "letterbox":
+                    ratio = 256 / max(w, h)
+                    rgb = rgb.resize((max(1, round(w * ratio)), max(1, round(h * ratio))),
+                                     Image.Resampling.BILINEAR)
+                    left, top = (256 - rgb.width) // 2, (256 - rgb.height) // 2
+                    frame = Image.new("RGB", (256, 256), (128, 128, 128))
+                    frame.paste(rgb, (left, top))
+                    geometry = dict(pad_left=left, pad_top=top,
+                                    pad_right=256-rgb.width-left, pad_bottom=256-rgb.height-top,
+                                    retained_area_percent=100.0)
+                else:
+                    ratio = 256 / min(w, h)
+                    rgb = rgb.resize((round(w * ratio), round(h * ratio)), Image.Resampling.BILINEAR)
+                    left, top = (rgb.width - 256) // 2, (rgb.height - 256) // 2
+                    frame = rgb.crop((left, top, left+256, top+256))
+                    geometry = dict(crop_left=left, crop_top=top,
+                                    retained_area_percent=100*256*256/(rgb.width*rgb.height))
+                geometry.update(preprocess_mode=args.preprocess, image_width=w, image_height=h,
+                                resized_width=rgb.width, resized_height=rgb.height)
+                pixels = np.asarray(frame, dtype=np.float32)
                 pixels = np.ascontiguousarray((pixels / 255).transpose(2, 0, 1)[None])
             preprocess_ms = (perf_counter() - before) * 1000
             stage = "text"
@@ -453,11 +484,9 @@ def run(args, report_rows):
                           cache_hit=hit, prompt_truncated=truncated, tokenize_ms=tokenize_ms, text_ms=text_ms,
                           image_ms=vision_ms, preprocess_ms=preprocess_ms, total_ms=elapsed*1000,
                           cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources(),
-                          **text_evidence)
+                          **text_evidence, **geometry)
             successes.append(result)
-            report_rows.append(dict(result, image=image, prompt=prompt, **private_text,
-                                    image_width=w, image_height=h, resized_width=rgb.width,
-                                    resized_height=rgb.height, crop_left=left, crop_top=top))
+            report_rows.append(dict(result, image=image, prompt=prompt, **private_text))
             emit("evaluation", **result)
             print(f"{rank}: cosine={score:.4f}, {elapsed*1000:.1f} ms (text cache: {hit})", flush=True)
         except Exception as exc:
@@ -469,6 +498,7 @@ def run(args, report_rows):
             print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr)
     warm = [item["total_ms"] for item in successes if item["rank"] != selected[0][0]]
     emit("summary", selected=len(selected), succeeded=len(successes), failed=failures,
+         preprocess_mode=args.preprocess,
          warm_count=len(warm), warm_median_ms=float(np.median(warm)) if warm else None,
          warm_p95_ms=float(np.percentile(warm, 95)) if warm else None,
          cached_count=sum(item["cache_hit"] for item in successes),
@@ -497,7 +527,10 @@ def main():
              default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
              os=platform.platform(), cpu=os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or None,
              logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory="tmp/evaluation_poc/logs",
-             preprocessing="RGB shortest-edge 256 bilinear center crop /255", score="cosine")
+             preprocess_mode=args.preprocess,
+             preprocessing=("RGB longest-edge 256 bilinear gray letterbox (RGB 128, 128, 128) /255"
+                            if args.preprocess == "letterbox"
+                            else "RGB shortest-edge 256 bilinear center crop /255"), score="cosine")
         code = run(args, report_rows)
         status = "succeeded" if code == 0 else "failed"
     except KeyboardInterrupt:
