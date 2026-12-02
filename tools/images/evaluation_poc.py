@@ -196,6 +196,24 @@ def cpu_features():
     return {"avx": None, "avx2": None}
 
 
+def clip_tokens(tokenizer, prompt, start_id, end_id):
+    """Build the fixed CLIP context, retaining EOS even for long prompts."""
+    ids = list(tokenizer.encode(prompt, add_special_tokens=False).ids)
+    result = [start_id, *ids[:75], end_id]
+    return result + [0] * (77 - len(result)), len(ids) > 75
+
+
+def clip_special_ids(path):
+    """Resolve CLIP boundary tokens from the downloaded vocabulary."""
+    config = json.loads(path.read_text(encoding="utf-8"))
+    vocabulary = dict(config["model"]["vocab"])
+    vocabulary.update({item["content"]: item["id"] for item in config.get("added_tokens", [])})
+    for start, end in (("<|startoftext|>", "<|endoftext|>"), ("<start_of_text>", "<end_of_text>")):
+        if start in vocabulary and end in vocabulary:
+            return vocabulary[start], vocabulary[end]
+    raise ValueError("CLIP start/end tokens not found in tokenizer vocabulary.")
+
+
 def run(args):
     emit("stage", stage="import_runtime")
     import numpy as np
@@ -223,8 +241,7 @@ def run(args):
     before = perf_counter()
     tokenizer = Tokenizer.from_file(str(assets["tokenizer.json"]))
     emit("stage", stage="tokenizer_configure")
-    tokenizer.enable_truncation(max_length=77)
-    tokenizer.enable_padding(length=77, pad_id=0)
+    start_id, end_id = clip_special_ids(assets["tokenizer.json"])
     tokenizer_ms = (perf_counter() - before) * 1000
 
     def load(name, expected):
@@ -242,7 +259,8 @@ def run(args):
 
     vision = load(ASSETS[1], "pixel_values")
     text = load(ASSETS[2], "input_ids")
-    emit("tokenizer_loaded", load_ms=tokenizer_ms, context_length=77)
+    emit("tokenizer_loaded", load_ms=tokenizer_ms, context_length=77,
+         start_token_id=start_id, end_token_id=end_id, pad_token_id=0, truncation="manual")
     cache = {}
     successes, failures = [], 0
     total_cpu, total_wall = 0.0, 0.0
@@ -271,15 +289,16 @@ def run(args):
             hit = prompt in cache
             tokenize_ms = text_ms = None
             if hit:
-                txt = cache[prompt]
+                txt, truncated = cache[prompt]
             else:
                 before = perf_counter()
-                ids = np.asarray([tokenizer.encode(prompt).ids], dtype=np.int64)
+                token_ids, truncated = clip_tokens(tokenizer, prompt, start_id, end_id)
+                ids = np.asarray([token_ids], dtype=np.int64)
                 tokenize_ms = (perf_counter() - before) * 1000
                 before = perf_counter()
                 txt = text.run(None, {"input_ids": ids})[0].reshape(-1)
                 text_ms = (perf_counter() - before) * 1000
-                cache[prompt] = txt
+                cache[prompt] = (txt, truncated)
             stage = "vision"
             before = perf_counter()
             img = vision.run(None, {"pixel_values": pixels})[0].reshape(-1)
@@ -293,7 +312,7 @@ def run(args):
             total_cpu += consumed
             total_wall += elapsed
             result = dict(rank=rank, output_id=identity, model=args.model, cosine_similarity=score,
-                          cache_hit=hit, tokenize_ms=tokenize_ms, text_ms=text_ms,
+                          cache_hit=hit, prompt_truncated=truncated, tokenize_ms=tokenize_ms, text_ms=text_ms,
                           image_ms=vision_ms, preprocess_ms=preprocess_ms, total_ms=elapsed*1000,
                           cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources())
             successes.append(result)
