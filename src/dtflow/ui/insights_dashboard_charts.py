@@ -18,7 +18,6 @@ from dtflow.ui.rating_charts import (
     Series,
     WeightPlot,
     _Hit,
-    _text_on,
     mean_color,
     paint_rating_key,
     palette,
@@ -571,8 +570,9 @@ class WeightSetMap(_Hit):
     staying visible and the rest dimmed."""
 
     emphasized = Signal(object, object)  # (primary key, secondary keys), for the linked list
-    LANE = 8
-    MAX_LANES = 4
+    LANE = 12  # vertical step between stacked dots
+    SLOTS = 12  # dots shown side by side in two columns per weight before they wrap onto each other
+    PITCH = 13  # horizontal distance between the two columns
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -612,13 +612,13 @@ class WeightSetMap(_Hit):
             groups: dict = {}
             for m in self.marks:
                 groups.setdefault(m.vector[i], []).append(m.key)
-            lanes = 1
+            lines = 1
             for same in groups.values():
-                used = min(len(same), self.MAX_LANES)
-                lanes = max(lanes, used)
+                used = min(len(same), self.SLOTS)
+                lines = max(lines, (used + 1) // 2)
                 for index, key in enumerate(same):
-                    self._lane[(i, key)] = (index % self.MAX_LANES, used)
-            self._rows.append(max(2 * self._head, (lanes - 1) * self.LANE + 2 * 7 + self._gutter) + self._head)
+                    self._lane[(i, key)] = (index % self.SLOTS, used)
+            self._rows.append(max(2 * self._head, (lines - 1) * self.LANE + 2 * 8 + self._gutter) + self._head)
             self._best_at.append({})
             for value, same in groups.items():
                 scored = [m.score for m in self.marks if m.vector[i] == value and m.score is not None]
@@ -646,11 +646,13 @@ class WeightSetMap(_Hit):
         return left + (right - left) * (value - self._low) / (self._high - self._low)
 
     def _center(self, row, mark, left, right, tops):
-        lane, used = self._lane[(row, mark.key)]
+        slot, used = self._lane[(row, mark.key)]
         top, bottom = tops[row]
+        columns = 1 if used == 1 else 2
+        lines = (used + 1) // 2
         return QPointF(
-            self._x(mark.vector[row], left, right),
-            (top + bottom - self._head) / 2 + (lane - (used - 1) / 2) * self.LANE,
+            self._x(mark.vector[row], left, right) + ((slot % 2) - (columns - 1) / 2) * self.PITCH,
+            (top + bottom - self._head) / 2 + (slot // 2 - (lines - 1) / 2) * self.LANE,
         )
 
     def _level(self, mark):
@@ -660,12 +662,12 @@ class WeightSetMap(_Hit):
 
     def _radius(self, mark):
         if self._min_count == self._max_count:  # size only says something where the counts really differ
-            return 5.0
-        return 3.0 + 3.0 * (mark.count / self._max_count) ** 0.5
+            return 6.0
+        return 4.5 + 3.0 * (mark.count / self._max_count) ** 0.5
 
     def _ramp(self, t):
-        """The rating ramp, darker towards the poor end and lighter towards the best, so lightness also ranks."""
-        return mean_color(self.colors, 1 + 4 * t).lighter(int(55 + 120 * t))
+        """The theme's blue-to-purple rating ramp, stretched to the scores shown."""
+        return mean_color(self.colors, 1 + 4 * t)  # the theme's own rating ramp
 
     def _color(self, mark):
         if mark.score is None:
@@ -819,7 +821,7 @@ class WeightSetMap(_Hit):
     def _mark(self, painter, mark, left, right, tops, *, dim=False, ring=False):
         color = QColor(self._color(mark))
         if dim:
-            color.setAlpha(70)
+            color.setAlpha(110)
         radius = self._radius(mark)
         hollow = mark.score is None
         for i in range(len(self.names)):
@@ -831,7 +833,7 @@ class WeightSetMap(_Hit):
             halo = None
             if not hollow:  # a thin light outline keeps neighbouring and overlapping dots apart
                 halo = QColor(self.colors["text"])
-                halo.setAlpha(40 if dim else 150)
+                halo.setAlpha(50 if dim else 230)
             _marker(painter, "circle", center, radius, color, hollow=hollow, outline=halo, width=2 if hollow else 1)
 
     def _legend(self, painter, rect):
@@ -867,119 +869,6 @@ class WeightSetMap(_Hit):
                 (_dot_swatch(self.colors["secondary"]), "Larger = more ratings"),
             ),
         )
-
-
-class WeightSetGrid(WeightSetMap):
-    """Alternative to the dot map: one row per LoRA, one column per observed weight.
-
-    A cell is coloured by the best score among the sets using that LoRA at that weight and says how many sets
-    share it; an untested weight is empty. The emphasised set is a ring in one cell per row."""
-
-    def set_data(self, names, marks, metric: str, minimum: int = 1) -> None:
-        super().set_data(names, marks, metric, minimum)
-        self._values = sorted({v for m in self.marks for v in m.vector})
-        self._rows = [2 * self._head + 2 * self._gutter] * len(self.names)
-        self.setMinimumHeight(int(3 * self._gutter + 2 * self._head + sum(self._rows)) if self.marks else 0)
-
-    def _cell(self, row, value, left, right, tops):
-        width = (right - left) / max(1, len(self._values))
-        column = self._values.index(value)
-        top, bottom = tops[row]
-        return QRectF(left + column * width + 3, top + 3, width - 6, bottom - top - 6)
-
-    def _center(self, row, mark, left, right, tops):
-        return self._cell(row, mark.vector[row], left, right, tops).center()
-
-    def _probe(self, point):
-        if not self.marks or not self._values:
-            return None
-        left, right, tops, _ = self._frame()
-        for i, (top, bottom) in enumerate(tops):
-            if not (top <= point.y() < bottom and left <= point.x() < right):
-                continue
-            value = self._values[
-                min(int((point.x() - left) / ((right - left) / len(self._values))), len(self._values) - 1)
-            ]
-            same = [m for m in self.marks if m.vector[i] == value]
-            if not same:
-                return None
-            best = next((m for m in same if m.score is not None), same[0])  # marks are best first
-            tip = (
-                f"Best set with {self.names[i]} at {value:g} ({len(same)} "
-                f"{'set shares' if len(same) == 1 else 'sets share'} this weight)\n{best.tip}"
-            )
-            return best.key, frozenset(m.key for m in same) - {best.key}, tip
-        return None
-
-    def paintEvent(self, _event):
-        if not self.marks:
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        colors, g, head = self.colors, self._gutter, self._head
-        left, right, tops, bottom = self._frame()
-        state = self._hover if self._hover is not None else ((self.current, frozenset()) if self.current else None)
-        primary, secondary = state if state else (None, frozenset())
-        chosen = next((m for m in self.marks if m.key == primary), None)
-        faint = chosen is None and state is None
-        if faint:  # by default only the best set, dimmed
-            chosen = next((m for m in self.marks if m.score is not None), None)
-        width = (right - left) / max(1, len(self._values))
-        painter.setPen(colors["secondary"])
-        for column, value in enumerate(self._values):
-            painter.drawText(
-                QRectF(left + column * width, g, width, head),
-                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine,
-                f"{value:g}",
-            )
-        for i, (top, low_edge) in enumerate(tops):
-            painter.setPen(colors["text"])
-            name = painter.fontMetrics().elidedText(self.names[i], Qt.TextElideMode.ElideRight, int(left - 2 * g))
-            painter.drawText(QRectF(g, top, left - 2 * g, low_edge - top), Qt.AlignmentFlag.AlignVCenter, name)
-            for value in self._values:
-                best, count = self._best_at[i].get(value, (None, 0))
-                if not count:
-                    continue
-                cell = self._cell(i, value, left, right, tops)
-                lit = state is None or any(
-                    m.vector[i] == value and (m.key == primary or m.key in secondary) for m in self.marks
-                )
-                if best is None:
-                    painter.setPen(QPen(colors["secondary"], 1))
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    text_color = colors["secondary"]
-                else:
-                    fill = self._ramp(self._level_of(best))
-                    if not lit:
-                        fill.setAlpha(70)
-                    painter.setPen(Qt.PenStyle.NoPen)
-                    painter.setBrush(fill)
-                    text_color = _text_on(fill) if lit else colors["secondary"]
-                painter.drawRoundedRect(cell, 4, 4)
-                painter.setPen(text_color)
-                sets = f"{count} {'set' if count == 1 else 'sets'}"
-                painter.drawText(
-                    cell,
-                    Qt.AlignmentFlag.AlignCenter,
-                    f"best {best:.1f}\n{sets}" if best is not None else f"not ranked\n{sets}",
-                )
-        if chosen is not None:
-            points = [self._cell(i, chosen.vector[i], left, right, tops) for i in range(len(self.names))]
-            line = QColor(colors["text"])
-            line.setAlpha(110 if faint else 255)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            for cell in points:
-                painter.setPen(QPen(line, 2))
-                painter.drawRoundedRect(cell.adjusted(-1, -1, 1, 1), 4, 4)
-            painter.setPen(QPen(line, 1.5))
-            for a, b in zip(points, points[1:], strict=False):
-                painter.drawLine(QPointF(a.center().x(), a.bottom() + 1), QPointF(b.center().x(), b.top() - 1))
-        painter.setFont(self.font())
-        self._legend(painter, QRectF(g, bottom + g, self.width() - 2 * g, head))
-
-    def _level_of(self, score):
-        low, high = self._score_range
-        return 1.0 if high <= low else (score - low) / (high - low)
 
 
 class DistributionTable(BarTable):

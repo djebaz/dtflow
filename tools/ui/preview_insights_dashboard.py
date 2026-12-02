@@ -25,7 +25,7 @@ from dtflow.ui.insights_dashboard_charts import (
     ResolutionDistribution,
     ResolutionMeans,
     WeightRangeComparison,
-    WeightSetGrid,
+    WeightSetMap,
     WeightSetMark,
 )
 from dtflow.ui.rating_charts import Cell, Row, Series, palette
@@ -221,7 +221,7 @@ def populate(root, sparse=False):
             for (name, f, q), count in zip(COMBINATIONS, (8, 5, 1), strict=True)
         ],
     )
-    joint_weights = _mount(root, "combinationWeightsHost", WeightSetGrid())
+    joint_weights = _mount(root, "combinationWeightsHost", WeightSetMap())
     weight_sets = _mount(root, "combinationWeightsHost", DistributionTable())
     weight_sets.configure(("Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (4, 3, 2, 2, 7))
     joint_weights.emphasized.connect(weight_sets.emphasize)
