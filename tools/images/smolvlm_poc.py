@@ -34,7 +34,7 @@ INSTRUCT_ASSETS = {
     "embed": "onnx/embed_tokens_int8.onnx",
     "decoder": "onnx/decoder_model_merged_int8.onnx",
 }
-BASE_NAMES = dict(config="config.json", tokenizer="tokenizer.json",
+BASE_NAMES = dict(config="config.json", tokenizer="tokenizer.json", processor="preprocessor_config.json",
                   vision="vision.onnx", embed="embed.onnx", decoder="decoder.onnx")
 DEFAULT_QUESTIONS = ("Are the person's feet visible in this image?",
                      "Is the person wearing shoes?")
@@ -144,10 +144,9 @@ def run(args, rows):
     vc = config["vision_config"]
     if (vc["image_size"], vc["patch_size"], config["scale_factor"]) != (512, 16, 4):
         raise ValueError("Unsupported SmolVLM image configuration.")
-    if args.model == "instruct":
-        proc = json.loads(paths["processor"].read_text(encoding="utf-8"))
-        if proc["image_mean"] != [0.5]*3 or proc["image_std"] != [0.5]*3:
-            raise ValueError("Unexpected image normalization.")
+    proc = json.loads(paths["processor"].read_text(encoding="utf-8"))
+    if proc["image_mean"] != [0.5]*3 or proc["image_std"] != [0.5]*3:
+        raise ValueError("Unexpected image normalization.")
     tok = Tokenizer.from_file(str(paths["tokenizer"]))
     tok.no_padding()
     tok.no_truncation()
