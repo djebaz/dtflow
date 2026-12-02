@@ -6,7 +6,16 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QIODevice, QObject, Qt
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHeaderView,
+    QLabel,
+    QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
+    QWidget,
+)
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
 from dtflow.core.rating_insights import SIZE_BANDS, TOLERANCE, ratio_value, size_band_label, weight_set_key
@@ -106,7 +115,14 @@ class InsightsOverview(QObject):
         self.guidance_q = self._mount("guidanceQualityHost", RangeTrend())
         self.timing = self._mount("stepTimeHost", CallTimeTrend())
         self.weight_map = self._mount("combinationWeightsHost", WeightSetMap())
-        self.weight_sets = self._mount("combinationWeightsHost", DistributionTable())
+        self.weight_sets = DistributionTable()
+        self.owner._chart(self.weight_sets)
+        # The list can hold up to 40 sets: it scrolls inside a capped height instead of stretching the page.
+        self.weight_scroll = QScrollArea()
+        self.weight_scroll.setWidgetResizable(True)
+        self.weight_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.weight_scroll.setWidget(self.weight_sets)
+        self.widget.findChild(QWidget, "combinationWeightsHost").layout().addWidget(self.weight_scroll)
         self.weight_sets.configure(("Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (4, 3, 2, 2, 7))
         # The map and the list show the same sets: hover and selection follow in both.
         self.weight_map.emphasized.connect(self.weight_sets.emphasize)
@@ -489,6 +505,7 @@ class InsightsOverview(QObject):
             self._tip(setting),
         )
 
+    WEIGHT_SET_ROWS = 8  # rows visible before the list scrolls
     SMALL_N = 5  # up to this many ratings per dimension, a distribution bar says nothing: list the ratings
 
     def _set_ratings(self, ev):
@@ -543,6 +560,9 @@ class InsightsOverview(QObject):
             (f"Weights: {names}" if names else "Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (5, 3, 2, 2, 7)
         )
         self.weight_sets.set_rows(tuple(rows))
+        visible = self.weight_sets.HEAD + self.WEIGHT_SET_ROWS * self.weight_sets.ROW + 4
+        self.weight_scroll.setFixedHeight(min(self.weight_sets.minimumHeight(), visible))
+        self.weight_scroll.setVisible(bool(rows))
         self.weight_map.set_data(
             [display_label(n) for n in setting.context[-1]] if setting else (),
             marks,
