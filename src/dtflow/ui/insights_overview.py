@@ -19,7 +19,7 @@ from dtflow.ui.insights_dashboard_charts import (
     ResolutionDistribution,
     ResolutionMeans,
     WeightRangeComparison,
-    WeightSetMap,
+    WeightSetGrid,
     WeightSetMark,
 )
 from dtflow.ui.rating_charts import Cell, Row, Series, palette
@@ -105,7 +105,7 @@ class InsightsOverview(QObject):
         self.guidance_f = self._mount("guidanceFidelityHost", RangeTrend())
         self.guidance_q = self._mount("guidanceQualityHost", RangeTrend())
         self.timing = self._mount("stepTimeHost", CallTimeTrend())
-        self.weight_map = self._mount("combinationWeightsHost", WeightSetMap())
+        self.weight_map = self._mount("combinationWeightsHost", WeightSetGrid())
         self.weight_sets = self._mount("combinationWeightsHost", DistributionTable())
         self.weight_sets.configure(("Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (4, 3, 2, 2, 7))
         # The map and the list show the same sets: hover and selection follow in both.

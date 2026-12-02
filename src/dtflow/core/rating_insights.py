@@ -18,6 +18,7 @@ RATIO_TOLERANCE = 0.03
 SIZE_CUTS_MP = (0.7, 1.4)
 SIZE_BANDS = ("Small", "Medium", "Large")
 MAX_ROWS = 12
+MAX_WEIGHT_SETS = 40  # tested weight sets listed and drawn per combination
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,7 +396,7 @@ def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | 
         "",
         (low, high),
         evidence([record for records in points.values() for record in records]),
-        weight_sets=tuple(sets[:MAX_ROWS]),
+        weight_sets=tuple(sets[:MAX_WEIGHT_SETS]),
         joint_weight_set_count=len(points),
     )
 
