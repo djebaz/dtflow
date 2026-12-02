@@ -1,10 +1,10 @@
-"""CPU-only MobileCLIP2 evaluation POC (Refs #657).
+"""CPU-only CLIP evaluation POC (Refs #657).
 
 Run with uv run --with "tokenizers==0.22.2" python tools/images/evaluation_poc.py -r 1-10.
 Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
 Use -r to override the sampling pool and -d to repeat a draw on unchanged history.
 Use -p letterbox to compare full-frame evaluation against the default center crop.
-Use -m s2 to select MobileCLIP2-S2 INT8; the default is S0.
+Use -m s2 for MobileCLIP2-S2 INT8 or -m oc for OpenCLIP LAION-2B FP32; the default is S0.
 Use -q "red jacket, sitting on a bench" to replace the text used for similarity scoring.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
@@ -36,8 +36,18 @@ SCRATCH = ROOT / "tmp" / "evaluation_poc"
 MODELS = {
     "mobileclip2-s0-int8": "AX1Y2JP/MobileCLIP2-S0-ONNX",
     "mobileclip2-s2-int8": "AX1Y2JP/MobileCLIP2-S2-ONNX",
+    "openclip-vit-b32-laion2b-fp32": "amikos/openclip-vit-b-32-laion2b-s34b-b79k-onnx",
 }
 ASSETS = ("tokenizer.json", "onnx/vision_model_int8.onnx", "onnx/text_model_int8.onnx")
+OPENCLIP = "openclip-vit-b32-laion2b-fp32"
+OPENCLIP_ASSETS = ("tokenizer.json", "vision_model.onnx", "text_model.onnx")
+# Pinned split export; see upstream manifest for the source checkpoint and I/O contract.
+OPENCLIP_REVISION = "248a2ed76a7189fc080e654e36930171331ef085"
+OPENCLIP_HASHES = {
+    "tokenizer.json": "b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842",
+    "vision_model.onnx": "7e14f76233d0c840c0621b1ef68f5877efe9357850782b1bbaf0c01693f73b43",
+    "text_model.onnx": "252b86e0ef1fc95b22cfd52fbf647142727fdbecc152556ffe0fba0b10a80370",
+}
 # Experimental CLIP-IQA-style pairs; margins are not calibrated human ratings.
 QUALITY_PAIRS = {
     "quality": ("Good photo.", "Bad photo."),
@@ -45,6 +55,13 @@ QUALITY_PAIRS = {
     "aesthetic": ("Beautiful photo.", "Ugly photo."),
 }
 LOG = logging.getLogger("dtflow.evaluation_poc")
+
+
+def preprocessing_description(args):
+    """Describe the actual image preprocessing for the selected model."""
+    size, interpolation, normalization = (224, "bicubic", "CLIP mean/std") if args.model == OPENCLIP else (256, "bilinear", "/255")
+    mode = "longest-edge gray letterbox (RGB 128, 128, 128)" if args.preprocess == "letterbox" else "shortest-edge center crop"
+    return f"RGB {size} × {size}; {mode}; {interpolation} resize; {normalization}"
 
 
 def emit(name, **data):
@@ -89,8 +106,8 @@ def arguments():
     parser.add_argument("-s", "--sample", type=int,
                         help="Randomly select this many distinct outputs from the range.")
     parser.add_argument("-d", "--seed", type=int, help="Repeat a random draw on unchanged output history.")
-    parser.add_argument("-m", "--model", choices=["s0", "s2", *MODELS], default="s0",
-                        help="MobileCLIP2 INT8 variant (default: s0).")
+    parser.add_argument("-m", "--model", choices=["s0", "s2", "oc", *MODELS], default="s0",
+                        help="Model: s0, s2 (MobileCLIP2 INT8), or oc (OpenCLIP LAION-2B FP32); default s0.")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
     parser.add_argument("-p", "--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
                         help="Image preprocessing: original center crop or full-frame resize with gray padding.")
@@ -98,7 +115,7 @@ def arguments():
     args = parser.parse_args()
     if args.prompt is not None and not args.prompt.strip():
         parser.error("--prompt must not be blank.")
-    args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8"}.get(args.model, args.model)
+    args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8", "oc": OPENCLIP}.get(args.model, args.model)
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive.")
     if args.sample is None and args.seed is not None:
@@ -160,21 +177,32 @@ def acquire(model):
     upstream = MODELS[model]
     model_dir = SCRATCH / "models" / model
     paths = {}
-    for name in ASSETS:
+    revision = OPENCLIP_REVISION if model == OPENCLIP else "main"
+    for name in (OPENCLIP_ASSETS if model == OPENCLIP else ASSETS):
         path = model_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         cached = path.is_file() and path.stat().st_size > 0
         started = perf_counter()
+        expected_hash = OPENCLIP_HASHES.get(name) if model == OPENCLIP else None
+        if cached and expected_hash:
+            with path.open("rb") as stream:
+                cached = hashlib.file_digest(stream, "sha256").hexdigest() == expected_hash
         if not cached:
             temp = path.with_name(path.name + "." + uuid4().hex + ".part")
             try:
-                with urlopen(f"https://huggingface.co/{upstream}/resolve/main/{name}", timeout=60) as response:
+                print(f"Downloading {model}: {name}", flush=True)
+                with urlopen(f"https://huggingface.co/{upstream}/resolve/{revision}/{name}", timeout=60) as response:
                     expected = response.headers.get("Content-Length")
                     with temp.open("xb") as output:
                         shutil.copyfileobj(response, output)
                 size = temp.stat().st_size
                 if size == 0 or (expected and size != int(expected)):
                     raise ValueError("Incomplete model download.")
+                if expected_hash:
+                    with temp.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_hash:
+                            print(f"Model download checksum mismatch: {name}", file=sys.stderr)
+                            raise ValueError("Model download checksum mismatch.")
                 temp.replace(path)
             finally:
                 temp.unlink(missing_ok=True)
@@ -234,7 +262,7 @@ def cpu_features():
     return {"avx": None, "avx2": None}
 
 
-def clip_tokens(tokenizer, prompt, start_id, end_id):
+def clip_tokens(tokenizer, prompt, start_id, end_id, pad_id=0):
     """Encode raw content once and build the fixed CLIP context."""
     encoded = tokenizer.encode(prompt, add_special_tokens=False)
     ids = list(encoded.ids)
@@ -247,7 +275,7 @@ def clip_tokens(tokenizer, prompt, start_id, end_id):
     # Private text and IDs are exclusively for the local HTML report.
     private = dict(encoded_text=tokenizer.decode(used, skip_special_tokens=False),
                    content_pieces=encoded.tokens[:75], omitted_pieces=encoded.tokens[75:],
-                   input_ids=result + [0] * padding_count)
+                   input_ids=result + [pad_id] * padding_count)
     return private["input_ids"], evidence, private
 
 
@@ -370,7 +398,7 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 <p>Session: {escape(path.stem)} · Model: {escape(args.model)} · Threads: {args.threads} · {escape(selection)}</p>
 <p>Text source: {text_source}</p>
 {override_html}
-<p>Image preprocessing: {escape(args.preprocess)} · RGB 256 × 256 · Bilinear resize · Pixel values divided by 255. The displayed original image is not modified.</p>
+<p>Image preprocessing: {escape(args.preprocess)} · {escape(preprocessing_description(args))}. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
 <p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly.</p>
 <p>All displayed scores are raw values multiplied by 100 (score points, not percentages). JSONL diagnostics retain raw values. Prompt cosine ranges from −100 to +100 and measures image-text alignment, not a calibrated adherence rating.
@@ -418,6 +446,9 @@ def run(args, report_rows):
     if not selected:
         raise ValueError("No modern saved images in the selected range.")
     assets = acquire(args.model)
+    openclip = args.model == OPENCLIP
+    size = 224 if openclip else 256
+    resampling = Image.Resampling.BICUBIC if openclip else Image.Resampling.BILINEAR
     emit("stage", stage="session_options")
     options = ort.SessionOptions()
     options.intra_op_num_threads = args.threads
@@ -428,6 +459,7 @@ def run(args, report_rows):
     config = json.loads(assets["tokenizer.json"].read_text(encoding="utf-8"))
     emit("stage", stage="tokenizer_configure")
     start_id, end_id = clip_special_ids(config)
+    pad_id = end_id if openclip else 0
     args.export_padding = config.get("padding") is not None
     args.export_truncation = config.get("truncation") is not None
     emit("text_input_config", export_padding=args.export_padding,
@@ -451,17 +483,31 @@ def run(args, report_rows):
         session = ort.InferenceSession(str(assets[name]), sess_options=options, providers=["CPUExecutionProvider"])
         actual = [node.name for node in session.get_inputs()]
         emit("encoder_inputs", asset=name, expected=expected, actual=actual)
-        if actual != [expected]:
+        if actual != expected:
             raise ValueError("Unexpected encoder input contract.")
         emit("model_loaded", asset=name, load_ms=(perf_counter()-before)*1000,
              providers=session.get_providers(), input_name=expected,
              threads=args.threads, peak_rss_bytes=resources())
         return session
 
-    vision = load(ASSETS[1], "pixel_values")
-    text = load(ASSETS[2], "input_ids")
+    names = OPENCLIP_ASSETS if openclip else ASSETS
+    vision = load(names[1], ["pixel_values"])
+    text = load(names[2], ["input_ids", "attention_mask"] if openclip else ["input_ids"])
+    if openclip:
+        for session, name in ((vision, "image_embeds"), (text, "text_embeds")):
+            if [node.name for node in session.get_outputs()] != [name]:
+                raise ValueError("Unexpected OpenCLIP embedding output contract.")
+
+    def encode_text(token_ids, evidence):
+        ids = np.asarray([token_ids], dtype=np.int64)
+        feed = {"input_ids": ids}
+        if openclip:
+            mask = [1] * (77 - evidence["padding_count"]) + [0] * evidence["padding_count"]
+            feed["attention_mask"] = np.asarray([mask], dtype=np.int64)
+        return text.run(["text_embeds"] if openclip else None, feed)[0].reshape(-1)
+
     emit("tokenizer_loaded", load_ms=tokenizer_ms, context_length=77,
-         start_token_id=start_id, end_token_id=end_id, pad_token_id=0, truncation="manual")
+         start_token_id=start_id, end_token_id=end_id, pad_token_id=pad_id, truncation="manual")
     # Encode six fixed reference descriptions once per session, outside image timings.
     emit("stage", stage="quality_reference_encoding")
     before = perf_counter()
@@ -469,9 +515,8 @@ def run(args, report_rows):
     for name, pair in QUALITY_PAIRS.items():
         embeddings = []
         for description in pair:
-            token_ids, _, _ = clip_tokens(tokenizer, description, start_id, end_id)
-            ids = np.asarray([token_ids], dtype=np.int64)
-            embeddings.append(text.run(None, {"input_ids": ids})[0].reshape(-1))
+            token_ids, evidence, _ = clip_tokens(tokenizer, description, start_id, end_id, pad_id)
+            embeddings.append(encode_text(token_ids, evidence))
         references[name] = embeddings
     emit("quality_references_loaded", count=2*len(references),
          load_ms=(perf_counter()-before)*1000, score_method="cosine_margin_v1")
@@ -496,26 +541,30 @@ def run(args, report_rows):
                 rgb = source.convert("RGB")
                 w, h = rgb.size
                 if args.preprocess == "letterbox":
-                    ratio = 256 / max(w, h)
+                    ratio = size / max(w, h)
                     rgb = rgb.resize((max(1, round(w * ratio)), max(1, round(h * ratio))),
-                                     Image.Resampling.BILINEAR)
-                    left, top = (256 - rgb.width) // 2, (256 - rgb.height) // 2
-                    frame = Image.new("RGB", (256, 256), (128, 128, 128))
+                                     resampling)
+                    left, top = (size - rgb.width) // 2, (size - rgb.height) // 2
+                    frame = Image.new("RGB", (size, size), (128, 128, 128))
                     frame.paste(rgb, (left, top))
                     geometry = dict(pad_left=left, pad_top=top,
-                                    pad_right=256-rgb.width-left, pad_bottom=256-rgb.height-top,
+                                    pad_right=size-rgb.width-left, pad_bottom=size-rgb.height-top,
                                     retained_area_percent=100.0)
                 else:
-                    ratio = 256 / min(w, h)
-                    rgb = rgb.resize((round(w * ratio), round(h * ratio)), Image.Resampling.BILINEAR)
-                    left, top = (rgb.width - 256) // 2, (rgb.height - 256) // 2
-                    frame = rgb.crop((left, top, left+256, top+256))
+                    ratio = size / min(w, h)
+                    rgb = rgb.resize((round(w * ratio), round(h * ratio)), resampling)
+                    left, top = (rgb.width - size) // 2, (rgb.height - size) // 2
+                    frame = rgb.crop((left, top, left+size, top+size))
                     geometry = dict(crop_left=left, crop_top=top,
-                                    retained_area_percent=100*256*256/(rgb.width*rgb.height))
+                                    retained_area_percent=100*size*size/(rgb.width*rgb.height))
                 geometry.update(preprocess_mode=args.preprocess, image_width=w, image_height=h,
                                 resized_width=rgb.width, resized_height=rgb.height)
-                pixels = np.asarray(frame, dtype=np.float32)
-                pixels = np.ascontiguousarray((pixels / 255).transpose(2, 0, 1)[None])
+                pixels = np.asarray(frame, dtype=np.float32) / 255
+                if openclip:
+                    mean = np.asarray([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
+                    std = np.asarray([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+                    pixels = (pixels - mean) / std
+                pixels = np.ascontiguousarray(pixels.transpose(2, 0, 1)[None])
             preprocess_ms = (perf_counter() - before) * 1000
             stage = "text"
             hit = evaluation_prompt in cache
@@ -524,17 +573,16 @@ def run(args, report_rows):
                 txt, text_evidence, private_text = cache[evaluation_prompt]
             else:
                 before = perf_counter()
-                token_ids, text_evidence, private_text = clip_tokens(tokenizer, evaluation_prompt, start_id, end_id)
-                ids = np.asarray([token_ids], dtype=np.int64)
+                token_ids, text_evidence, private_text = clip_tokens(tokenizer, evaluation_prompt, start_id, end_id, pad_id)
                 tokenize_ms = (perf_counter() - before) * 1000
                 before = perf_counter()
-                txt = text.run(None, {"input_ids": ids})[0].reshape(-1)
+                txt = encode_text(token_ids, text_evidence)
                 text_ms = (perf_counter() - before) * 1000
                 cache[evaluation_prompt] = (txt, text_evidence, private_text)
             truncated = text_evidence["dropped_count"] > 0
             stage = "vision"
             before = perf_counter()
-            img = vision.run(None, {"pixel_values": pixels})[0].reshape(-1)
+            img = vision.run(["image_embeds"] if openclip else None, {"pixel_values": pixels})[0].reshape(-1)
             vision_ms = (perf_counter() - before) * 1000
             stage = "score"
             score = cosine_similarity(np, img, txt)
@@ -592,8 +640,9 @@ def main():
     report_rows = []
     report_path = session.path.with_suffix(".html")
     try:
-        emit("start", run_id=run_id, model=args.model, upstream=MODELS[args.model], precision="int8_weight_only",
-             license="apple-amlr", revision="main", threads=args.threads, first=args.range[0], last=args.range[1],
+        emit("start", run_id=run_id, model=args.model, upstream=MODELS[args.model], precision="fp32" if args.model == OPENCLIP else "int8_weight_only",
+             license="mit" if args.model == OPENCLIP else "apple-amlr",
+             revision=OPENCLIP_REVISION if args.model == OPENCLIP else "main", threads=args.threads, first=args.range[0], last=args.range[1],
              selection_mode="random" if args.sample is not None else "range",
              sample_count=args.sample, sample_seed=args.seed,
              default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
@@ -601,9 +650,7 @@ def main():
              logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory="tmp/evaluation_poc/logs",
              text_source="original" if args.prompt is None else "override",
              preprocess_mode=args.preprocess,
-             preprocessing=("RGB longest-edge 256 bilinear gray letterbox (RGB 128, 128, 128) /255"
-                            if args.preprocess == "letterbox"
-                            else "RGB shortest-edge 256 bilinear center crop /255"), score="cosine")
+             preprocessing=preprocessing_description(args), score="cosine")
         code = run(args, report_rows)
         status = "succeeded" if code == 0 else "failed"
     except KeyboardInterrupt:
