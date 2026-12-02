@@ -116,12 +116,14 @@ class InsightsOverview(QObject):
         self.timing = self._mount("stepTimeHost", CallTimeTrend())
         self.weight_map = self._mount("combinationWeightsHost", WeightSetMap())
         self.weight_sets = DistributionTable()
+        self.weight_sets.STICKY_HEADER = True
         self.owner._chart(self.weight_sets)
         # The list can hold up to 40 sets: it scrolls inside a capped height instead of stretching the page.
         self.weight_scroll = QScrollArea()
         self.weight_scroll.setWidgetResizable(True)
         self.weight_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.weight_scroll.setWidget(self.weight_sets)
+        self.weight_scroll.verticalScrollBar().valueChanged.connect(lambda _: self.weight_sets.update())
         self.widget.findChild(QWidget, "combinationWeightsHost").layout().addWidget(self.weight_scroll)
         self.weight_sets.configure(("Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (4, 3, 2, 2, 7))
         # The map and the list show the same sets: hover and selection follow in both.

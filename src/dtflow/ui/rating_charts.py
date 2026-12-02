@@ -260,6 +260,7 @@ class BarTable(_Hit):
     HEAD = 26
     OUTLINE = False  # frame every distribution bar
     LEADING = 0  # width reserved left of the first column for a glyph
+    STICKY_HEADER = False  # inside a scroll area, keep the header row in view
 
     hovered = Signal(object)  # key of the row under the mouse (None when it leaves)
 
@@ -322,7 +323,9 @@ class BarTable(_Hit):
 
     def hit(self, point):
         index = int((point.y() - self.HEAD) // self.ROW)
-        if point.y() < self.HEAD or not 0 <= index < len(self.rows):
+        shift = self._scrolled() if self.STICKY_HEADER else 0
+        under_header = shift <= point.y() < shift + self.HEAD  # the header row, wherever it is drawn
+        if point.y() < self.HEAD or under_header or not 0 <= index < len(self.rows):
             return None
         row = self.rows[index]
         return row.key, row.tooltip
@@ -331,10 +334,8 @@ class BarTable(_Hit):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         colors, columns = self.colors, self._columns()
-        self._paint_headers(painter, columns)
-        painter.setPen(QPen(colors["border"], 1))
-        painter.drawLine(6, self.HEAD - 1, self.width() - 6, self.HEAD - 1)
         if not self.rows:
+            self._header(painter, columns)
             painter.setPen(colors["secondary"])
             painter.drawText(
                 QRectF(6, self.HEAD, self.width() - 12, self.ROW), Qt.AlignmentFlag.AlignVCenter, self.empty
@@ -371,6 +372,27 @@ class BarTable(_Hit):
                 painter.drawText(area, flags | Qt.TextFlag.TextSingleLine, text)
                 font.setBold(False)
                 painter.setFont(font)
+        self._header(painter, columns)
+
+    def _scrolled(self) -> int:
+        """Pixels the enclosing scroll area has moved this table up, so the header can stay in view."""
+        parent = self.parentWidget()
+        while parent is not None:
+            if isinstance(parent, QScrollArea) and parent.widget() is not None:
+                return parent.verticalScrollBar().value()
+            parent = parent.parentWidget()
+        return 0
+
+    def _header(self, painter, columns) -> None:
+        shift = self._scrolled() if self.STICKY_HEADER else 0
+        painter.save()
+        painter.translate(0, shift)
+        if shift:  # rows scroll underneath: cover them
+            painter.fillRect(QRectF(0, 0, self.width(), self.HEAD), self.colors["canvas"])
+        self._paint_headers(painter, columns)
+        painter.setPen(QPen(self.colors["border"], 1))
+        painter.drawLine(6, self.HEAD - 1, self.width() - 6, self.HEAD - 1)
+        painter.restore()
 
     def select(self, key) -> None:
         # Keyboard and screen-reader path to the hover detail (e.g. exact sizes of a group).
