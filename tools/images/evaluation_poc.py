@@ -5,6 +5,7 @@ Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
 Use -r to override the sampling pool and -d to repeat a draw on unchanged history.
 Use -p letterbox to compare full-frame evaluation against the default center crop.
 Use -m s2 to select MobileCLIP2-S2 INT8; the default is S0.
+Use -q "red jacket, sitting on a bench" to replace the text used for similarity scoring.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
 
@@ -93,7 +94,10 @@ def arguments():
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
     parser.add_argument("-p", "--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
                         help="Image preprocessing: original center crop or full-frame resize with gray padding.")
+    parser.add_argument("-q", "--prompt", help="Override the evaluation prompt for every selected image.")
     args = parser.parse_args()
+    if args.prompt is not None and not args.prompt.strip():
+        parser.error("--prompt must not be blank.")
     args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8"}.get(args.model, args.model)
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive.")
@@ -348,6 +352,9 @@ def write_report(path, args, rows, status):
     selection = f"Requested ranks: {start}–{stop}"
     if args.sample is not None:
         selection = f"Random sample: {args.sample} · Pool ranks: {start}–{stop} · Seed: {args.seed}"
+    text_source = "Original saved prompts" if args.prompt is None else "Shared prompt override"
+    override_html = ("" if args.prompt is None else
+                     f'<h3>Evaluation prompt override</h3><p class="prompt">{escape(args.prompt)}</p>')
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DTFlow image evaluation</title>
@@ -361,12 +368,14 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 @media(max-width:650px) {{article {{grid-template-columns:1fr}}}}
 </style></head><body><h1>DTFlow image evaluation</h1>
 <p>Session: {escape(path.stem)} · Model: {escape(args.model)} · Threads: {args.threads} · {escape(selection)}</p>
+<p>Text source: {text_source}</p>
+{override_html}
 <p>Image preprocessing: {escape(args.preprocess)} · RGB 256 × 256 · Bilinear resize · Pixel values divided by 255. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
 <p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly.</p>
 <p>All displayed scores are raw values multiplied by 100 (score points, not percentages). JSONL diagnostics retain raw values. Prompt cosine ranges from −100 to +100 and measures image-text alignment, not a calibrated adherence rating.
 Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, displayed range −200 to +200; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
-A dash means no measurement (including cached text encoding). The full original prompt and decoded retained content are shown separately. Decoded text may differ from original whitespace or capitalization because of tokenizer normalization. Raw text and input IDs stay in this local report, not the shared JSONL.
+A dash means no measurement (including cached text encoding). The full original prompt and decoded retained content are shown separately. When an override is active, tokenization and prompt cosine refer to the shared evaluation prompt, not the saved prompt. Decoded text may differ from original whitespace or capitalization because of tokenizer normalization. Raw text and input IDs stay in this local report, not the shared JSONL.
 This local report contains private prompts and links to original images; keep it on your machine unless you intend to share them.</p>
 {body}</body></html>"""
     temp = path.with_suffix(".html.part")
@@ -404,6 +413,8 @@ def run(args, report_rows):
     print(f"Selected {len(selected)}/{requested} images from {len(pool)} available pool outputs.", flush=True)
     if args.sample is not None:
         print(f"Random sample seed: {args.seed}", flush=True)
+    if args.prompt is not None:
+        print("Using a shared evaluation prompt override.", flush=True)
     if not selected:
         raise ValueError("No modern saved images in the selected range.")
     assets = acquire(args.model)
@@ -476,6 +487,7 @@ def run(args, report_rows):
         prompt = None
         try:
             prompt = prompt_for(row)
+            evaluation_prompt = prompt if args.prompt is None else args.prompt
             emit("prompt_available", rank=rank, output_id=identity, available=True)
             wall, cpu = perf_counter(), process_time()
             stage = "preprocess"
@@ -506,19 +518,19 @@ def run(args, report_rows):
                 pixels = np.ascontiguousarray((pixels / 255).transpose(2, 0, 1)[None])
             preprocess_ms = (perf_counter() - before) * 1000
             stage = "text"
-            hit = prompt in cache
+            hit = evaluation_prompt in cache
             tokenize_ms = text_ms = None
             if hit:
-                txt, text_evidence, private_text = cache[prompt]
+                txt, text_evidence, private_text = cache[evaluation_prompt]
             else:
                 before = perf_counter()
-                token_ids, text_evidence, private_text = clip_tokens(tokenizer, prompt, start_id, end_id)
+                token_ids, text_evidence, private_text = clip_tokens(tokenizer, evaluation_prompt, start_id, end_id)
                 ids = np.asarray([token_ids], dtype=np.int64)
                 tokenize_ms = (perf_counter() - before) * 1000
                 before = perf_counter()
                 txt = text.run(None, {"input_ids": ids})[0].reshape(-1)
                 text_ms = (perf_counter() - before) * 1000
-                cache[prompt] = (txt, text_evidence, private_text)
+                cache[evaluation_prompt] = (txt, text_evidence, private_text)
             truncated = text_evidence["dropped_count"] > 0
             stage = "vision"
             before = perf_counter()
@@ -587,6 +599,7 @@ def main():
              default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
              os=platform.platform(), cpu=os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or None,
              logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory="tmp/evaluation_poc/logs",
+             text_source="original" if args.prompt is None else "override",
              preprocess_mode=args.preprocess,
              preprocessing=("RGB longest-edge 256 bilinear gray letterbox (RGB 128, 128, 128) /255"
                             if args.preprocess == "letterbox"
