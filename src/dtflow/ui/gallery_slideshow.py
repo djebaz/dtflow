@@ -501,7 +501,11 @@ class GallerySlideshow(QObject):
                 position = await locate_output(gallery.state_dir, query, identity)
                 if position is not None:
                     offset = (position // gallery_limits.DEFAULT_BATCH) * gallery_limits.DEFAULT_BATCH
-                    page = await query_outputs(gallery.state_dir, replace(query, offset=offset))
+                    # Include the following batch so an anchor at its boundary
+                    # still has an identity-verified successor in this read.
+                    page = await query_outputs(
+                        gallery.state_dir, replace(query, offset=offset, limit=2 * gallery_limits.DEFAULT_BATCH)
+                    )
                     index = next((i for i, item in enumerate(page.items) if item.identity == identity), None)
                     if index is not None:
                         return rank, page, index
@@ -563,21 +567,37 @@ class GallerySlideshow(QObject):
             if self._queue:  # another new image arrived while resolving: keep the run going
                 self.timer.start(0)
                 return
-            self._anchor = None
-            self._anchor_following = []
-            self._anchor_shift = 0
             if result is None:  # nothing of the old neighbourhood is left: use the shifted ordinal
                 target = ordinal
             else:
                 rank, page, index = result
                 target = index + 1 if rank == 0 else index
                 if target < len(page.items):
+                    identity = page.items[target].identity
+                    start = (target // gallery_limits.DEFAULT_BATCH) * gallery_limits.DEFAULT_BATCH
+                    page = replace(
+                        page,
+                        offset=page.offset + start,
+                        items=page.items[start : start + gallery_limits.DEFAULT_BATCH],
+                        limit=gallery_limits.DEFAULT_BATCH,
+                    )
+                    self._anchor = None
+                    self._anchor_following = []
+                    self._anchor_shift = 0
                     self._seek_target = None
                     self.navigation_revision += 1
-                    gallery.slideshow_select(page.items[target].identity, page)
+                    gallery.slideshow_select(identity, page)
                     self.timer.start(100 if gallery._image_pending else self.dwell_ms())
                     return
                 target = page.offset + target
+                if target < page.total:
+                    # A burst shifted the anchor past the bounded successor
+                    # window. Retry the anchor, never substitute an ordinal.
+                    self.timer.start(250)
+                    return
+            self._anchor = None
+            self._anchor_following = []
+            self._anchor_shift = 0
             if target >= gallery.total:
                 target = 0
             self._show_number(target + 1)
