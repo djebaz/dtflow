@@ -1,0 +1,19 @@
+# F6 New playback during saved-image bursts (#665)
+
+Updated 2026-12-02. [Issue #665](https://github.com/djebaz/dtflow/issues/665) and its first comment own scope and AC-1–AC-5; [PR #666](https://github.com/djebaz/dtflow/pull/666) implements the change. The owner prioritized speed and low resource use, permitted skipped arrivals, and requested code-first smoke before documentation.
+
+## Implementation and tradeoffs
+
+- Before: passive gallery reads held the same loading gate as navigation across anchor lookup, page reads/extension and facets. Each queued arrival needed another identity-to-ordinal lookup, and completed refreshes requested another head read.
+- After: healthy F6 New uses the existing change detection to request one coalesced live head read, bounded to 20 metadata records. Arrival navigation reuses mounted/head identities; pending arrivals are capped at 20, preserving the retained oldest-first order. Old arrivals may be skipped rather than growing a backlog. Saved outputs are never removed.
+- A ready mounted target can advance during passive reads. Navigation revisions stop late passive pages from replacing newer selections. Explicit paging, filter changes, intentional scrub pauses and snapshot/recovery retain their separate paths. Snapshot source changes are still applied, not suppressed as obsolete playback data.
+- Resume verifies its anchor and successor in at most two aligned batches (40 records), then adopts one aligned batch. An anchor shifted beyond the bounded successor window is retried rather than replaced with a guessed ordinal. The existing shifted-position fallback remains when no saved neighborhood identity resolves. There is no per-image acknowledgement protocol, decoded preloading, new gallery store or dispatcher.
+- Hidden Grid/List/filmstrip reconciliation and deferred facets run on exit. The existing pixel service, image-read leases, video minimum dwell, generation/encoding/admission, ratings and durable metadata are unchanged.
+- The three opt-in [performance events](../guides/development.md#images-performance-diagnostics--x--perf) use the shared logging pipeline. Successful readiness starts dwell; next-image work and GUI scheduling can extend the observed display interval. No hard real-time, measured RSS or controlled speedup claim is made.
+
+## Evidence and remaining boundaries
+
+- Owner Windows development smoke was reported as working very well. Read-only shared-reader inspection of complete/sealed session `223e869e1641` found 2,397 records. Its final 30 presentations (16:35:13–16:36:03 UTC) had median display interval 1.724 s (1.686–1.849 s), median dwell-to-advance 1.608 s at configured 1.6 s, and median navigation-to-ready 94.4 ms. Saved generation results continued through 16:35:50 UTC. The final 200 records had no warnings/errors. These are bounded observations, not the attribution of every prior stall.
+- The same session records 30 item settlements across two queue identities; that alone does not establish parallel-queue smoke. The earlier empty Detail observations corresponded to zero returned records in the clone, not a logged decode failure.
+- Source review found and repaired failed-decode seek settlement and batch-boundary resume safety; passive seek/dwell corrections are committed too. Focused Ruff lint/format, syntax/import checks and diff inspection passed on code head `11d914b1`. No agent tests, fixtures, renders, inference or provider work ran.
+- The above smoke predates the final edge-path fixes; do not relabel it as exact-final-head execution. The owner is running a short follow-up smoke while this documentation-only update is prepared. Exact-head GitHub CI, concurrent-queue coverage and broader filter/scrub/paging/video acceptance remain separate until evidence exists; PR checkboxes are maintained accordingly.
