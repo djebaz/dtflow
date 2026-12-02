@@ -500,7 +500,8 @@ class GallerySlideshow(QObject):
             for rank, identity in enumerate(identities):
                 position = await locate_output(gallery.state_dir, query, identity)
                 if position is not None:
-                    page = await query_outputs(gallery.state_dir, replace(query, offset=position))
+                    offset = (position // gallery_limits.DEFAULT_BATCH) * gallery_limits.DEFAULT_BATCH
+                    page = await query_outputs(gallery.state_dir, replace(query, offset=offset))
                     index = next((i for i, item in enumerate(page.items) if item.identity == identity), None)
                     if index is not None:
                         return rank, page, index
@@ -527,7 +528,7 @@ class GallerySlideshow(QObject):
         self._seek_target = number
         self.gallery.slideshow_seek(number)
         self.sync_position()
-        self.timer.start(100)  # image_ready restarts the full dwell once the picture is decoded
+        self.timer.start(100 if self._seek_target is not None or self.gallery._image_pending else self.dwell_ms())
 
     def _take_new(self) -> bool:
         """At an advance: show the next pending new image, or resume after the anchor. True when handled here."""
@@ -591,7 +592,7 @@ class GallerySlideshow(QObject):
         number = gallery.offset + index + 1 if index >= 0 else 0
         if self._seek_target is not None:
             target = min(self._seek_target, gallery.total)
-            if number != target or gallery._loading or gallery._image_pending:
+            if number != target or (gallery._loading and not gallery._query_passive) or gallery._image_pending:
                 return  # an older read must not drag the scrubber back before the requested image is ready
             self._seek_target = None
         with QSignalBlocker(self.position):
@@ -926,4 +927,6 @@ class GallerySlideshow(QObject):
         self.navigation_revision += 1
         gallery.slideshow_step(delta)
         # image_ready restarts the full dwell after decoding; a slow read/paging is only polled.
-        self.timer.start(100 if gallery._loading or gallery._image_pending else self.dwell_ms())
+        self.timer.start(
+            100 if (gallery._loading and not gallery._query_passive) or gallery._image_pending else self.dwell_ms()
+        )

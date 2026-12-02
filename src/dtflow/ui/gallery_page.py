@@ -3724,6 +3724,7 @@ class GalleryPage(QObject):
                 return  # discard an old in-flight display result while waiting for the final seek target
         if error is not None or not result or result[0] is None:
             if self.slideshow.active and not self.slideshow.scrubbing:
+                self.slideshow.sync_position()
                 self.slideshow.timer.start(self.slideshow.dwell_ms())
             if error is not None:
                 diagnostic_event(
