@@ -22,14 +22,31 @@ No published Base ONNX export was verified. Prepare once on a modern machine (no
 uv run --no-project --python 3.11 --index https://download.pytorch.org/whl/cpu --with "torch==2.8.0" --with "transformers==4.49.0" --with "onnx==1.19.1" --with "onnxruntime==1.23.2" --with "numpy==2.3.5" python tools/images/prepare_smolvlm.py
 ```
 
-The helper resolves the upstream revision once, retains the source hashes, exports separate global-image, token embedding and decoder graphs, quantizes constant matrix weights, and records asset hashes. Embeddings remain FP32. Copy `tmp/smolvlm_poc/models/base/` including its manifest and processor configuration to the same repository-relative location on the inference machine. Export and parity remain unverified. The initial Base decoder has no KV cache and recomputes the token prefix on each step; image features are reused. Caption generation is consequently expected to be slower than one Instruct question. The performance comparison is between tasks, not just model sizes.
+The helper resolves the upstream revision once, retains the source hashes, exports separate global-image, token embedding and decoder graphs, quantizes constant matrix weights, and records asset hashes. Embeddings remain FP32. Copy `tmp/smolvlm_poc/models/base/` including its manifest and processor configuration to the same repository-relative location on the inference machine. The owner confirmed both conversion jobs succeeded through the manual workflow from PR #669. Numerical parity remains unverified. The initial Base decoder has no KV cache and recomputes the token prefix on each step; image features are reused. Caption generation is consequently expected to be slower than one Instruct question. The performance comparison is between tasks, not just model sizes.
 
 ```powershell
 uv run --with "tokenizers==0.22.2" python tools/images/smolvlm_poc.py -m base -r 31-33 -t 2 -n 16
 ```
 
+## Diagnosing an empty Base caption
+
+The owner has successfully converted the Base graphs using GitHub Actions and loaded and executed them on legacy Windows. The owner reported an empty decoded caption even though the decoder generated tokens. This is not a successful caption. The cause (special tokens, prompt formulation, or export differences) is not established.
+
+Repeat a single-image run with and without a continuation prefix:
+
+```powershell
+uv run --with "tokenizers==0.22.2" python tools/images/smolvlm_poc.py -m base -r 1 -t 2 -n 32
+uv run --with "tokenizers==0.22.2" python tools/images/smolvlm_poc.py -m base -r 1 -t 2 -n 32 -q "A photograph of"
+```
+
+The existing prepared Base assets can be reused; no export or download is required for this diagnostic change. Inspect **Base token diagnostics (private)** under the image in the HTML report. It shows the exact prompt IDs, token pieces and raw decoding, generated IDs and raw continuation, the terminal token, per-token decoding with and without special tokens, and five first-step logit candidates. Quoted representations expose otherwise invisible whitespace. The raw continuation excludes the stop token; the full raw output includes it when present.
+
+Empty or whitespace-only decoded captions are now counted as unsuccessful evaluations, produce an `EmptyCaption` failure record with numeric timing and token counts, and are excluded from successful latency and throughput summaries. The report still contains the failed image and token trace. A run containing an empty caption returns a nonzero exit code. Nonempty captions may still be inaccurate; caption correctness requires visual inspection. No special tokens are suppressed during generation to conceal the cause.
+
+Token IDs, pieces, decoded text and logits for individual candidate tokens stay in the local report. Share only the diagnostic excerpt if comfortable with its contents. Numerical comparison against the original PyTorch checkpoint (using matched pixels and input IDs) remains a separate investigation; ONNX loading or nonempty output does not establish parity.
+
 ## Evidence
 
 Local HTML and shared JSONL are in ignored `tmp/smolvlm_poc/logs/`. The HTML includes original image links, captions or question scores and top tokens, plus timing. Do not share it unintentionally: it contains private image-derived descriptions and question text. JSONL records numeric question preferences and answer mass, safe output IDs, asset identity/hash, timings, peak process RSS, generated token count, finish reason, failures and completion. Captions, question text and custom caption prefixes are not included in shared diagnostics. Compare matched output IDs, not ranks if saved history changes.
 
-Start with a single image or three images; expand only after confirming the expected behavior and cost. No agent-run model download, conversion, tests, inference, renders, or CI dispatch. Legacy CPU compatibility, output quality, runtime and numerical parity remain unverified.
+Start with a single image or three images; expand only after confirming the expected behavior and cost. No agent-run model download, conversion, tests, inference, renders, or CI dispatch. The owner confirmed Instruct execution on legacy Windows and Base execution with an empty caption. Reliable caption generation, semantic quality and numerical parity remain unverified.
