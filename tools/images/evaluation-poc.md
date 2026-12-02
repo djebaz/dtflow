@@ -10,9 +10,12 @@ This standalone experiment reads saved DTFlow images and metadata without modify
 | `s2` | MobileCLIP2-S2 | Published INT8 split export |
 | `oc` | OpenCLIP ViT-B/32 LAION-2B | Published FP32 split export |
 | `tiny` | TinyCLIP ViT-8M/16 Text-3M YFCC15M | Published combined INT8 ONNX, split locally |
+| `tiny-fp32` | TinyCLIP ViT-8M/16 Text-3M YFCC15M | Published combined FP32 ONNX, split locally |
+| `tiny40` | TinyCLIP ViT-40M/32 Text-19M LAION400M | Published combined INT8 ONNX, split locally |
+| `tiny39` | TinyCLIP ViT-39M/16 Text-19M YFCC15M | Published combined INT8 ONNX, split locally |
 | `ov` | OpenVision ViT-Small/16-224 | Experimental local ONNX export with dynamic INT8 matrix weights |
 
-The new options have not yet been executed or benchmarked. Architecture size does not establish accuracy, speed, or support on a CPU without AVX/AVX2.
+The owner has successfully run TinyCLIP 8M INT8 on legacy Windows. The three additional TinyCLIP variants and OpenVision are not yet runtime-validated. Architecture size does not establish accuracy, speed, or support on a CPU without AVX/AVX2.
 
 ## TinyCLIP
 
@@ -32,7 +35,29 @@ uv run --no-project --python 3.11 --with "onnx==1.19.1" python tools/images/prep
 
 Copy the prepared model directory, including `manifest.json`, to the same repository-relative location on the inference machine. Subsequent benchmark commands only need the usual tokenizers override.
 
-TinyCLIP uses 224 × 224 bicubic resizing, CLIP RGB normalization and 77-position text input with EOS padding and an attention mask if required by the export. The extraction utility validates the graph contract; quantized ONNX execution and parity with the original combined graph are unverified.
+TinyCLIP uses 224 × 224 bicubic resizing, CLIP RGB normalization and 77-position text input with EOS padding and an attention mask if required by the export. The extraction utility validates the graph contract. The owner has executed the original 8M INT8 split export successfully; numerical parity with the original combined graph remains unverified.
+
+## TinyCLIP precision and size comparison
+
+The additional variants use the same split-encoder preparation and evaluation path. Each downloads its own published combined graph and tokenizer into its own model cache. The existing `tiny` cache is reused unchanged. Newly prepared caches also check the published image processor configuration against the shared 224-pixel CLIP transform and record its SHA-256. An incompatible configuration fails explicitly.
+
+| Alias | Pinned upstream export | Combined graph | Purpose |
+| --- | --- | ---: | --- |
+| `tiny-fp32` | [8M/16 YFCC15M](https://huggingface.co/onnx-community/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M-ONNX/tree/9463a9c508a344c837ffefe9d724f3827bf2dc79) | 94.1 MB | Same checkpoint family as tiny, without INT8 quantization |
+| `tiny40` | [40M/32 LAION400M](https://huggingface.co/onnx-community/TinyCLIP-ViT-40M-32-Text-19M-LAION400M-ONNX/tree/737108a175dc6c043d9e64cf738baa91a272f7cb) | 85.6 MB | Larger model with coarser patches and moderate theoretical compute |
+| `tiny39` | [39M/16 YFCC15M](https://huggingface.co/onnx-community/TinyCLIP-ViT-39M-16-Text-19M-YFCC15M-ONNX/tree/3db5c5bb7947742868eaa7aa12ea4649f9d4f082) | 84.7 MB | Larger model retaining finer patches |
+
+Sizes are upstream combined graph sizes, not peak memory or total cache disk use. The original source graph and extracted encoders are retained. The 39M processor file is listed upstream but its contents were not retrievable during source review; preparation checks the actual file before accepting that variant.
+
+First run on the known barefoot batch (unchanged output history):
+
+```powershell
+uv run --with "tokenizers==0.22.2" --with "onnx==1.19.1" python tools/images/evaluation_poc.py -r 5124-5175 -t 2 -p letterbox -m tiny-fp32 -a "the feet of the person are visible on the photograph;a person with her feet visible in the image;the person display her shoes;the person on the image wears shoes"
+```
+
+Repeat with `-m tiny40` and `-m tiny39`, then with the same previously labeled 23-image shoes batch. For the FP32/INT8 comparison retain the exact same image selection and prompts; compare output IDs, ranking, score changes and latency. For the larger checkpoints compare model-specific discrimination, not raw score magnitude. The 39M/16 variant may be substantially slower; neither the actual latency nor the semantic benefit is established.
+
+No new project dependencies. ONNX is needed only for initial splitting; already prepared assets use the ordinary inference command. The preparation CLI accepts all four TinyCLIP aliases. No new model has been downloaded or executed by the development agent.
 
 ## OpenVision Small
 
