@@ -176,8 +176,8 @@ class _Hit(QWidget):
         """Where ``key`` is drawn, so keyboard selection can scroll it into view."""
         return None
 
-    def _reveal(self) -> None:
-        rect = self.rect_of(self.current)
+    def _reveal(self, key=None) -> None:
+        rect = self.rect_of(self.current if key is None else key)
         if rect is None:
             return
         parent = self.parentWidget()

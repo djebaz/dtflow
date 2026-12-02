@@ -571,7 +571,6 @@ class WeightSetMap(_Hit):
 
     emphasized = Signal(object, object)  # (primary key, secondary keys), for the linked list
     LANE = 12  # vertical step between stacked dots
-    SLOTS = 12  # dots shown side by side in two columns per weight before they wrap onto each other
     PITCH = 13  # horizontal distance between the two columns
 
     def __init__(self, parent=None):
@@ -614,10 +613,10 @@ class WeightSetMap(_Hit):
                 groups.setdefault(m.vector[i], []).append(m.key)
             lines = 1
             for same in groups.values():
-                used = min(len(same), self.SLOTS)
+                used = len(same)  # every set gets its own place; the row grows with the stack
                 lines = max(lines, (used + 1) // 2)
                 for index, key in enumerate(same):
-                    self._lane[(i, key)] = (index % self.SLOTS, used)
+                    self._lane[(i, key)] = (index, used)
             self._rows.append(max(2 * self._head, (lines - 1) * self.LANE + 2 * 8 + self._gutter) + self._head)
             self._best_at.append({})
             for value, same in groups.items():
