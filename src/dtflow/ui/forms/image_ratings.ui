@@ -83,7 +83,7 @@
     <widget class="QLabel" name="qualityLabel">
      <property name="text"><string>Quality</string></property>
      <property name="accessibleName"><string>Image quality</string></property>
-     <property name="toolTip"><string>Visual coherence, aesthetics and unwanted artifacts.</string></property>
+     <property name="toolTip"><string>Visual coherence, aesthetics and unwanted artifacts. Keys 0 and 6 set both ratings to 1/5 and 5/5 respectively.</string></property>
      <property name="textRole" stdset="0"><string>caption</string></property>
     </widget>
    </item>
@@ -93,7 +93,7 @@
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
      <property name="accessibleName"><string>Image quality, 1/5, Very poor</string></property>
-     <property name="toolTip"><string>Very poor (1/5, key 6). Select the last filled segment again to clear.</string></property>
+     <property name="toolTip"><string>Very poor (1/5, key 7). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
@@ -104,7 +104,7 @@
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
      <property name="accessibleName"><string>Image quality, 2/5, Poor</string></property>
-     <property name="toolTip"><string>Poor (2/5, key 7). Select the last filled segment again to clear.</string></property>
+     <property name="toolTip"><string>Poor (2/5). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
@@ -126,7 +126,7 @@
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
      <property name="accessibleName"><string>Image quality, 4/5, Good</string></property>
-     <property name="toolTip"><string>Good (4/5, key 9). Select the last filled segment again to clear.</string></property>
+     <property name="toolTip"><string>Good (4/5). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>
@@ -137,7 +137,7 @@
      <property name="text"><string/></property>
      <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
      <property name="accessibleName"><string>Image quality, 5/5, Very good</string></property>
-     <property name="toolTip"><string>Very good (5/5, key 0). Select the last filled segment again to clear.</string></property>
+     <property name="toolTip"><string>Very good (5/5, key 9). Select the last filled segment again to clear.</string></property>
      <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
      <property name="checkable"><bool>true</bool></property>
     </widget>

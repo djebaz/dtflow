@@ -379,9 +379,9 @@ Rate a saved still image in Generate or in the bottom-right overlay in **Images 
 | Rating | What to judge | 1/5 | 2/5 | 3/5 | 4/5 | 5/5 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Instruction fidelity | How closely the result follows the prompt and any source image, mask or ControlNet input. Include areas intended to stay unchanged during inpainting. | 1 | 2 | 3 | 4 | 5 |
-| Image quality | Visual coherence, aesthetics and unwanted artifacts. | 6 | 7 | 8 | 9 | 0 |
+| Image quality | Visual coherence, aesthetics and unwanted artifacts. | 7 | — | 8 | — | 9 |
 
-Click a segment or press the corresponding physical number-row key while reviewing the image. French AZERTY works without Shift, and the numeric keypad works with Num Lock on. Text-entry fields keep their normal keys. To clear a rating, click the last filled segment in that row again. With keyboard focus on a segment, **Space** activates it the same way.
+Click any segment or press the corresponding physical number-row key while reviewing the image. Quality shortcuts intentionally use three levels (1, 3 and 5); click a segment for intermediate quality scores. Press 6 to set both ratings to 5/5, or 0 to set both to 1/5. These shortcuts replace existing ratings on the current image. French AZERTY works without Shift, and the numeric keypad works with Num Lock on. Text-entry fields keep their normal keys. To clear a rating, click the last filled segment in that row again. With keyboard focus on a segment, **Space** activates it the same way.
 
 The gauge updates immediately. A small **…** indicates loading or saving, **✓** confirms a saved rating, and **○** marks an unrated or cleared row. If the write fails, the last confirmed segments return and **!** signals that the edit was not saved; a warning also explains the failure. Hover the indicator for the full rating and save status; accessible labels retain that wording too. Ratings follow the individual image between Generate and Images and across restarts.
 
