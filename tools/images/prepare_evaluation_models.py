@@ -22,7 +22,23 @@ TINY_REVISION = "9463a9c508a344c837ffefe9d724f3827bf2dc79"
 OV_REPO = "UCSC-VLAA/openvision-vit-small-patch16-224"
 OV_REVISION = "f2df52b66536c5e6a6735f006720e28490c5fb1b"
 OV_VOCAB_REPO = "UCSC-VLAA/openvision-vit-tiny-patch16-224"
-TINY_GRAPH = "onnx/model_int8.onnx"
+TINY_FP32 = "tinyclip-vit-8m16-fp32"
+TINY40 = "tinyclip-vit-40m32-int8"
+TINY39 = "tinyclip-vit-39m16-int8"
+TINY_ALIASES = {"tiny": TINY, "tiny-fp32": TINY_FP32, "tiny40": TINY40, "tiny39": TINY39}
+# Each variant has its own cache and pinned published combined graph.
+TINY_VARIANTS = {
+    TINY: (TINY_REPO, TINY_REVISION, "onnx/model_int8.onnx", "upstream_int8"),
+    TINY_FP32: (TINY_REPO, TINY_REVISION, "onnx/model.onnx", "fp32"),
+    TINY40: (
+        "onnx-community/TinyCLIP-ViT-40M-32-Text-19M-LAION400M-ONNX",
+        "737108a175dc6c043d9e64cf738baa91a272f7cb", "onnx/model_int8.onnx", "upstream_int8",
+    ),
+    TINY39: (
+        "onnx-community/TinyCLIP-ViT-39M-16-Text-19M-YFCC15M-ONNX",
+        "3db5c5bb7947742868eaa7aa12ea4649f9d4f082", "onnx/model_int8.onnx", "upstream_int8",
+    ),
+}
 SPLIT_ASSETS = ("tokenizer.json", "vision_model.onnx", "text_model.onnx")
 
 
@@ -81,19 +97,40 @@ def publish(model, staging, provenance):
     manifest.replace(directory / "manifest.json")
 
 
-def prepare_tiny():
-    """Extract independent embedding graphs from the published INT8 CLIP graph."""
-    if prepared_assets(TINY) is not None:
+def prepare_tiny(variant=TINY):
+    """Extract independent embedding graphs from the selected published CLIP graph."""
+    if prepared_assets(variant) is not None:
         return
     try:
         import onnx
     except ImportError as exc:
         raise RuntimeError("TinyCLIP preparation requires ONNX. See evaluation-poc.md.") from exc
 
-    directory = MODELS_DIR / TINY
+    repo, revision, graph_name, precision = TINY_VARIANTS[variant]
+    directory = MODELS_DIR / variant
     source = directory / "source"
-    graph = download(TINY_REPO, TINY_REVISION, TINY_GRAPH, source)
-    tokenizer = download(TINY_REPO, TINY_REVISION, "tokenizer.json", source)
+    graph = download(repo, revision, graph_name, source)
+    tokenizer = download(repo, revision, "tokenizer.json", source)
+    # The POC shares CLIP preprocessing across these variants. Check the
+    # published processor before preparing a new cache, rather than silently
+    # applying that transform to a checkpoint with different requirements.
+    processor = download(repo, revision, "preprocessor_config.json", source)
+    config = json.loads(processor.read_text(encoding="utf-8"))
+    expected = {
+        "crop_size": {"height": 224, "width": 224},
+        "size": {"shortest_edge": 224},
+        "resample": 3,
+        "image_mean": [0.48145466, 0.4578275, 0.40821073],
+        "image_std": [0.26862954, 0.26130258, 0.27577711],
+        "rescale_factor": 1 / 255,
+        "do_resize": True,
+        "do_center_crop": True,
+        "do_rescale": True,
+        "do_normalize": True,
+        "do_convert_rgb": True,
+    }
+    if any(config.get(key) != value for key, value in expected.items()):
+        raise ValueError("Unexpected TinyCLIP image processor configuration.")
     model = onnx.load(str(graph), load_external_data=False)
     inputs = {value.name for value in model.graph.input}
     outputs = {value.name for value in model.graph.output}
@@ -108,9 +145,10 @@ def prepare_tiny():
                                ("text_model.onnx", text_inputs, "text_embeds")):
             onnx.utils.extract_model(str(graph), str(staging / name), ins, [out])
         shutil.copyfile(tokenizer, staging / "tokenizer.json")
-        publish(TINY, staging, dict(repo=TINY_REPO, revision=TINY_REVISION,
-                                    source_sha256=digest(graph), tokenizer_sha256=digest(tokenizer),
-                                    onnx=onnx.__version__, precision="upstream_int8"))
+        publish(variant, staging, dict(repo=repo, revision=revision, source_asset=graph_name,
+                                       source_sha256=digest(graph), tokenizer_sha256=digest(tokenizer),
+                                       processor_sha256=digest(processor),
+                                       onnx=onnx.__version__, precision=precision))
 
 
 def prepare_openvision():
@@ -185,10 +223,14 @@ def prepare_openvision():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-m", "--model", choices=["tiny", "ov"], required=True)
+    parser.add_argument("-m", "--model", choices=[*TINY_ALIASES, "ov"], required=True)
     args = parser.parse_args()
-    (prepare_tiny if args.model == "tiny" else prepare_openvision)()
-    print(f"Prepared assets: {MODELS_DIR / (TINY if args.model == 'tiny' else OV)}")
+    variant = TINY_ALIASES.get(args.model, OV)
+    if variant == OV:
+        prepare_openvision()
+    else:
+        prepare_tiny(variant)
+    print(f"Prepared assets: {MODELS_DIR / variant}")
 
 
 if __name__ == "__main__":
