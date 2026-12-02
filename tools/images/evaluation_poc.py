@@ -5,7 +5,7 @@ Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
 Use -r to override the sampling pool and -d to repeat a draw on unchanged history.
 Use -p letterbox to compare full-frame evaluation against the default center crop.
 Use -m s2 for MobileCLIP2-S2 INT8 or -m oc for OpenCLIP LAION-2B FP32; the default is S0.
-Use -m tiny for TinyCLIP INT8 or -m ov for OpenVision Small INT8 (see evaluation-poc.md).
+Use -m tiny, tiny-fp32, tiny40, or tiny39 for TinyCLIP; -m ov for OpenVision Small INT8.
 Use -q "red jacket, sitting on a bench" to replace the text used for similarity scoring.
 Use -a "red jacket; sitting on a bench; standing" to score independent additional descriptions.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
@@ -33,7 +33,7 @@ from dtflow.core.output_layout import companion_names, parse_final
 from dtflow.diagnostics import event
 from dtflow.logging_setup import configure_logging
 from prepare_evaluation_models import (
-    OV, OV_REPO, OV_REVISION, SPLIT_ASSETS, TINY, TINY_REPO, TINY_REVISION,
+    OV, OV_REPO, OV_REVISION, SPLIT_ASSETS, TINY_ALIASES, TINY_VARIANTS,
     prepared_assets, prepare_tiny,
 )
 
@@ -43,7 +43,7 @@ MODELS = {
     "mobileclip2-s0-int8": "AX1Y2JP/MobileCLIP2-S0-ONNX",
     "mobileclip2-s2-int8": "AX1Y2JP/MobileCLIP2-S2-ONNX",
     "openclip-vit-b32-laion2b-fp32": "amikos/openclip-vit-b-32-laion2b-s34b-b79k-onnx",
-    TINY: TINY_REPO,
+    **{model: spec[0] for model, spec in TINY_VARIANTS.items()},
     OV: OV_REPO,
 }
 ASSETS = ("tokenizer.json", "onnx/vision_model_int8.onnx", "onnx/text_model_int8.onnx")
@@ -69,7 +69,7 @@ def preprocessing_description(args):
     """Describe the actual image preprocessing for the selected model."""
     if args.model == OV:
         size, interpolation, normalization = 224, "bilinear", "ImageNet mean/std"
-    elif args.model in (OPENCLIP, TINY):
+    elif (args.model == OPENCLIP or args.model in TINY_VARIANTS):
         size, interpolation, normalization = 224, "bicubic", "CLIP mean/std"
     else:
         size, interpolation, normalization = 256, "bilinear", "/255"
@@ -119,8 +119,8 @@ def arguments():
     parser.add_argument("-s", "--sample", type=int,
                         help="Randomly select this many distinct outputs from the range.")
     parser.add_argument("-d", "--seed", type=int, help="Repeat a random draw on unchanged output history.")
-    parser.add_argument("-m", "--model", choices=["s0", "s2", "oc", "tiny", "ov", *MODELS], default="s0",
-                        help="Model: s0/s2 (MobileCLIP2 INT8), oc (OpenCLIP FP32), tiny (TinyCLIP INT8), or ov (OpenVision Small INT8); default s0.")
+    parser.add_argument("-m", "--model", choices=["s0", "s2", "oc", *TINY_ALIASES, "ov", *MODELS], default="s0",
+                        help="Model: s0/s2, oc, tiny/tiny-fp32/tiny40/tiny39, or ov; default s0.")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
     parser.add_argument("-p", "--preprocess", choices=["center-crop", "letterbox"], default="center-crop",
                         help="Image preprocessing: original center crop or full-frame resize with gray padding.")
@@ -135,7 +135,7 @@ def arguments():
             parser.error("--add requires nonblank semicolon-separated descriptions.")
     if args.prompt is not None and not args.prompt.strip():
         parser.error("--prompt must not be blank.")
-    args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8", "oc": OPENCLIP, "tiny": TINY, "ov": OV}.get(args.model, args.model)
+    args.model = {"s0": "mobileclip2-s0-int8", "s2": "mobileclip2-s2-int8", "oc": OPENCLIP, **TINY_ALIASES, "ov": OV}.get(args.model, args.model)
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive.")
     if args.sample is None and args.seed is not None:
@@ -195,7 +195,7 @@ def prompt_for(row):
 def acquire(model):
     """Download only selected assets into the selected model cache."""
     upstream = MODELS[model]
-    if model in (TINY, OV):
+    if model in TINY_VARIANTS or model == OV:
         started = perf_counter()
         paths = prepared_assets(model)
         cached = paths is not None
@@ -206,7 +206,7 @@ def acquire(model):
                 raise FileNotFoundError("OpenVision prepared encoders unavailable.")
             print("Preparing TinyCLIP split encoders; see tools/images/evaluation-poc.md if ONNX is missing.",
                   flush=True)
-            prepare_tiny()
+            prepare_tiny(model)
             paths = prepared_assets(model)
         if paths is None:
             raise ValueError("Prepared encoders missing or invalid.")
@@ -458,7 +458,7 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 {override_html}
 <p>Image preprocessing: {escape(args.preprocess)} · {escape(preprocessing_description(args))}. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
-<p>Text context: {80 if args.model == OV else 77} positions, {77 if args.model == OV else 75} content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly. {"CLIPS BOS/EOS, zero padding, final CLS" if args.model == OV else "EOS padding; attention mask when required" if args.model in (OPENCLIP, TINY) else "Zero padding"}.</p>
+<p>Text context: {80 if args.model == OV else 77} positions, {77 if args.model == OV else 75} content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly. {"CLIPS BOS/EOS, zero padding, final CLS" if args.model == OV else "EOS padding; attention mask when required" if (args.model == OPENCLIP or args.model in TINY_VARIANTS) else "Zero padding"}.</p>
 <p>All displayed scores are raw values multiplied by 100 (score points, not percentages). JSONL diagnostics retain raw values. Prompt cosine ranges from −100 to +100 and measures image-text alignment, not a calibrated adherence rating.
 Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, displayed range −200 to +200; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
 Additional semantic scores are independent image-text cosines, in input order, not probabilities or an aggregate rating. Additional descriptions stay in this local report; JSONL records only numbered raw scores.
@@ -506,7 +506,7 @@ def run(args, report_rows):
         raise ValueError("No modern saved images in the selected range.")
     assets = acquire(args.model)
     openclip = args.model == OPENCLIP
-    tiny = args.model == TINY
+    tiny = args.model in TINY_VARIANTS
     openvision = args.model == OV
     named_embeddings = openclip or tiny or openvision
     clip_norm = openclip or tiny
@@ -730,9 +730,9 @@ def main():
     report_rows = []
     report_path = session.path.with_suffix(".html")
     try:
-        emit("start", run_id=run_id, model=args.model, upstream=MODELS[args.model], precision="fp32" if args.model == OPENCLIP else "dynamic_int8_matmul" if args.model == OV else "upstream_int8" if args.model == TINY else "int8_weight_only",
-             license="apache-2.0" if args.model == OV else "mit" if args.model in (OPENCLIP, TINY) else "apple-amlr",
-             revision={OPENCLIP: OPENCLIP_REVISION, TINY: TINY_REVISION, OV: OV_REVISION}.get(args.model, "main"), threads=args.threads, first=args.range[0], last=args.range[1],
+        emit("start", run_id=run_id, model=args.model, upstream=MODELS[args.model], precision=TINY_VARIANTS[args.model][3] if args.model in TINY_VARIANTS else "fp32" if args.model == OPENCLIP else "dynamic_int8_matmul" if args.model == OV else "int8_weight_only",
+             license="apache-2.0" if args.model == OV else "mit" if (args.model == OPENCLIP or args.model in TINY_VARIANTS) else "apple-amlr",
+             revision={OPENCLIP: OPENCLIP_REVISION, OV: OV_REVISION, **{model: spec[1] for model, spec in TINY_VARIANTS.items()}}.get(args.model, "main"), threads=args.threads, first=args.range[0], last=args.range[1],
              selection_mode="random" if args.sample is not None else "range",
              sample_count=args.sample, sample_seed=args.seed,
              default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
