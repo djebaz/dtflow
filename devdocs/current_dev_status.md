@@ -2,7 +2,7 @@
 
 ## Release preparation: 6.6.1 (2026-12-02)
 
-The published baseline is [6.6.0](https://github.com/djebaz/dtflow/releases/tag/v6.6.0). Changes through merged main `8fa1d6c2` are consolidated in the [6.6.1 notes](releases/v6.6.1.md): independent Fidelity and Quality ratings, slideshow Rate mode, rating filters, Analysis and descriptive Insights Overview, plus dependency and Actions maintenance. The owner selected the Windows Actions build/draft path, with `v6.6.1` created on the approved merged release commit before dispatch. CI, exact-artifact verification, owner Windows acceptance and publication remain separate gates in the [release plan](plans/2026-12-02-release-6.6.1.md).
+The published baseline is [6.6.0](https://github.com/djebaz/dtflow/releases/tag/v6.6.0). Changes through merged main `8fa1d6c2` are consolidated in the [6.6.1 notes](releases/v6.6.1.md): independent Fidelity and Quality ratings, slideshow Rate mode, rating filters, Analysis and descriptive Insights Overview, plus dependency and Actions maintenance. The owner selected the Windows Actions build/draft path; `v6.6.1` must be created on the approved merged release commit before dispatch. CI, exact-artifact verification, owner Windows acceptance and publication remain separate gates in the [release plan](plans/2026-12-02-release-6.6.1.md).
 
 ## Merged: descriptive Insights Overview (#661, PR #662; 2026-12-01)
 
