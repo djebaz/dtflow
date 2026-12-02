@@ -1401,7 +1401,12 @@ class RatingExplorer(QObject):
     def _describe(key) -> str:
         kind = key[0]
         if kind == "insight":
-            return f"Selected: observed {key[1]} · {key[2][0]}" + (f" · {display_label(key[3])}" if key[3] else "")
+            exact = key[1] == "combination" and key[4][0] == key[4][1]
+            return (
+                f"Selected: observed {key[1]} · {key[2][0]}"
+                + (f" · {display_label(key[3])}" if key[3] else "")
+                + (f" · weights {' · '.join(f'{w:g}' for w in key[4][0])}" if exact else "")
+            )
         if kind == "lora":
             return f"Selected: {display_label(key[1]) if key[1] else 'No LoRA'}"
         if kind == "model":

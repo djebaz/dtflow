@@ -9,17 +9,18 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QComboBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
 from dtflow.core.rating_analysis import mean, poor_share, rated
-from dtflow.core.rating_insights import SIZE_BANDS, TOLERANCE, ratio_value, size_band_label
+from dtflow.core.rating_insights import SIZE_BANDS, TOLERANCE, ratio_value, size_band_label, weight_set_key
 from dtflow.services.lora_naming import display_label
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
-    CombinationWeights,
     DistributionTable,
     RangeTrend,
     RatingHistogram,
     ResolutionDistribution,
     ResolutionMeans,
     WeightRangeComparison,
+    WeightSetMap,
+    WeightSetMark,
 )
 from dtflow.ui.rating_charts import Cell, Row, Series, palette
 from dtflow.ui.theme import load_tokens
@@ -104,7 +105,14 @@ class InsightsOverview(QObject):
         self.guidance_f = self._mount("guidanceFidelityHost", RangeTrend())
         self.guidance_q = self._mount("guidanceQualityHost", RangeTrend())
         self.timing = self._mount("stepTimeHost", CallTimeTrend())
-        self.combination_weights = self._mount("combinationWeightsHost", CombinationWeights(), False)
+        self.weight_map = self._mount("combinationWeightsHost", WeightSetMap())
+        self.weight_sets = self._mount("combinationWeightsHost", DistributionTable())
+        self.weight_sets.configure(("Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (4, 3, 2, 2, 7))
+        # The map and the list show the same sets: hover and selection follow in both.
+        self.weight_map.emphasized.connect(self.weight_sets.emphasize)
+        self.weight_sets.hovered.connect(lambda key: self.weight_map.emphasize(key))
+        self.weight_map.selected.connect(self.weight_sets.select)
+        self.weight_sets.selected.connect(self.weight_map.select)
         self.hist_f = self._mount("combinationFidelityHost", RatingHistogram("Fidelity"), False)
         self.hist_q = self._mount("combinationQualityHost", RatingHistogram("Quality"), False)
         self.res_means = self._mount("resolutionMeanHost", ResolutionMeans())
@@ -141,6 +149,8 @@ class InsightsOverview(QObject):
             self.res_dist,
             self.cfg_table,
             self.cfg_range,
+            self.weight_map,
+            self.weight_sets,
         ):
             chart.selected.connect(self._clear_table_selection)
             chart.selected.connect(self._resolution_selected)
@@ -294,7 +304,8 @@ class InsightsOverview(QObject):
             f"{name} {lo:g}" if lo == hi else f"{name} {lo:g}–{hi:g}" for name, lo, hi in combination_weights(setting)
         )
         checkpoint = _checkpoint(setting)
-        return f"{index}. {loras}\n{checkpoint} · {setting.context[2]}"
+        sets = setting.joint_weight_set_count
+        return f"{index}. {loras}\n{checkpoint} · {setting.context[2]} · pooled over {sets:,} weight {'set' if sets == 1 else 'sets'}"
 
     def _dist_row(self, setting, label, ev=None, key=None):
         ev = ev or setting.evidence
@@ -440,14 +451,7 @@ class InsightsOverview(QObject):
         maximum = RatingHistogram.common_maximum(f, q)
         self.hist_f.set_distribution(f, maximum, self.result.minimum)
         self.hist_q.set_distribution(q, maximum, self.result.minimum)
-        selected_score = setting.evidence.score(self.result.metric, self.result.minimum) if setting else None
-        selected_is_poor = selected_score is not None and selected_score <= 2
-        self.combination_weights.set_rows(
-            ((*row, poor) for row, poor in zip(combination_weights(setting), setting.joint_poor_weights, strict=True))
-            if setting
-            else (),
-            selected_is_poor=selected_is_poor,
-        )
+        self._weight_sets(setting)
         self._find(QWidget, "combinationWeightsHost").setVisible(setting is not None)
         if setting is None:
             self._label("combinationWeightsTitle", "Not enough ratings")
@@ -458,15 +462,63 @@ class InsightsOverview(QObject):
         checkpoint = _checkpoint(setting)
         self._label(
             "combinationWeightsTitle",
-            f"Combination #{index} · {checkpoint} · {setting.context[2]}"
-            + (" · Poor result" if selected_is_poor else ""),
+            f"Combination #{index} · {checkpoint} · {setting.context[2]}",
             self._tip(setting),
         )
         self._label(
             "combinationEvidenceSummary",
-            f"{setting.context[1]} · Ratings F / Q {self._counts(ev)}"
-            f" · {setting.joint_weight_set_count:,} distinct weight sets",
+            f"{setting.context[1]} · Pooled ratings F / Q {self._counts(ev)}"
+            f" · {setting.joint_weight_set_count:,} tested weight sets"
+            + (
+                f", best {len(setting.weight_sets)} shown"
+                if setting.joint_weight_set_count > len(setting.weight_sets)
+                else ""
+            )
+            + f" · LoRAs: {', '.join(display_label(n) for n in setting.context[-1])}",
             self._tip(setting),
+        )
+
+    def _set_tip(self, setting, vector, ev, score):
+        names = setting.context[-1]
+        weights = " + ".join(f"{display_label(n)} {w:g}" for n, w in zip(names, vector, strict=True))
+        note = "Too few ratings to score" if score is None else "Poor result (mean ≤2★)" if score <= 2 else ""
+        return (
+            f"{weights}\nF {self._mean(ev.group.f)} · Q {self._mean(ev.group.q)} · rated F / Q {self._counts(ev)}"
+            + (f"\n{note}" if note else "")
+        )
+
+    def _weight_sets(self, setting):
+        """All tested weight sets of the selected combination, best first, in the list and on the weight axes."""
+        metric, minimum = self.result.metric, self.result.minimum
+        rows, marks = [], []
+        for vector, ev in setting.weight_sets if setting else ():
+            score = ev.score(metric, minimum)
+            tip = self._set_tip(setting, vector, ev, score)
+            key = weight_set_key(setting, vector)
+            rows.append(
+                Row(
+                    key,
+                    (
+                        Cell(
+                            " · ".join(f"{w:g}" for w in vector),
+                            grey=score is None,
+                            alert=score is not None and score <= 2,
+                        ),
+                        Cell(self._counts(ev)),
+                        Cell(self._mean(ev.group.f)),
+                        Cell(self._mean(ev.group.q)),
+                        self._bars(ev),
+                    ),
+                    tip,
+                )
+            )
+            marks.append(WeightSetMark(key, vector, score, ev.support(metric), tip))
+        self.weight_sets.select(None)
+        self.weight_sets.set_rows(tuple(rows))
+        self.weight_map.set_data(
+            [display_label(n) for n in setting.context[-1]] if setting else (),
+            marks,
+            {"balanced": "Balanced", "fidelity": "Fidelity", "quality": "Quality"}[metric],
         )
 
     def _selected_weight(self, key):

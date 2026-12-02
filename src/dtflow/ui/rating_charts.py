@@ -29,6 +29,7 @@ def palette() -> dict[str, QColor]:
         "disabled",
         "selection",
         "selectionBorder",
+        "error",
     )
     return {name: QColor(tokens[f"color.{name}"]) for name in names}
 
@@ -136,6 +137,7 @@ class Cell:
     grey_q: bool = False  # the quality bar is judged on its own rated count
     align: str = "left"
     strong: bool = False
+    alert: bool = False  # drawn in the error colour (a poor result)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,8 +241,12 @@ class BarTable(_Hit):
     OUTLINE = False  # frame every distribution bar
     LEADING = 0  # width reserved left of the first column for a glyph
 
+    hovered = Signal(object)  # key of the row under the mouse (None when it leaves)
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.primary = None  # row emphasised by hover, here or in a linked chart
+        self.secondary: frozenset = frozenset()
         self.headers: tuple[str, ...] = ()
         self.stretch: tuple[int, ...] = ()
         self.rows: tuple[Row, ...] = ()
@@ -270,6 +276,24 @@ class BarTable(_Hit):
     def keys(self):
         return [row.key for row in self.rows]
 
+    def emphasize(self, primary, secondary=()) -> None:
+        """Highlight rows from outside (a linked chart); does not emit ``hovered``."""
+        self.primary, self.secondary = primary, frozenset(secondary)
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        found = self.hit(event.position())
+        key = found[0] if found else None
+        if key != self.primary:
+            self.emphasize(key)
+            self.hovered.emit(key)
+
+    def leaveEvent(self, event):
+        if self.primary is not None:
+            self.emphasize(None)
+            self.hovered.emit(None)
+        super().leaveEvent(event)
+
     def rect_of(self, key):
         for index, row in enumerate(self.rows):
             if row.key is not None and row.key == key:
@@ -298,9 +322,15 @@ class BarTable(_Hit):
             return
         for index, row in enumerate(self.rows):
             top = self.HEAD + index * self.ROW
-            if row.key is not None and row.key == self.current:
+            if row.key is not None and (row.key == self.current or row.key == self.primary):
                 painter.setPen(QPen(colors["selectionBorder"], 1))
                 painter.setBrush(colors["selection"])
+                painter.drawRoundedRect(QRectF(2, top + 1, self.width() - 4, self.ROW - 2), 4, 4)
+            elif row.key is not None and row.key in self.secondary:
+                light = QColor(colors["selection"])
+                light.setAlpha(80)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(light)
                 painter.drawRoundedRect(QRectF(2, top + 1, self.width() - 4, self.ROW - 2), 4, 4)
             for (x, width), cell in zip(columns, row.cells, strict=False):
                 area = QRectF(x, top, width - 8, self.ROW)
@@ -316,7 +346,7 @@ class BarTable(_Hit):
                 font = QFont(painter.font())
                 font.setBold(cell.strong)
                 painter.setFont(font)
-                painter.setPen(colors["disabled"] if cell.grey else colors["text"])
+                painter.setPen(colors["error"] if cell.alert else colors["disabled"] if cell.grey else colors["text"])
                 text = QFontMetrics(font).elidedText(cell.text, Qt.TextElideMode.ElideRight, int(area.width()))
                 painter.drawText(area, flags | Qt.TextFlag.TextSingleLine, text)
                 font.setBold(False)

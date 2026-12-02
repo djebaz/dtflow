@@ -19,13 +19,14 @@ from dtflow.core.rating_analysis import mean, rated
 from dtflow.core.rating_insights import size_band_label, size_group
 from dtflow.ui.insights_dashboard_charts import (
     CallTimeTrend,
-    CombinationWeights,
     DistributionTable,
     RangeTrend,
     RatingHistogram,
     ResolutionDistribution,
     ResolutionMeans,
     WeightRangeComparison,
+    WeightSetMap,
+    WeightSetMark,
 )
 from dtflow.ui.rating_charts import Cell, Row, Series, palette
 from dtflow.ui.theme import apply_theme, load_tokens
@@ -220,7 +221,11 @@ def populate(root, sparse=False):
             for (name, f, q), count in zip(COMBINATIONS, (8, 5, 1), strict=True)
         ],
     )
-    joint_weights = _mount(root, "combinationWeightsHost", CombinationWeights())
+    joint_weights = _mount(root, "combinationWeightsHost", WeightSetMap())
+    weight_sets = _mount(root, "combinationWeightsHost", DistributionTable())
+    weight_sets.configure(("Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (4, 3, 2, 2, 7))
+    joint_weights.emphasized.connect(weight_sets.emphasize)
+    weight_sets.hovered.connect(lambda key: joint_weights.emphasize(key))
     fidelity = _mount(root, "combinationFidelityHost", RatingHistogram("Fidelity"))
     quality = _mount(root, "combinationQualityHost", RatingHistogram("Quality"))
 
@@ -230,20 +235,37 @@ def populate(root, sparse=False):
             maximum = RatingHistogram.common_maximum(f, q)
             fidelity.set_distribution(f, maximum)
             quality.set_distribution(q, maximum)
-            joint_weights.set_rows(
-                (
-                    (
-                        part.rsplit(" ", 1)[0],
-                        *(
-                            (float(bounds[0]), float(bounds[-1]))
-                            if (bounds := part.rsplit(" ", 1)[1].split("–"))
-                            else (0.0, 0.0)
-                        ),
-                        (0.25, 1.25),
-                    )
-                    for part in name.split(" + ")
-                )
+            names = [part.rsplit(" ", 1)[0] for part in name.split(" + ")]
+            sets = (
+                ((0.8, 1.0), (5, 5, 10, 20, 40, 20), 4.1),
+                ((0.6, 1.0), (0, 2, 8, 24, 30, 12), 3.9),
+                ((0.8, 0.6), (1, 4, 10, 15, 12, 4), 3.4),
+                ((1.0, 1.2), (6, 10, 12, 8, 3, 1), 2.6),
+                ((1.2, 1.2), (14, 12, 6, 2, 0, 0), 1.9),
+                ((0.4, 0.8), (0, 1, 1, 0, 0, 0), None),
             )
+            marks, rows = [], []
+            for vector, counts, score in sets:
+                key = ("preview", "weightset", name, vector)
+                text = " · ".join(f"{w:g}" for w in vector)
+                grey = score is None
+                tip = f"{text}\nrated {sum(counts)}"
+                rows.append(
+                    Row(
+                        key,
+                        (
+                            Cell(text, grey=grey, alert=score is not None and score <= 2),
+                            Cell(f"{sum(counts)} / {sum(counts)}"),
+                            Cell("—" if grey else f"{score:.2f}"),
+                            Cell("—" if grey else f"{score:.2f}"),
+                            Cell(f=counts, q=counts, grey=grey, grey_q=grey),
+                        ),
+                        tip,
+                    )
+                )
+                marks.append(WeightSetMark(key, vector, score, sum(counts), tip))
+            weight_sets.set_rows(tuple(rows))
+            joint_weights.set_data(names[:2] if len(names) >= 2 else names + ["Second LoRA"], marks, "Balanced")
             _label(root, "combinationWeightsTitle", f"Combination #{row + 1} · F {_number(f)} · Q {_number(q)}")
             _label(root, "combinationEvidenceSummary", f"Example checkpoint · Ratings F / Q {_counts(f, q)}")
 

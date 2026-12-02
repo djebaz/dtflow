@@ -59,7 +59,7 @@ class Setting:
     supported_values: int = 0
     weight_marks: tuple = ()
     poor_weight_runs: tuple = ()
-    joint_poor_weights: tuple = ()
+    weight_sets: tuple = ()  # combinations: (weight vector, Evidence) per tested set, best score first, capped
     joint_weight_set_count: int = 0
     sizes: tuple = ()  # resolution groups: the most frequent exact (width, height, images)
     size_count: int = 0  # resolution groups: distinct exact sizes, including those beyond `sizes`
@@ -374,59 +374,35 @@ def _numeric(points: dict, feature: str, scoped: tuple, name: str, metric: str, 
 
 
 def _joint(points: dict, scoped: tuple, metric: str, minimum: int) -> Setting | None:
-    supported = [(vector, evidence(records)) for vector, records in points.items()]
-    supported = [(vector, ev) for vector, ev in supported if ev.score(metric, minimum) is not None]
-    if not supported:
+    """One combination: pooled evidence over every tested weight set, plus the sets themselves, best first.
+
+    `values` is the componentwise (lowest, highest) weight vector, so the key selects exactly the combination's images."""
+    sets = [(vector, evidence(records)) for vector, records in points.items()]
+
+    def order(item):
+        score = item[1].score(metric, minimum)
+        return (-(score if score is not None else -1), -item[1].support(metric), repr(item[0]))
+
+    sets.sort(key=order)
+    if sets[0][1].score(metric, minimum) is None:
         return None
-    best = max(ev.score(metric, minimum) for _, ev in supported)
-    anchors = {vector for vector, ev in supported if math.isclose(ev.score(metric, minimum), best, abs_tol=1e-9)}
-    candidates = []
-    # One coordinate may vary; every other LoRA stays at its jointly observed exact weight.
-    for axis in range(len(next(iter(points)))):
-        lines = defaultdict(dict)
-        for vector, records in points.items():
-            lines[vector[:axis] + vector[axis + 1 :]][vector[axis]] = records
-        for fixed, line in lines.items():
-            row = _numeric(line, "weight", scoped, "", metric, minimum)
-            if row is None:
-                continue
-            vectors = tuple(fixed[:axis] + (x,) + fixed[axis:] for x in row.values)
-            if not anchors.intersection(vectors):
-                continue
-            selected = [record for vector in vectors for record in points[vector]]
-            candidates.append(
-                Setting("combination", scoped, "", vectors, evidence(selected), (), row.note, len(anchors) > 1)
-            )
-    if not candidates:
-        return None
-    chosen = max(
-        candidates,
-        key=lambda r: (
-            r.evidence.score(metric, minimum),
-            r.evidence.support(metric),
-            len(r.values),
-            repr(r.values),
-        ),
-    )
-    # A red weight must belong to a poor joint vector differing from a
-    # selected observed vector in only that coordinate. Never attribute a
-    # multi-coordinate change to an individual LoRA.
-    selected_vectors = set(chosen.values)
-    fixed_contexts = [
-        {vector[:axis] + vector[axis + 1 :] for vector in selected_vectors} for axis in range(len(chosen.values[0]))
-    ]
-    poor = [set() for _ in fixed_contexts]
-    for vector, ev in supported:
-        if vector in selected_vectors or ev.score(metric, minimum) > 2:
-            continue
-        for axis, contexts in enumerate(fixed_contexts):
-            if vector[:axis] + vector[axis + 1 :] in contexts:
-                poor[axis].add(vector[axis])
-    return replace(
-        chosen,
-        joint_poor_weights=tuple(tuple(sorted(values)) for values in poor),
+    width = len(sets[0][0])
+    low = tuple(min(vector[i] for vector in points) for i in range(width))
+    high = tuple(max(vector[i] for vector in points) for i in range(width))
+    return Setting(
+        "combination",
+        scoped,
+        "",
+        (low, high),
+        evidence([record for records in points.values() for record in records]),
+        weight_sets=tuple(sets[:MAX_ROWS]),
         joint_weight_set_count=len(points),
     )
+
+
+def weight_set_key(setting: Setting, vector: tuple) -> tuple:
+    """Inspect key of one tested weight set of a combination."""
+    return ("insight", "combination", setting.context, setting.name, (vector, vector), "joint")
 
 
 def overview(records: list[Record], view) -> Overview:

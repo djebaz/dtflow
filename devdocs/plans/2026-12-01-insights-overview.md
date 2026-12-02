@@ -65,3 +65,6 @@ Applied the independent dataviz review of the dashboard (project review of head 
 - Scope line: images, rated Fidelity and rated Quality counts.
 - Not changed: the 1★–3★ shade tokens are shared with the rest of Analysis; bars are framed instead so their extent stays visible.
 
+## Combination details (owner request, review of the Windows run)
+
+The combination detail lists every tested weight set instead of the best run plus single-coordinate poor alternatives. `core/rating_insights._joint` pools evidence over all sets for the ranking row and keeps up to `MAX_ROWS` sets (best first, with the total count); `weight_set_key` makes each set selectable so Inspect resolves exactly one weight vector (`matching` joint mode with equal bounds). The UI shows a per-LoRA weight map (`WeightSetMap`) over a `DistributionTable` of the sets, with synchronised hover/selection; axis hover snaps to the observed weights and emphasises the best set with that LoRA at that weight. Marks use the shared rating ramp, not the F/Q dimension colours. Keyboard: arrows step through the sets in list order (not per axis); the selected set's text is the accessible description. Not verified on Windows; no tests per owner instruction.

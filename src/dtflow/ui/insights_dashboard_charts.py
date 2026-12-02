@@ -5,14 +5,15 @@ detached presentation data only and use the existing rating palette.
 """
 
 import math
+from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from dtflow.core.rating_analysis import mean, rated
 from dtflow.core.rating_insights import TOLERANCE
-from dtflow.ui.rating_charts import BarTable, Series, WeightPlot, _Hit, paint_rating_key, palette, shades
+from dtflow.ui.rating_charts import BarTable, Series, WeightPlot, _Hit, mean_color, paint_rating_key, palette, shades
 from dtflow.ui.theme import load_tokens
 
 
@@ -540,129 +541,254 @@ class WeightRangeComparison(_Hit):
         )
 
 
-class CombinationWeights(QWidget):
-    """Show every constituent of the same selected joint weight run, with a one-line key underneath."""
+@dataclass(frozen=True, slots=True)
+class WeightSetMark:
+    """One tested weight vector: its score under the ranking metric (None below the minimum), size and text."""
+
+    key: tuple
+    vector: tuple
+    score: float | None
+    count: int
+    tip: str
+
+
+class WeightSetMap(_Hit):
+    """Every tested weight set drawn on one weight axis per LoRA.
+
+    A mark is coloured by the set's score on the shared rating ramp (scaled to the scores shown), sized by its
+    rated count and hollow below the minimum. Hovering a mark emphasises that set on every axis; hovering an axis
+    snaps to the nearest tested weight and emphasises the best set that uses it, the other sets with that weight
+    staying visible and the rest dimmed."""
+
+    emphasized = Signal(object, object)  # (primary key, secondary keys), for the linked list
+    LANE = 8
+    MAX_LANES = 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.rows = ()
-        self._selected_is_poor = False
-        self.colors = palette()
         tokens = load_tokens()
         self._gutter = _pixels(tokens, "size.workspaceGutter")
-        self._radius = _pixels(tokens, "size.radiusSm")
-        self._poor = QColor(tokens["color.error"])
-        self._metric = QFont(self.font())
-        self._metric.setPointSizeF(float(tokens["type.analyticsMetric"].removesuffix("pt")))
-        self._metric.setWeight(QFont.Weight(int(tokens["type.weightEmphasis"])))
-        # Fonts are fixed for the widget's life: measure once.
         self._head = self.fontMetrics().height()
-        self._row_height = max(self._head, QFontMetrics(self._metric).height()) + self._gutter
-        self.setAccessibleName("Weights for selected LoRA combination")
+        self.names: tuple = ()
+        self.marks: tuple[WeightSetMark, ...] = ()
+        self.metric_name = ""
+        self._hover = None
+        self._low, self._high = 0.0, 1.5
+        self._score_range = (1.0, 5.0)
+        self._max_count = 1
+        self._lane: dict = {}
+        self._rows: list[float] = []
+        self.setAccessibleName("Tested weight sets on each LoRA's weight axis")
 
-    def set_rows(self, rows, selected_is_poor=False):
-        self.rows = tuple(rows)
-        self._selected_is_poor = selected_is_poor
-        self.setMinimumHeight(self._gutter * 3 + 2 * self._head + len(self.rows) * self._row_height)
-        self.setVisible(bool(self.rows))
-        details = []
-        for name, lo, hi, poor in self.rows:
-            best = f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}"
-            bad = ", ".join(f"{value:g}" for value in poor) or "None found"
-            details.append(f"{name}: {best}\nPoor alternatives: {bad}")
-        self.setToolTip(
-            "\n\n".join(details) + "\n\nRed: distinct alternatives rated ≤2 stars with other LoRA weights unchanged. "
-            "Missing red markers do not mean every other weight is good."
-        )
+    def set_data(self, names, marks, metric: str) -> None:
+        self.names, self.marks, self.metric_name = tuple(names), tuple(marks), metric
+        self._hover = None
+        keys = {m.key for m in self.marks}
+        if self.current not in keys:
+            self.current = None
+        values = [v for m in self.marks for v in m.vector]
+        self._low = min(0.0, math.floor(min(values) * 4) / 4) if values else 0.0
+        self._high = max(1.5, math.ceil(max(values) * 4) / 4) if values else 1.5
+        scores = [m.score for m in self.marks if m.score is not None]
+        self._score_range = (min(scores), max(scores)) if scores else (1.0, 5.0)
+        self._max_count = max((m.count for m in self.marks), default=1) or 1
+        self._lane, self._rows = {}, []
+        for i in range(len(self.names)):
+            groups: dict = {}
+            for m in self.marks:
+                groups.setdefault(m.vector[i], []).append(m.key)
+            lanes = 1
+            for same in groups.values():
+                used = min(len(same), self.MAX_LANES)
+                lanes = max(lanes, used)
+                for index, key in enumerate(same):
+                    self._lane[(i, key)] = (index % self.MAX_LANES, used)
+            self._rows.append(max(2 * self._head, (lanes - 1) * self.LANE + 2 * 7 + self._gutter))
+        self.setMinimumHeight(int(3 * self._gutter + 2 * self._head + sum(self._rows)) if self.marks else 0)
+        self.setVisible(bool(self.marks))
         self.updateGeometry()
         self.update()
 
+    def sizeHint(self):
+        return self.minimumSize()
+
+    # geometry -------------------------------------------------------------------------------------------------
+    def _frame(self):
+        g, metrics = self._gutter, self.fontMetrics()
+        label = min(max((metrics.horizontalAdvance(n) for n in self.names), default=0) + g, self.width() * 0.3)
+        left, right = g + label + g, self.width() - 2 * g
+        tops, y = [], g + self._head
+        for height in self._rows:
+            tops.append((y, y + height))
+            y += height
+        return left, max(left + 1, right), tops, y
+
+    def _x(self, value, left, right):
+        return left + (right - left) * (value - self._low) / (self._high - self._low)
+
+    def _center(self, row, mark, left, right, tops):
+        lane, used = self._lane[(row, mark.key)]
+        top, bottom = tops[row]
+        return QPointF(self._x(mark.vector[row], left, right), (top + bottom) / 2 + (lane - (used - 1) / 2) * self.LANE)
+
+    def _radius(self, mark):
+        return 3.0 + 3.0 * (mark.count / self._max_count) ** 0.5
+
+    def _color(self, mark):
+        if mark.score is None:
+            return self.colors["secondary"]
+        low, high = self._score_range
+        t = 1.0 if high <= low else (mark.score - low) / (high - low)
+        return mean_color(self.colors, 1 + 4 * t)
+
+    # interaction ----------------------------------------------------------------------------------------------
+    def keys(self):
+        return [m.key for m in self.marks]
+
+    def select(self, key) -> None:
+        self.setAccessibleDescription(next((m.tip for m in self.marks if m.key == key), ""))
+        super().select(key)
+
+    def emphasize(self, primary, secondary=()) -> None:
+        """Emphasise sets from outside (the linked list); does not emit ``emphasized``."""
+        self._hover = (primary, frozenset(secondary)) if primary is not None else None
+        self.update()
+
+    def _probe(self, point):
+        if not self.marks:
+            return None
+        left, right, tops, _ = self._frame()
+        for i, (top, bottom) in enumerate(tops):
+            if not top <= point.y() < bottom:
+                continue
+            near = []
+            for m in self.marks:
+                c = self._center(i, m, left, right, tops)
+                distance = math.hypot(c.x() - point.x(), c.y() - point.y())
+                if distance <= self._radius(m) + 3:
+                    near.append((distance, -(m.score if m.score is not None else 0), m))
+            if near:
+                mark = min(near, key=lambda item: item[:2])[2]
+                return mark.key, frozenset(), mark.tip
+            if not left - self._gutter <= point.x() <= right + self._gutter:
+                return None
+            nearest = min({m.vector[i] for m in self.marks}, key=lambda v: abs(self._x(v, left, right) - point.x()))
+            same = [m for m in self.marks if m.vector[i] == nearest]
+            best = next((m for m in same if m.score is not None), same[0])  # marks are best first
+            tip = (
+                f"Best set with {self.names[i]} at {nearest:g} ({len(same)} "
+                f"{'set shares' if len(same) == 1 else 'sets share'} this weight)\n{best.tip}"
+            )
+            return best.key, frozenset(m.key for m in same) - {best.key}, tip
+        return None
+
+    def hit(self, point):
+        found = self._probe(point)
+        return None if found is None else (found[0], found[2])
+
+    def mouseMoveEvent(self, event):
+        found = self._probe(event.position())
+        state = (found[0], found[1]) if found else None
+        if state != self._hover:
+            self._hover = state
+            self.update()
+            self.emphasized.emit(*(state or (None, frozenset())))
+
+    def leaveEvent(self, event):
+        if self._hover is not None:
+            self._hover = None
+            self.update()
+            self.emphasized.emit(None, frozenset())
+        super().leaveEvent(event)
+
+    # painting -------------------------------------------------------------------------------------------------
     def paintEvent(self, _event):
-        if not self.rows:
+        if not self.marks:
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        colors, g, head, row_height = self.colors, self._gutter, self._head, self._row_height
-        values = [value for _, lo, hi, poor in self.rows for value in (lo, hi, *poor)]
-        low = min(0.0, math.floor(min(values) * 4) / 4)
-        high = max(1.5, math.ceil(max(values) * 4) / 4)
-        metric_width = (
-            max(
-                QFontMetrics(self._metric).horizontalAdvance(f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}")
-                for _, lo, hi, _ in self.rows
-            )
-            + 2 * g
-        )
-        right = self.width() - g
-        axis_width = max(0, min(self.width() * 0.32, self.width() - metric_width - 12 * g))
-        axis_left = right - axis_width
-        value_left = axis_left - metric_width - g
-
-        def x(value):
-            return axis_left + g + max(1, axis_width - 2 * g) * (value - low) / (high - low)
-
+        colors, g, head = self.colors, self._gutter, self._head
+        left, right, tops, bottom = self._frame()
+        state = self._hover if self._hover is not None else ((self.current, frozenset()) if self.current else None)
+        primary, secondary = state if state else (None, frozenset())
+        step = 0.5
         painter.setPen(colors["secondary"])
-        painter.drawText(QRectF(g, 0, max(0, value_left - g), head), Qt.AlignmentFlag.AlignVCenter, "LoRA")
-        painter.drawText(QRectF(value_left, 0, metric_width, head), Qt.AlignmentFlag.AlignCenter, "Weight")
-        if axis_width >= 6 * g:
+        for tick in range(math.ceil(self._low / step), math.floor(self._high / step) + 1):
+            value = tick * step
+            x = self._x(value, left, right)
             painter.drawText(
-                QRectF(axis_left, 0, axis_width, head),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                f"{low:g}",
+                QRectF(x - 20, g, 40, head), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine, f"{value:g}"
             )
-            painter.drawText(
-                QRectF(axis_left, 0, axis_width, head),
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                f"{high:g}",
-            )
-        for i, (name, lo, hi, poor) in enumerate(self.rows):
-            top = g + head + i * row_height
-            y = top + row_height / 2
-            painter.setFont(self.font())
-            painter.setPen(colors["text"])
-            name_rect = QRectF(g, top, max(0, value_left - 2 * g), row_height)
-            label = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, int(name_rect.width()))
-            painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter, label)
-            painter.setFont(self._metric)
-            painter.drawText(
-                QRectF(value_left, top, metric_width, row_height),
-                Qt.AlignmentFlag.AlignCenter,
-                f"{lo:g}" if lo == hi else f"{lo:g}–{hi:g}",
-            )
-            if axis_width >= 6 * g:
-                painter.setPen(QPen(colors["borderStrong"], 1))
-                painter.drawLine(QPointF(x(low), y), QPointF(x(high), y))
-
-                def zone(first, last, y=y):
-                    extent = max(2 * g, x(last) - x(first))
-                    start = max(axis_left, min((x(first) + x(last) - extent) / 2, right - extent))
-                    return QRectF(start, y - 4, extent, 8)
-
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(self._poor)
-                for value in poor:
-                    painter.drawRoundedRect(zone(value, value), self._radius, self._radius)
-                painter.setBrush(Qt.BrushStyle.NoBrush if self._selected_is_poor else colors["accent"])
-                painter.setPen(QPen(colors["secondary"], 2) if self._selected_is_poor else Qt.PenStyle.NoPen)
-                painter.drawRoundedRect(zone(lo, hi), self._radius, self._radius)
             painter.setPen(QPen(colors["border"], 1))
-            painter.drawLine(QPointF(g, top + row_height), QPointF(right, top + row_height))
+            painter.drawLine(QPointF(x, g + head), QPointF(x, bottom))
+            painter.setPen(colors["secondary"])
+        for i, (top, low_edge) in enumerate(tops):
+            middle = (top + low_edge) / 2
+            painter.setPen(colors["text"])
+            name = painter.fontMetrics().elidedText(self.names[i], Qt.TextElideMode.ElideRight, int(left - 2 * g))
+            painter.drawText(QRectF(g, top, left - 2 * g, low_edge - top), Qt.AlignmentFlag.AlignVCenter, name)
+            painter.setPen(QPen(colors["borderStrong"], 1))
+            painter.drawLine(QPointF(self._x(self._low, left, right), middle), QPointF(right, middle))
+        # best last, so the strongest sets stay on top of the weaker ones
+        order = sorted(self.marks, key=lambda m: (m.score is not None, m.score or 0.0, m.count))
+        order.sort(key=lambda m: m.key == primary or m.key in secondary)
+        for mark in order:
+            if mark.key == primary:
+                continue
+            dim = state is not None and mark.key not in secondary
+            self._mark(painter, mark, left, right, tops, dim=dim)
+        chosen = next((m for m in self.marks if m.key == primary), None)
+        if chosen is not None:
+            points = [self._center(i, chosen, left, right, tops) for i in range(len(self.names))]
+            painter.setPen(QPen(colors["text"], 1.5))
+            for a, b in zip(points, points[1:], strict=False):
+                painter.drawLine(a, b)
+            self._mark(painter, chosen, left, right, tops, ring=True)
         painter.setFont(self.font())
-        has_poor = any(poor for _, _, _, poor in self.rows)
+        self._legend(painter, QRectF(g, bottom + g, self.width() - 2 * g, head))
+
+    def _mark(self, painter, mark, left, right, tops, *, dim=False, ring=False):
+        color = QColor(self._color(mark))
+        if dim:
+            color.setAlpha(70)
+        radius = self._radius(mark)
+        hollow = mark.score is None
+        for i in range(len(self.names)):
+            center = self._center(i, mark, left, right, tops)
+            if ring:
+                painter.setPen(QPen(self.colors["text"], 2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(center, radius + 3, radius + 3)
+            _marker(painter, "circle", center, radius, color, hollow=hollow, width=2 if hollow else 1)
+
+    def _legend(self, painter, rect):
+        low, high = self._score_range
+        metrics = painter.fontMetrics()
+        painter.setPen(self.colors["secondary"])
+        x = rect.left()
+        title = f"{self.metric_name}:"
+        painter.drawText(QRectF(x, rect.top(), 400, rect.height()), Qt.AlignmentFlag.AlignVCenter, title)
+        x += metrics.horizontalAdvance(title) + 6
+        low_text, high_text = f"{low:.2f}★", f"{high:.2f}★"
+        painter.drawText(QRectF(x, rect.top(), 400, rect.height()), Qt.AlignmentFlag.AlignVCenter, low_text)
+        x += metrics.horizontalAdvance(low_text) + 6
+        ramp = QLinearGradient(x, 0, x + 72, 0)
+        for stop in range(5):
+            ramp.setColorAt(stop / 4, mean_color(self.colors, 1 + stop))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ramp)
+        painter.drawRoundedRect(QRectF(x, rect.center().y() - 4, 72, 8), 4, 4)
+        x += 72 + 6
+        painter.setPen(self.colors["secondary"])
+        painter.drawText(QRectF(x, rect.top(), 400, rect.height()), Qt.AlignmentFlag.AlignVCenter, high_text)
+        x += metrics.horizontalAdvance(high_text) + 14
         _legend(
             painter,
-            colors["secondary"],
-            QRectF(g, 2 * g + head + len(self.rows) * row_height, self.width() - 2 * g, head),
+            self.colors["secondary"],
+            QRectF(x, rect.top(), max(0.0, rect.right() - x), rect.height()),
             (
-                (
-                    _zone_swatch(colors["secondary"], hollow=True)
-                    if self._selected_is_poor
-                    else _zone_swatch(colors["accent"]),
-                    "Selected weights (poor result)" if self._selected_is_poor else "Selected weights",
-                ),
-                (_zone_swatch(self._poor), "Poor alternative: ≤2★")
-                if has_poor
-                else (None, "No poor alternatives found"),
+                (_dot_swatch(self.colors["secondary"], hollow=True), "Too few ratings"),
+                (_dot_swatch(self.colors["secondary"]), "Larger = more ratings"),
             ),
         )
 
