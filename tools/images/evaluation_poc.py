@@ -14,8 +14,10 @@ import shutil
 import sys
 import traceback
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from time import perf_counter, process_time
+from urllib.parse import quote
 from urllib.request import urlopen
 from uuid import uuid4
 
@@ -214,7 +216,70 @@ def clip_special_ids(path):
     raise ValueError("CLIP start/end tokens not found in tokenizer vocabulary.")
 
 
-def run(args):
+def write_report(path, args, rows, status):
+    """Write a local review report without copying images or logging prompts."""
+    def image_url(image):
+        try:
+            relative = Path(os.path.relpath(image.resolve(), path.parent.resolve())).as_posix()
+            return quote(relative, safe="/")
+        except ValueError:
+            return image.resolve().as_uri()
+
+    def timing(value):
+        return "—" if value is None else f"{value:.1f} ms"
+
+    cards = []
+    for row in rows:
+        url = escape(image_url(row["image"]), quote=True)
+        prompt = escape(row["prompt"] if row["prompt"] is not None else "Original prompt unavailable.")
+        heading = f'#{row["rank"]} · {escape(row["output_id"])}'
+        if "cosine_similarity" in row:
+            score = f'{row["cosine_similarity"]:.4f}'
+            detail = (
+                f'<strong>Cosine similarity: {score}</strong>'
+                f'<p>Prompt truncated: {"Yes" if row["prompt_truncated"] else "No"}'
+                f' · Text embedding: {"Cached" if row["cache_hit"] else "New"}</p>'
+                f'<p>Total: {timing(row["total_ms"])} · Image: {timing(row["image_ms"])}'
+                f' · Text: {timing(row["text_ms"])} · Tokenization: {timing(row["tokenize_ms"])}'
+                f' · Preprocessing: {timing(row["preprocess_ms"])}</p>'
+            )
+        else:
+            detail = f'<strong>Failed: {escape(row["error_type"])} ({escape(row["stage"])})</strong>'
+        cards.append(
+            f'<article><a href="{url}"><img loading="lazy" src="{url}" alt="Output {row["rank"]}"></a>'
+            f'<section><h2>{heading}</h2>{detail}<h3>Original prompt</h3><p class="prompt">{prompt}</p></section></article>'
+        )
+
+    succeeded = sum("cosine_similarity" in row for row in rows)
+    body = "\n".join(cards)
+    document = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DTFlow image evaluation</title>
+<style>
+* {{box-sizing:border-box}} body {{font:15px/1.5 system-ui,sans-serif;color:#202124;background:#f5f5f5;margin:24px auto;padding:0 18px;max-width:1400px}}
+article {{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:20px;background:white;border:1px solid #ddd;border-radius:8px;padding:16px;margin:16px 0}}
+img {{display:block;max-width:100%;max-height:520px;object-fit:contain;margin:auto}} h2 {{font-size:16px;overflow-wrap:anywhere;margin:0 0 12px}} h3 {{font-size:14px;margin-bottom:4px}}
+strong {{font-size:20px}} .prompt {{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:0}}
+@media(max-width:650px) {{article {{grid-template-columns:1fr}}}}
+</style></head><body><h1>DTFlow image evaluation</h1>
+<p>Session: {escape(path.stem)} · Model: {escape(args.model)} · Threads: {args.threads} · Requested ranks: {args.range[0]}–{args.range[1]}</p>
+<p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded}</p>
+<p>Cosine similarity is an embedding similarity, not a calibrated adherence rating.
+A dash means no measurement (including cached text encoding). The full original prompt is shown even if the model input was truncated.
+This local report contains private prompts and links to original images; keep it on your machine unless you intend to share them.</p>
+{body}</body></html>"""
+    temp = path.with_suffix(".html.part")
+    try:
+        with temp.open("x", encoding="utf-8") as stream:
+            stream.write(document)
+        if path.exists():
+            raise FileExistsError("Report already exists.")
+        temp.rename(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def run(args, report_rows):
     emit("stage", stage="import_runtime")
     import numpy as np
     import onnxruntime as ort
@@ -276,6 +341,7 @@ def run(args):
         emit("input", rank=rank, output_id=identity,
              saved_time_proxy=datetime.fromtimestamp(timestamp/1e9, UTC).isoformat(), timestamp_basis=basis)
         stage = "metadata"
+        prompt = None
         try:
             prompt = prompt_for(row)
             emit("prompt_available", rank=rank, output_id=identity, available=True)
@@ -322,10 +388,13 @@ def run(args):
                           image_ms=vision_ms, preprocess_ms=preprocess_ms, total_ms=elapsed*1000,
                           cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources())
             successes.append(result)
+            report_rows.append(dict(result, image=image, prompt=prompt))
             emit("evaluation", **result)
             print(f"{rank}: cosine={score:.4f}, {elapsed*1000:.1f} ms (text cache: {hit})", flush=True)
         except Exception as exc:
             failures += 1
+            report_rows.append(dict(rank=rank, output_id=identity, image=image, prompt=prompt,
+                                    error_type=type(exc).__name__, stage=stage))
             emit("evaluation_failed", rank=rank, output_id=identity, stage=stage,
                  **failure_data(exc))
             print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr)
@@ -347,6 +416,9 @@ def main():
     directory = SCRATCH / "logs"
     session = configure_logging(directory=directory, dev=True, session=run_id)
     status = "failed"
+    code = 1
+    report_rows = []
+    report_path = session.path.with_suffix(".html")
     try:
         emit("start", run_id=run_id, model=args.model, upstream=MODEL, precision="int8_weight_only",
              license="apple-amlr", revision="main", threads=args.threads, first=args.range[0], last=args.range[1],
@@ -354,12 +426,11 @@ def main():
              os=platform.platform(), cpu=os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or None,
              logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory="tmp/evaluation_poc/logs",
              preprocessing="RGB shortest-edge 256 bilinear center crop /255", score="cosine")
-        code = run(args)
+        code = run(args, report_rows)
         status = "succeeded" if code == 0 else "failed"
-        return code
     except KeyboardInterrupt:
         status = "interrupted"
-        return 130
+        code = 130
     except Exception as exc:
         details = failure_data(exc)
         emit("run_failed", **details)
@@ -368,11 +439,22 @@ def main():
         attribute = details.get("missing_attribute")
         suffix = f": missing attribute {attribute}" if attribute else ""
         print(f"Benchmark failed ({type(exc).__name__}) at {location}{suffix}. Check diagnostics.", file=sys.stderr)
-        return 1
+        code = 1
     finally:
+        try:
+            write_report(report_path, args, report_rows, status)
+            emit("report_written", filename=report_path.name, rows=len(report_rows))
+            print(f"HTML report: {report_path.relative_to(ROOT)}")
+        except Exception as exc:
+            emit("report_failed", **failure_data(exc))
+            print(f"HTML report failed ({type(exc).__name__}). Check diagnostics.", file=sys.stderr)
+            if code == 0:
+                code = 1
+                status = "failed"
         emit("finished", status=status, peak_rss_bytes=resources())
         session.close()
         print(f"Diagnostics: {session.path.relative_to(ROOT)}")
+    return code
 
 
 if __name__ == "__main__":
