@@ -123,6 +123,7 @@ class InsightsOverview(QObject):
         self.cfg_table.configure(("CFG", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (2, 3, 2, 2, 7))
         self.cfg_range = self._mount("guidanceRangeDistributionHost", DistributionTable())
         self.cfg_range.configure(("CFG range", ""), (3, 5))
+        self._fresh = False  # a row selection just happened; its click must not toggle it off again
         self.table_keys = {}
         self.tables = {}
         for name in ("weightEvidenceTable", "combinationRankingTable", "samplerRankingTable"):
@@ -134,7 +135,7 @@ class InsightsOverview(QObject):
             table.currentCellChanged.connect(
                 lambda row, _col, _old_row, _old_col, name=name: self._table_selected(name, row)
             )
-            table.cellClicked.connect(lambda row, _col, name=name: self._table_selected(name, row))
+            table.cellClicked.connect(lambda row, _col, name=name: self._table_clicked(name, row))
         self.lora.currentIndexChanged.connect(self._lora_detail)
         self.sampler.currentIndexChanged.connect(self._sampler_detail)
         self.weights.selected.connect(self._selected_weight)
@@ -272,9 +273,19 @@ class InsightsOverview(QObject):
         for table in self.tables.values():
             table.clearSelection()
 
+    def _table_clicked(self, name, index):
+        """A click on the already selected row unselects it; the click that just selected it does not."""
+        if self._fresh:
+            self._fresh = False
+        elif 0 <= index < len(self.table_keys[name]) and self.table_keys[name][index] == self.owner.selection:
+            self.owner._select(None)
+        else:
+            self._table_selected(name, index)
+
     def _table_selected(self, name, index):
         if self._setting or self.owner._projecting or not 0 <= index < len(self.table_keys[name]):
             return
+        self._fresh = True
         key = self.table_keys[name][index]
         for other, table in self.tables.items():
             if other != name:

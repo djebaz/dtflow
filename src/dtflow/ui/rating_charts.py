@@ -207,14 +207,23 @@ class _Hit(QWidget):
             self.selected.emit(self.current)
         elif keys and self.current is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.activated.emit(self.current)
+        elif self.current is not None and event.key() == Qt.Key.Key_Escape:
+            self._unselect()
         else:
             super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
         found = self.hit(event.position())
         if found is not None and found[0] is not None:
+            if found[0] == self.current:  # a second click on the selected item unselects it
+                self._unselect()
+                return
             self.select(found[0])
             self.selected.emit(found[0])
+
+    def _unselect(self) -> None:
+        self.select(None)
+        self.selected.emit(None)
 
     def mouseDoubleClickEvent(self, event):
         found = self.hit(event.position())
