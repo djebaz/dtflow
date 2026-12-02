@@ -1,0 +1,320 @@
+"""CPU-only MobileCLIP2-S0 evaluation POC (Refs #657).
+
+Run with uv run --with tokenizers python tools/images/evaluation_poc.py -r 1-10.
+Source outputs are read-only; all benchmark evidence and assets live under tmp.
+"""
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import platform
+import shutil
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from time import perf_counter, process_time
+from urllib.request import urlopen
+from uuid import uuid4
+
+from dtflow.core.output_layout import companion_names, parse_final
+from dtflow.diagnostics import event
+from dtflow.logging_setup import configure_logging
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRATCH = ROOT / "tmp" / "evaluation_poc"
+MODEL = "AX1Y2JP/MobileCLIP2-S0-ONNX"
+ASSETS = ("tokenizer.json", "onnx/vision_model_int8.onnx", "onnx/text_model_int8.onnx")
+LOG = logging.getLogger("dtflow.evaluation_poc")
+
+
+def emit(name, **data):
+    event(LOG, "evaluation_poc." + name, data=data)
+
+
+def image_range(value):
+    try:
+        first, sep, last = value.partition("-")
+        start, stop = int(first), int(last if sep else first)
+        if not 1 <= start <= stop:
+            raise ValueError
+        return start, stop
+    except ValueError:
+        raise argparse.ArgumentTypeError("Use a positive inclusive range, e.g. 1-10.") from None
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-o", "--out", type=Path, default=ROOT / ".dtflow" / "outputs")
+    parser.add_argument("-r", "--range", type=image_range, default=(1, 10))
+    parser.add_argument("-m", "--model", choices=["mobileclip2-s0-int8"], default="mobileclip2-s0-int8")
+    parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
+    return parser.parse_args()
+
+
+def discover(root):
+    """Select modern final PNGs only, with sidecar mtime as a save-time proxy."""
+    if not root.is_dir():
+        raise FileNotFoundError("Output folder does not exist.")
+    rows = []
+    for folder in root.iterdir():
+        if not folder.is_dir():
+            continue
+        for image in folder.glob("*.png"):
+            parsed = parse_final(image.name)
+            if not parsed or parsed[0] is None:
+                continue
+            attempt, ordinal = parsed
+            companions = companion_names(folder.name, image.name, attempt, ordinal)
+            if not companions:
+                continue
+            sidecar = folder / companions[0]
+            try:
+                timestamp = sidecar.stat().st_mtime_ns
+                basis = "sidecar_mtime"
+            except OSError:
+                timestamp = image.stat().st_mtime_ns
+                basis = "image_mtime_fallback"
+            rows.append((timestamp, attempt, ordinal, image, sidecar, basis))
+    return sorted(rows, key=lambda row: (-row[0], row[1], row[2], row[3].as_posix()))
+
+
+def prompt_for(row):
+    _, attempt, ordinal, image, sidecar, _ = row
+    doc = json.loads(sidecar.read_text(encoding="utf-8"))
+    if doc.get("attempt_id") != attempt or doc.get("schema_version") != 2:
+        raise ValueError("Sidecar identity or schema mismatch.")
+    artifacts = doc["artifacts"]
+    if ordinal >= len(artifacts):
+        raise ValueError("Output ordinal missing in sidecar.")
+    artifact = artifacts[ordinal]
+    recorded_name = artifact["path"].replace(chr(92), "/").rsplit("/", 1)[-1]
+    if recorded_name != image.name:
+        raise ValueError("Final image is not declared by the sidecar.")
+    prompt = doc["request"]["prompt"]
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Original prompt is missing.")
+    return prompt
+
+
+def acquire():
+    """Download only selected assets, using atomic publication and a reusable cache."""
+    model_dir = SCRATCH / "models" / "mobileclip2-s0-int8"
+    paths = {}
+    for name in ASSETS:
+        path = model_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cached = path.is_file() and path.stat().st_size > 0
+        started = perf_counter()
+        if not cached:
+            temp = path.with_name(path.name + "." + uuid4().hex + ".part")
+            try:
+                with urlopen(f"https://huggingface.co/{MODEL}/resolve/main/{name}", timeout=60) as response:
+                    expected = response.headers.get("Content-Length")
+                    with temp.open("xb") as output:
+                        shutil.copyfileobj(response, output)
+                size = temp.stat().st_size
+                if size == 0 or (expected and size != int(expected)):
+                    raise ValueError("Incomplete model download.")
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        emit("asset", model=MODEL, asset=name, cache_hit=cached, size_bytes=path.stat().st_size,
+             sha256=digest, acquisition_ms=(perf_counter() - started) * 1000)
+        paths[name] = path
+    return paths
+
+
+def resources():
+    """Return process-lifetime peak RSS in bytes, or None when unsupported."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    *((name, ctypes.c_size_t) for name in (
+                        "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                        "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                        "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")),
+                ]
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+            counters = Counters()
+            counters.cb = ctypes.sizeof(counters)
+            if psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+                return int(counters.PeakWorkingSetSize)
+            return None
+        import resource
+
+        value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return int(value if sys.platform == "darwin" else value * 1024)
+    except (OSError, ImportError, AttributeError):
+        return None
+
+
+def cpu_features():
+    if sys.platform == "win32":
+        import ctypes
+        fn = ctypes.windll.kernel32.IsProcessorFeaturePresent
+        return {name: bool(fn(index)) for name, index in (("avx", 39), ("avx2", 40))}
+    if sys.platform.startswith("linux"):
+        try:
+            line = next(line for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("flags"))
+            flags = line.partition(":")[2].split()
+            return {name: name in flags for name in ("avx", "avx2")}
+        except (OSError, StopIteration):
+            pass
+    return {"avx": None, "avx2": None}
+
+
+def run(args):
+    import numpy as np
+    import onnxruntime as ort
+    from PIL import Image
+    from tokenizers import Tokenizer
+
+    emit("runtime", onnxruntime=ort.__version__, numpy=np.__version__, cpu_provider="CPUExecutionProvider")
+    rows = discover(args.out)
+    start, stop = args.range
+    selected = rows[start - 1:stop]
+    emit("selection", available=len(rows), requested=stop-start+1, selected=len(selected),
+         first=start, last=stop, ordering="newest_sidecar_mtime_then_attempt_ordinal")
+    if not selected:
+        raise ValueError("No modern saved images in the selected range.")
+    assets = acquire()
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = args.threads
+    options.inter_op_num_threads = 1
+    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    before = perf_counter()
+    tokenizer = Tokenizer.from_file(str(assets["tokenizer.json"]))
+    tokenizer.enable_truncation(max_length=77)
+    tokenizer.enable_padding(length=77, pad_id=0)
+    tokenizer_ms = (perf_counter() - before) * 1000
+
+    def load(name, expected):
+        before = perf_counter()
+        session = ort.InferenceSession(str(assets[name]), sess_options=options, providers=["CPUExecutionProvider"])
+        if [node.name for node in session.get_inputs()] != [expected]:
+            raise ValueError("Unexpected encoder input contract.")
+        emit("model_loaded", asset=name, load_ms=(perf_counter()-before)*1000,
+             providers=session.get_providers(), input_name=expected,
+             threads=args.threads, peak_rss_bytes=resources())
+        return session
+
+    vision = load(ASSETS[1], "pixel_values")
+    text = load(ASSETS[2], "input_ids")
+    emit("tokenizer_loaded", load_ms=tokenizer_ms, context_length=77)
+    cache = {}
+    successes, failures = [], 0
+    total_cpu, total_wall = 0.0, 0.0
+    for rank, row in enumerate(selected, start):
+        timestamp, attempt, ordinal, image, _, basis = row
+        identity = f"{attempt}:{ordinal}"
+        emit("input", rank=rank, output_id=identity,
+             saved_time_proxy=datetime.fromtimestamp(timestamp/1e9, UTC).isoformat(), timestamp_basis=basis)
+        stage = "metadata"
+        try:
+            prompt = prompt_for(row)
+            emit("prompt_available", rank=rank, output_id=identity, available=True)
+            wall, cpu = perf_counter(), process_time()
+            stage = "preprocess"
+            before = perf_counter()
+            with Image.open(image) as source:
+                rgb = source.convert("RGB")
+                w, h = rgb.size
+                ratio = 256 / min(w, h)
+                rgb = rgb.resize((round(w * ratio), round(h * ratio)), Image.Resampling.BILINEAR)
+                left, top = (rgb.width - 256) // 2, (rgb.height - 256) // 2
+                pixels = np.asarray(rgb.crop((left, top, left+256, top+256)), dtype=np.float32)
+                pixels = np.ascontiguousarray((pixels / 255).transpose(2, 0, 1)[None])
+            preprocess_ms = (perf_counter() - before) * 1000
+            stage = "text"
+            hit = prompt in cache
+            tokenize_ms = text_ms = None
+            if hit:
+                txt = cache[prompt]
+            else:
+                before = perf_counter()
+                ids = np.asarray([tokenizer.encode(prompt).ids], dtype=np.int64)
+                tokenize_ms = (perf_counter() - before) * 1000
+                before = perf_counter()
+                txt = text.run(None, {"input_ids": ids})[0].reshape(-1)
+                text_ms = (perf_counter() - before) * 1000
+                cache[prompt] = txt
+            stage = "vision"
+            before = perf_counter()
+            img = vision.run(None, {"pixel_values": pixels})[0].reshape(-1)
+            vision_ms = (perf_counter() - before) * 1000
+            stage = "score"
+            denominator = float(np.linalg.norm(img) * np.linalg.norm(txt))
+            score = float(np.dot(img, txt) / denominator) if denominator > 0 else float("nan")
+            if not np.isfinite(score):
+                raise ValueError("Non-finite cosine similarity.")
+            elapsed, consumed = perf_counter() - wall, process_time() - cpu
+            total_cpu += consumed
+            total_wall += elapsed
+            result = dict(rank=rank, output_id=identity, model=args.model, cosine_similarity=score,
+                          cache_hit=hit, tokenize_ms=tokenize_ms, text_ms=text_ms,
+                          image_ms=vision_ms, preprocess_ms=preprocess_ms, total_ms=elapsed*1000,
+                          cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources())
+            successes.append(result)
+            emit("evaluation", **result)
+            print(f"{rank}: cosine={score:.4f}, {elapsed*1000:.1f} ms (text cache: {hit})", flush=True)
+        except Exception as exc:
+            failures += 1
+            emit("evaluation_failed", rank=rank, output_id=identity, stage=stage,
+                 error_type=type(exc).__name__)
+            print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr)
+    warm = [item["total_ms"] for item in successes if item["rank"] != start]
+    emit("summary", selected=len(selected), succeeded=len(successes), failed=failures,
+         warm_count=len(warm), warm_median_ms=float(np.median(warm)) if warm else None,
+         warm_p95_ms=float(np.percentile(warm, 95)) if warm else None,
+         cached_count=sum(item["cache_hit"] for item in successes),
+         uncached_count=sum(not item["cache_hit"] for item in successes),
+         successful_images_per_second=len(successes)/total_wall if total_wall else None,
+         cpu_core_percent=100*total_cpu/total_wall if total_wall else None,
+         peak_rss_bytes=resources())
+    return 1 if failures else 0
+
+
+def main():
+    args = arguments()
+    run_id = uuid4().hex
+    directory = SCRATCH / "runs" / run_id
+    session = configure_logging(directory=directory, dev=True, session=run_id)
+    status = "failed"
+    try:
+        emit("start", run_id=run_id, model=args.model, upstream=MODEL, precision="int8_weight_only",
+             license="apple-amlr", revision="main", threads=args.threads, first=args.range[0], last=args.range[1],
+             default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
+             os=platform.platform(), cpu=os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or None,
+             logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory=f"tmp/evaluation_poc/runs/{run_id}",
+             preprocessing="RGB shortest-edge 256 bilinear center crop /255", score="cosine")
+        code = run(args)
+        status = "succeeded" if code == 0 else "failed"
+        return code
+    except KeyboardInterrupt:
+        status = "interrupted"
+        return 130
+    except Exception as exc:
+        emit("run_failed", error_type=type(exc).__name__)
+        print(f"Benchmark failed ({type(exc).__name__}). Check diagnostics and installed dependencies.", file=sys.stderr)
+        return 1
+    finally:
+        emit("finished", status=status, peak_rss_bytes=resources())
+        session.close()
+        print(f"Diagnostics: {directory.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
