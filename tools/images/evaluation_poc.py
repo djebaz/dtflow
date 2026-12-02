@@ -1,6 +1,8 @@
 """CPU-only MobileCLIP2-S0 evaluation POC (Refs #657).
 
 Run with uv run --with "tokenizers==0.22.2" python tools/images/evaluation_poc.py -r 1-10.
+Random sample: add -s 100 to draw 100 distinct images from the latest 5000.
+Use -r to override the sampling pool and --seed to repeat a draw on unchanged history.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
 
@@ -10,6 +12,7 @@ import json
 import logging
 import os
 import platform
+import random
 import shutil
 import sys
 import traceback
@@ -69,10 +72,23 @@ def image_range(value):
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--out", type=Path, default=ROOT / ".dtflow" / "outputs")
-    parser.add_argument("-r", "--range", type=image_range, default=(1, 10))
+    parser.add_argument("-r", "--range", type=image_range,
+                        help="Inclusive newest-first ranks (default: 1-10, or 1-5000 with --sample).")
+    parser.add_argument("-s", "--sample", type=int,
+                        help="Randomly select this many distinct outputs from the range.")
+    parser.add_argument("--seed", type=int, help="Repeat a random draw on unchanged output history.")
     parser.add_argument("-m", "--model", choices=["mobileclip2-s0-int8"], default="mobileclip2-s0-int8")
     parser.add_argument("-t", "--threads", type=int, choices=[1, 2, 4], default=1)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.sample is not None and args.sample < 1:
+        parser.error("--sample must be positive.")
+    if args.sample is None and args.seed is not None:
+        parser.error("--seed requires --sample.")
+    if args.range is None:
+        args.range = (1, 5000) if args.sample is not None else (1, 10)
+    if args.sample is not None and args.seed is None:
+        args.seed = random.SystemRandom().randrange(2**32)
+    return args
 
 
 def discover(root):
@@ -252,6 +268,10 @@ def write_report(path, args, rows, status):
 
     succeeded = sum("cosine_similarity" in row for row in rows)
     body = "\n".join(cards)
+    start, stop = args.range
+    selection = f"Requested ranks: {start}–{stop}"
+    if args.sample is not None:
+        selection = f"Random sample: {args.sample} · Pool ranks: {start}–{stop} · Seed: {args.seed}"
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DTFlow image evaluation</title>
@@ -262,7 +282,7 @@ img {{display:block;max-width:100%;max-height:520px;object-fit:contain;margin:au
 strong {{font-size:20px}} .prompt {{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:0}}
 @media(max-width:650px) {{article {{grid-template-columns:1fr}}}}
 </style></head><body><h1>DTFlow image evaluation</h1>
-<p>Session: {escape(path.stem)} · Model: {escape(args.model)} · Threads: {args.threads} · Requested ranks: {args.range[0]}–{args.range[1]}</p>
+<p>Session: {escape(path.stem)} · Model: {escape(args.model)} · Threads: {args.threads} · {escape(selection)}</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded}</p>
 <p>Cosine similarity is an embedding similarity, not a calibrated adherence rating.
 A dash means no measurement (including cached text encoding). The full original prompt is shown even if the model input was truncated.
@@ -291,9 +311,18 @@ def run(args, report_rows):
          tokenizers=tokenizers.__version__, cpu_provider="CPUExecutionProvider")
     rows = discover(args.out)
     start, stop = args.range
-    selected = rows[start - 1:stop]
-    emit("selection", available=len(rows), requested=stop-start+1, selected=len(selected),
-         first=start, last=stop, ordering="newest_sidecar_mtime_then_attempt_ordinal")
+    pool = list(enumerate(rows[start - 1:stop], start))
+    requested = args.sample if args.sample is not None else stop - start + 1
+    if args.sample is not None:
+        selected = sorted(random.Random(args.seed).sample(pool, min(requested, len(pool))))
+    else:
+        selected = pool
+    emit("selection", available=len(rows), requested=requested, selected=len(selected),
+         pool_size=len(pool), first=start, last=stop, selection_mode="random" if args.sample is not None else "range",
+         sample_seed=args.seed, ordering="newest_sidecar_mtime_then_attempt_ordinal")
+    print(f"Selected {len(selected)}/{requested} images from {len(pool)} available pool outputs.", flush=True)
+    if args.sample is not None:
+        print(f"Random sample seed: {args.seed}", flush=True)
     if not selected:
         raise ValueError("No modern saved images in the selected range.")
     assets = acquire()
@@ -335,7 +364,7 @@ def run(args, report_rows):
     cache = {}
     successes, failures = [], 0
     total_cpu, total_wall = 0.0, 0.0
-    for rank, row in enumerate(selected, start):
+    for rank, row in selected:
         timestamp, attempt, ordinal, image, _, basis = row
         identity = f"{attempt}:{ordinal}"
         emit("input", rank=rank, output_id=identity,
@@ -398,7 +427,7 @@ def run(args, report_rows):
             emit("evaluation_failed", rank=rank, output_id=identity, stage=stage,
                  **failure_data(exc))
             print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr)
-    warm = [item["total_ms"] for item in successes if item["rank"] != start]
+    warm = [item["total_ms"] for item in successes if item["rank"] != selected[0][0]]
     emit("summary", selected=len(selected), succeeded=len(successes), failed=failures,
          warm_count=len(warm), warm_median_ms=float(np.median(warm)) if warm else None,
          warm_p95_ms=float(np.percentile(warm, 95)) if warm else None,
@@ -422,6 +451,8 @@ def main():
     try:
         emit("start", run_id=run_id, model=args.model, upstream=MODEL, precision="int8_weight_only",
              license="apple-amlr", revision="main", threads=args.threads, first=args.range[0], last=args.range[1],
+             selection_mode="random" if args.sample is not None else "range",
+             sample_count=args.sample, sample_seed=args.seed,
              default_source=args.out.resolve() == (ROOT / ".dtflow" / "outputs").resolve(),
              os=platform.platform(), cpu=os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or None,
              logical_cpus=os.cpu_count(), cpu_features=cpu_features(), log_directory="tmp/evaluation_poc/logs",
