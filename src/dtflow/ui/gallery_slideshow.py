@@ -1,8 +1,10 @@
 """Window-owned slideshow presentation over the existing bounded Detail viewer."""
 
 import math
+import logging
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 
 from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QSignalBlocker, Qt, QTimer, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -20,6 +22,8 @@ from PySide6.QtWidgets import (
 
 from dtflow import gallery_limits
 from dtflow.core.video import clip_summary
+from dtflow.diagnostics import measurement
+from dtflow.logging_setup import perf_enabled
 from dtflow.services.gallery import locate_output, next_unrated_position, query_outputs
 from dtflow.ui.gallery_detail_preview import toggle_image_focus
 
@@ -29,6 +33,7 @@ DIRECTION_NAMES = {"forward": "Forward", "backward": "Backward", "new": "New", "
 SUCCESSOR_COUNT = 8  # following identities kept with the resume anchor in case the anchor itself disappears
 
 VIDEO_MIN_DWELL_MS = 2000  # a clip stays at least this long in F6, whatever shorter interval photos use
+log = logging.getLogger(__name__)
 
 
 class GallerySlideshow(QObject):
@@ -52,6 +57,17 @@ class GallerySlideshow(QObject):
         self._anchor_shift = 0
         self._busy = False  # an identity lookup is in flight
         self._epoch = 0  # bumped when a lookup or head read becomes obsolete
+        self._head_read = False
+        self._head_again = False
+        self._head_page = None  # one bounded, live head read; no decoded images
+        self._head_query = None
+        self.navigation_revision = 0
+        self._navigation_started = None
+        self._ready_at = None
+        self._advance_at = None
+        self._deferrals = 0
+        self._defer_reason = ""
+        self._defer_at = 0.0
         self.deferred_query = None
         self.deferred_image = None
         self.deferred_retry = None
@@ -155,6 +171,7 @@ class GallerySlideshow(QObject):
         self._header_visible = self.header.isVisibleTo(gallery.page)
         self._pager_index = gallery.page.layout().indexOf(self.pager)
         self.active = True
+        self._ready_at = self._advance_at = None
         with QSignalBlocker(self.button):
             self.button.setChecked(True)
         self._reset_run()
@@ -207,9 +224,12 @@ class GallerySlideshow(QObject):
         self.flash_timer.stop()
         if not self.active:
             return
+        used_head = self._head_page is not None
         self.active = False
+        self._flush_deferrals()
         self._reset_run()
         self._known_head = None
+        self._head_page = self._head_query = None
         self.wheel_timer.stop()
         self.scrubbing = self._dragging = False
         self._held_keys.clear()
@@ -243,6 +263,10 @@ class GallerySlideshow(QObject):
         self.pager.show()
         self.header.setVisible(self._header_visible)
         gallery._slideshow_position = None
+        if gallery._slideshow_page_dirty and not gallery.runner.closed:
+            gallery._render_page()
+            gallery._rendered_page = (gallery.offset, tuple(gallery.items))
+            gallery._slideshow_page_dirty = False
         toggle_image_focus(gallery.page, self._previous_focus)
         if not gallery.runner.closed:
             self._window.setWindowState(self._window_state)
@@ -254,6 +278,8 @@ class GallerySlideshow(QObject):
             finally:
                 gallery._restoring = restoring
             gallery._schedule_save()
+            if used_head and gallery._active:
+                gallery.refresh(preserve=True, trigger="slideshow-stop")
 
     def _milliseconds(self) -> int:
         return round(self.interval.value() * 1000)
@@ -351,30 +377,75 @@ class GallerySlideshow(QObject):
         self._anchor = None
         self._anchor_following = []
         self._anchor_shift = 0
+        self._navigation_started = None
 
     def _read_head(self) -> None:
         """Read the newest batch (current filters, offset 0); the bounded unit for spotting arrivals."""
         gallery = self.gallery
-        if not self.active or not self.new_available() or gallery.runner.closed:
+        if (
+            not self.active
+            or not self.new_available()
+            or gallery.runner.closed
+            or self.scrubbing
+            or gallery._snapshot_at
+        ):
+            return
+        if self._head_read:
+            self._head_again = True
             return
         try:
             query = replace(gallery._query(offset=0), limit=gallery_limits.DEFAULT_BATCH)
         except Exception:  # an invalid filter text simply means no detection this round
             return
+        if query != self._head_query:
+            self._reset_run()
+            self._known_head = None
+            self._head_page = None
+            self._head_query = query
         epoch = self._epoch
+        self._head_read = True
+        self._head_again = False
+        started = monotonic()
 
         async def read():
             page = await query_outputs(gallery.state_dir, query)
-            return None if page.snapshot_at else [item.identity for item in page.items]
+            return None if page.snapshot_at else page
 
         def done(result, error):
-            if epoch != self._epoch or error is not None or result is None or not self.active:
+            self._head_read = False
+            if not self.active or gallery.runner.closed or self.scrubbing:
                 return
-            self._head_seen(result)
+            if epoch != self._epoch:
+                self._read_head()
+                return
+            try:
+                current = replace(gallery._query(offset=0), limit=gallery_limits.DEFAULT_BATCH)
+            except Exception:
+                return
+            if query != current or not self.new_available():
+                return
+            if error is not None or result is None:
+                # Keep the ordinary snapshot/failure/recovery owner; a head read
+                # is never a separate browsing authority or a recovery success.
+                gallery.refresh(preserve=True, trigger="live_recovery")
+                return
+            self._head_page = result
+            self._head_seen([item.identity for item in result.items])
+            if perf_enabled():
+                measurement(
+                    log,
+                    "slideshow.arrivals",
+                    new_count=self._last_arrivals,
+                    pending_count=len(self._queue),
+                    detection_ms=(monotonic() - started) * 1000,
+                )
+            if self._head_again:
+                self._read_head()
 
         gallery.runner.submit(read(), done)
 
     def _head_seen(self, head: list[str]) -> None:
+        self._last_arrivals = 0
         known = self._known_head
         self._known_head = head
         if known is None or not self.new_available():
@@ -386,9 +457,13 @@ class GallerySlideshow(QObject):
                 break
             arrived.append(identity)
         if arrived:
+            self._last_arrivals = len(arrived)
             if self._anchor is not None:
                 self._anchor_shift += len(arrived)
             self._queue.extend(reversed(arrived))  # oldest arrival first
+            # Speed wins over exhaustive delivery: retain at most one head's
+            # pending identities, in their existing arrival order.
+            self._queue = list(dict.fromkeys(self._queue))[-gallery_limits.DEFAULT_BATCH :]
 
     def refreshed(self) -> None:
         """Called after each completed gallery read."""
@@ -411,7 +486,7 @@ class GallerySlideshow(QObject):
         self._anchor_shift = 0
 
     def _lookup(self, identities: list[str], done) -> None:
-        """Resolve the first still-present identity to its ordinal under the current filters (bounded SQL)."""
+        """Resolve a resume anchor and verify its identity in one bounded live page."""
         gallery = self.gallery
         self._busy = True
         epoch = self._epoch
@@ -425,41 +500,59 @@ class GallerySlideshow(QObject):
             for rank, identity in enumerate(identities):
                 position = await locate_output(gallery.state_dir, query, identity)
                 if position is not None:
-                    return rank, position
+                    offset = (position // gallery_limits.DEFAULT_BATCH) * gallery_limits.DEFAULT_BATCH
+                    # Include the following batch so an anchor at its boundary
+                    # still has an identity-verified successor in this read.
+                    page = await query_outputs(
+                        gallery.state_dir, replace(query, offset=offset, limit=2 * gallery_limits.DEFAULT_BATCH)
+                    )
+                    index = next((i for i, item in enumerate(page.items) if item.identity == identity), None)
+                    if index is not None:
+                        return rank, page, index
             return None
 
         def finished(result, error):
             if epoch != self._epoch or not self.active:
                 return
             self._busy = False
+            try:
+                current = replace(gallery._query(offset=0), limit=gallery_limits.DEFAULT_BATCH)
+            except Exception:
+                current = None
+            if query != current:
+                self._reset_run()
+                self.timer.start(100)
+                return
             done(None if error is not None else result)
 
         gallery.runner.submit(work(), finished)
 
     def _show_number(self, number: int) -> None:
+        self.navigation_revision += 1
         self._seek_target = number
         self.gallery.slideshow_seek(number)
         self.sync_position()
-        self.timer.start(100)  # image_ready restarts the full dwell once the picture is decoded
+        self.timer.start(100 if self._seek_target is not None or self.gallery._image_pending else self.dwell_ms())
 
     def _take_new(self) -> bool:
         """At an advance: show the next pending new image, or resume after the anchor. True when handled here."""
         if not self.new_available():
             return False
-        if self._queue:
+        try:
+            query = replace(self.gallery._query(offset=0), limit=gallery_limits.DEFAULT_BATCH)
+        except Exception:
+            return False
+        if query != self._head_query:
+            self._read_head()
+            return False
+        while self._queue:
             self._begin_run()
-            identity = self._queue[0]
-
-            def shown(result):
-                if self._queue and self._queue[0] == identity:
-                    self._queue.pop(0)
-                if result is None:  # deleted or filtered out meanwhile: nothing to show, try the next advance step
-                    self.timer.start(0)
-                    return
-                self._show_number(result[1] + 1)
-
-            self._lookup([identity], shown)
-            return True
+            identity = self._queue.pop(0)
+            self._seek_target = None
+            if self.gallery.slideshow_select(identity, self._head_page):
+                self.navigation_revision += 1
+                self.timer.start(100 if self.gallery._image_pending else self.dwell_ms())
+                return True
         if self._anchor is not None:
             self._resume()
             return True
@@ -474,14 +567,37 @@ class GallerySlideshow(QObject):
             if self._queue:  # another new image arrived while resolving: keep the run going
                 self.timer.start(0)
                 return
-            self._anchor = None
-            self._anchor_following = []
-            self._anchor_shift = 0
             if result is None:  # nothing of the old neighbourhood is left: use the shifted ordinal
                 target = ordinal
             else:
-                rank, position = result
-                target = position + 1 if rank == 0 else position  # a following item is itself the next picture
+                rank, page, index = result
+                target = index + 1 if rank == 0 else index
+                if target < len(page.items):
+                    identity = page.items[target].identity
+                    start = (target // gallery_limits.DEFAULT_BATCH) * gallery_limits.DEFAULT_BATCH
+                    page = replace(
+                        page,
+                        offset=page.offset + start,
+                        items=page.items[start : start + gallery_limits.DEFAULT_BATCH],
+                        limit=gallery_limits.DEFAULT_BATCH,
+                    )
+                    self._anchor = None
+                    self._anchor_following = []
+                    self._anchor_shift = 0
+                    self._seek_target = None
+                    self.navigation_revision += 1
+                    gallery.slideshow_select(identity, page)
+                    self.timer.start(100 if gallery._image_pending else self.dwell_ms())
+                    return
+                target = page.offset + target
+                if target < page.total:
+                    # A burst shifted the anchor past the bounded successor
+                    # window. Retry the anchor, never substitute an ordinal.
+                    self.timer.start(250)
+                    return
+            self._anchor = None
+            self._anchor_following = []
+            self._anchor_shift = 0
             if target >= gallery.total:
                 target = 0
             self._show_number(target + 1)
@@ -496,7 +612,7 @@ class GallerySlideshow(QObject):
         number = gallery.offset + index + 1 if index >= 0 else 0
         if self._seek_target is not None:
             target = min(self._seek_target, gallery.total)
-            if number != target or gallery._loading or gallery._image_pending:
+            if number != target or (gallery._loading and not gallery._query_passive) or gallery._image_pending:
                 return  # an older read must not drag the scrubber back before the requested image is ready
             self._seek_target = None
         with QSignalBlocker(self.position):
@@ -516,6 +632,7 @@ class GallerySlideshow(QObject):
                 return
             self._reveal_controls()
             self.drop_run()
+            self.navigation_revision += 1
             self._seek_target = number
             self.gallery.slideshow_seek(number)
             self.sync_position()
@@ -574,6 +691,7 @@ class GallerySlideshow(QObject):
         if self.gallery._pending_page_jump is not None:
             self.gallery._pending_jump_timer.start()
         self.gallery._pump_thumbnails()
+        self._read_head()
 
     def _reveal_controls(self) -> None:
         if self.active:
@@ -683,10 +801,50 @@ class GallerySlideshow(QObject):
             )
             self._pager_opacity.setOpacity(1.0 if engaged else 0.35)
 
+    def image_requested(self) -> None:
+        if self.active and perf_enabled():
+            self._navigation_started = monotonic()
+
     def image_ready(self) -> None:
         if self.active and not self.scrubbing:
+            if perf_enabled():
+                now = monotonic()
+                measurement(
+                    log,
+                    "slideshow.image_ready",
+                    identity=self.gallery.selected_id,
+                    navigation_ms=(now - self._navigation_started) * 1000
+                    if self._navigation_started is not None
+                    else None,
+                    display_interval_ms=(now - self._ready_at) * 1000 if self._ready_at is not None else None,
+                )
+                self._ready_at = now
+                self._navigation_started = None
             self.sync_position()
             self.timer.start(self.dwell_ms())
+
+    def _flush_deferrals(self) -> None:
+        if self._deferrals and perf_enabled():
+            measurement(
+                log,
+                "slideshow.advance",
+                action="deferred",
+                reason=self._defer_reason,
+                count=self._deferrals,
+                elapsed_ms=(monotonic() - self._defer_at) * 1000,
+            )
+        self._deferrals = 0
+
+    def _defer(self, reason: str) -> None:
+        if perf_enabled():
+            now = monotonic()
+            if self._deferrals and (reason != self._defer_reason or now - self._defer_at >= 5):
+                self._flush_deferrals()
+            if not self._deferrals:
+                self._defer_at = now
+                self._defer_reason = reason
+            self._deferrals += 1
+        self.timer.start(100)
 
     def _rating_saved(self, identity: str) -> None:
         if self.active and self.mode == "rate" and identity == self.gallery.selected_id:
@@ -734,21 +892,41 @@ class GallerySlideshow(QObject):
         if self.mode == "rate":
             return
         if self.scrubbing or self.position.isSliderDown():
-            self.timer.start(100)
+            self._defer("scrubbing")
             return
-        if (
-            gallery._loading
-            or gallery._adjacent_loading
-            or gallery._image_pending
-            or gallery._pending_page_jump
-            or gallery._slideshow_position is not None
-            or self._busy
-        ):
-            self.timer.start(100)
+        reason = next(
+            (
+                name
+                for name, busy in (
+                    ("navigation_query", gallery._loading and not gallery._query_passive),
+                    ("image", gallery._image_pending),
+                    ("page_jump", gallery._pending_page_jump is not None),
+                    ("seek", gallery._slideshow_position is not None),
+                    ("lookup", self._busy),
+                )
+                if busy
+            ),
+            None,
+        )
+        if reason:
+            self._defer(reason)
             return
         if not gallery.items:
             self.stop()
             return
+        self._flush_deferrals()
+        if perf_enabled():
+            now = monotonic()
+            measurement(
+                log,
+                "slideshow.advance",
+                action="advance",
+                reason="arrivals" if self._queue else self.mode,
+                interval_ms=(now - self._advance_at) * 1000 if self._advance_at is not None else None,
+                since_ready_ms=(now - self._ready_at) * 1000 if self._ready_at is not None else None,
+                dwell_ms=self.dwell_ms(),
+            )
+            self._advance_at = now
         if self._take_new():
             return
         self.navigate(-1 if self.mode == "backward" else 1, reveal=False)
@@ -758,8 +936,7 @@ class GallerySlideshow(QObject):
         if (
             not self.active
             or gallery.runner.closed
-            or gallery._loading
-            or gallery._adjacent_loading
+            or (gallery._loading and not gallery._query_passive)
             or gallery._image_pending
             or gallery._pending_page_jump
         ):
@@ -767,6 +944,9 @@ class GallerySlideshow(QObject):
         if reveal:
             self._reveal_controls()
             self.drop_run()
+        self.navigation_revision += 1
         gallery.slideshow_step(delta)
         # image_ready restarts the full dwell after decoding; a slow read/paging is only polled.
-        self.timer.start(100 if gallery._loading or gallery._image_pending else self.dwell_ms())
+        self.timer.start(
+            100 if (gallery._loading and not gallery._query_passive) or gallery._image_pending else self.dwell_ms()
+        )

@@ -1,8 +1,12 @@
 # Current development status
 
-## Release preparation: 6.6.1 (2026-12-02)
+## In review: F6 New during saved-image bursts (#665, PR #666; 2026-12-02)
 
-The published baseline is [6.6.0](https://github.com/djebaz/dtflow/releases/tag/v6.6.0). Changes through merged main `8fa1d6c2` are consolidated in the [6.6.1 notes](releases/v6.6.1.md): independent Fidelity and Quality ratings, slideshow Rate mode, rating filters, Analysis and descriptive Insights Overview, plus dependency and Actions maintenance. The owner selected the Windows Actions build/draft path; `v6.6.1` must be created on the approved merged release commit before dispatch. CI, exact-artifact verification, owner Windows acceptance and publication remain separate gates in the [release plan](plans/2026-12-02-release-6.6.1.md).
+Phase 8 Gallery refinement removes passive-refresh gating from available slideshow navigation, reuses one bounded head read during healthy New playback, and defers facet/hidden-view work until exit. Arrival and resume navigation use verified identities, with bounded pending arrivals rather than exhaustive delivery. The owner reports improved Windows playback; a sealed development log's final 30 presentations had a 1.724 s median display interval at 1.6 s dwell. [The implementation/evidence note](plans/2026-12-02-slideshow-burst-playback.md) separates that observation from final-head CI, concurrent-queue and wider regression acceptance.
+
+## Published: 6.6.1 (2026-12-02)
+
+[6.6.1](https://github.com/djebaz/dtflow/releases/tag/v6.6.1) is published after owner acceptance of the exact Windows executable built from `7a60ae665129896552e4de3cae2f5bf0809a6503`. Its [release notes](releases/v6.6.1.md) cover independent Fidelity and Quality ratings, slideshow Rate mode, rating filters, Analysis and descriptive Insights Overview, plus dependency and Actions maintenance. Build and publication evidence is recorded in [PR #663](https://github.com/djebaz/dtflow/pull/663); the [release plan](plans/2026-12-02-release-6.6.1.md) retains the preparation gates, not current pending release status. That executable's acceptance does not certify this new slideshow revision.
 
 ## Merged: descriptive Insights Overview (#661, PR #662; 2026-12-01)
 

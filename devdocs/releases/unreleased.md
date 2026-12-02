@@ -12,11 +12,13 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Fixed
 
+- F6 New can advance available images while passive gallery refresh runs. During healthy live playback it reuses bounded head records instead of repeating full page/facet work, keeps arrival navigation identity-based and rebuilds hidden gallery views on exit. Pending arrivals are bounded, so some may be skipped during large bursts; saved outputs remain available. No generation or queue settings change.
+
 ## Upgrade and compatibility
 
 ## Validations checklist
 
 ## Release audit
 
-- PRs: #663.
-- Scope: Version bump 6.6.1.
+- PRs: #664, #666.
+- Scope: Changes since 6.6.1: faster manual rating shortcuts and responsive, bounded F6 New playback with focused opt-in diagnostics.

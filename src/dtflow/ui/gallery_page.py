@@ -460,6 +460,9 @@ class GalleryPage(QObject):
         self._check_boxes: dict[str, QCheckBox] = {}
         self._active = False
         self._loading = False
+        self._query_passive = False
+        self._query_navigation_revision = 0
+        self._slideshow_page_dirty = False
         self._adjacent_loading = False
         self._adjacent_failed_offset: int | None = None
         self._suppress_batch_scroll = False
@@ -1504,7 +1507,7 @@ class GalleryPage(QObject):
         if not self._active or not self.auto_button.isChecked() or self.runner.closed:
             return
         reasons = []
-        if self._loading:
+        if self._loading and not (self.slideshow.active and self._query_passive):
             reasons.append("query")
         if self._adjacent_loading:
             reasons.append("adjacent")
@@ -1556,7 +1559,7 @@ class GalleryPage(QObject):
             self.runner.closed
             or not self._active
             or not self.auto_button.isChecked()
-            or self._loading
+            or (self._loading and not (self.slideshow.active and self._query_passive))
             or self._adjacent_loading
             or self.preparation.active
             or self._grid_mount_keys is not None
@@ -1615,6 +1618,13 @@ class GalleryPage(QObject):
         self._auto_unchanged_polls = 0
         self._auto_signature = signature if error is None else None
         self._auto_last_full = now
+        if (
+            self.slideshow.active
+            and self.slideshow.new_available()
+            and not (self._snapshot_at or self._snapshot_warning_episode or self._refresh_failing)
+        ):
+            self.slideshow._read_head()
+            return
         self.refresh(preserve=True, trigger="auto")
 
     def _auto_refresh_changed(self, checked: bool) -> None:
@@ -1858,6 +1868,8 @@ class GalleryPage(QObject):
         target_count = min(MAX_MOUNTED_IMAGES, target_count if target_count is not None else query.limit)
         self._query_generation += 1
         generation = self._query_generation
+        self._query_passive = trigger in ("auto", "live_recovery")
+        self._query_navigation_revision = self.slideshow.navigation_revision
         if trigger == "open-output":
             self._open_generation = generation
         self._held_anchor = None
@@ -2005,7 +2017,7 @@ class GalleryPage(QObject):
                 source="snapshot" if result is not None and error is None and result[1].snapshot_at else "live",
                 error=type(error).__name__ if error else None,
             )
-        if error is None and result is not None and self._pending_refresh is None:
+        if error is None and result is not None and self._pending_refresh is None and not self.slideshow.active:
             self._prepare_page(
                 result[1].items,
                 generation,
@@ -2091,6 +2103,16 @@ class GalleryPage(QObject):
             status.setText(
                 f"Read-only snapshot · {self._snapshot_at} · Live updates unavailable; retrying automatically."
             )
+        if (
+            self._query_passive
+            and not mode_changed
+            and self._query_navigation_revision != self.slideshow.navigation_revision
+        ):
+            # A background page was anchored before playback moved. Retain the
+            # newer selection/window, while still applying recovery state above.
+            self._sync_canvas_loading()
+            self.slideshow.refreshed()
+            return
         following = not opening and not page.snapshot_at and self._follow_applies(query, page)
         self.offset = query.offset
         self.items = list(page.items)
@@ -2131,8 +2153,13 @@ class GalleryPage(QObject):
             self._refresh_hidden_count()
             self._schedule_save()
             return
-        self._render_page()
-        self._rendered_page = visible_page
+        if self.slideshow.active:
+            # F6 has only Detail visible. Reconcile hidden cards/tables once on
+            # exit, not once per burst of saved outputs.
+            self._slideshow_page_dirty = True
+        else:
+            self._render_page()
+            self._rendered_page = visible_page
         self._refresh_hidden_count()
 
         if opening:
@@ -3566,6 +3593,7 @@ class GalleryPage(QObject):
         self._cancel_pending_load()
         image_generation = None
         if image_changed:
+            self.slideshow.image_requested()
             self.external_button.setEnabled(available)
             self.surface.setToolTip(item.issue or "")
             if not self.slideshow.active:
@@ -3694,8 +3722,10 @@ class GalleryPage(QObject):
             index = next((i for i, item in enumerate(self.items) if item.identity == identity), -1)
             if not self.slideshow.wants_position(self.offset + index + 1):
                 return  # discard an old in-flight display result while waiting for the final seek target
-        self.slideshow.image_ready()
         if error is not None or not result or result[0] is None:
+            if self.slideshow.active and not self.slideshow.scrubbing:
+                self.slideshow.sync_position()
+                self.slideshow.timer.start(self.slideshow.dwell_ms())
             if error is not None:
                 diagnostic_event(
                     log,
@@ -3723,6 +3753,7 @@ class GalleryPage(QObject):
             return
         fade_ms, fade_fps = self.slideshow.transition_timing() if self.slideshow.active else (0, 60)
         self.surface_painter.set_pixmap(QPixmap.fromImage(result[0]), fade_ms=fade_ms, fade_fps=fade_fps)
+        self.slideshow.image_ready()
         if self._ratings is not None:
             self._ratings.image_ready(identity)
         if self.slideshow.active:
@@ -3936,6 +3967,22 @@ class GalleryPage(QObject):
         else:
             self._step_detail(delta)
 
+    def slideshow_select(self, identity: str, page=None) -> bool:
+        """Use a mounted identity or adopt one bounded live page without rebuilding hidden views."""
+        if not self.slideshow.active or self.runner.closed or self._snapshot_at:
+            return False
+        if not any(item.identity == identity for item in self.items):
+            if page is None or page.snapshot_at or not any(item.identity == identity for item in page.items):
+                return False
+            self.items = list(page.items)
+            self.offset, self.total = page.offset, page.total
+            self._slideshow_page_dirty = True
+            self._hidden_query = None
+            self._all_filtered_checked = False
+        self._slideshow_position = None
+        self.select(identity, open_detail=False)
+        return True
+
     def slideshow_seek(self, number: int) -> None:
         """Seek a filtered ordinal through the existing latest-busy-jump/bounded-query path."""
         if not self.slideshow.active or self.runner.closed or not self.total:
@@ -3944,7 +3991,7 @@ class GalleryPage(QObject):
         if self._slideshow_position == target:
             return
         self._slideshow_position = target
-        if not self._loading and not self._adjacent_loading and self.offset <= target < self.offset + len(self.items):
+        if (not self._loading or self._query_passive) and self.offset <= target < self.offset + len(self.items):
             self._slideshow_position = None
             identity = self.items[target - self.offset].identity
             if identity != self.selected_id or self._presented_item != self.items[target - self.offset]:
