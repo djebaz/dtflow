@@ -489,6 +489,19 @@ class InsightsOverview(QObject):
             self._tip(setting),
         )
 
+    SMALL_N = 5  # up to this many ratings per dimension, a distribution bar says nothing: list the ratings
+
+    def _set_ratings(self, ev):
+        f, q = ev.group.f, ev.group.q
+        if rated(f) > self.SMALL_N or rated(q) > self.SMALL_N:
+            return self._bars(ev)
+
+        def stars(counts):
+            return " ".join(f"★{r}" for r in range(5, 0, -1) for _ in range(counts[r])) or "—"
+
+        thin = rated(f) < self.result.minimum or rated(q) < self.result.minimum
+        return Cell(f"F {stars(f)}  ·  Q {stars(q)}", grey=thin)
+
     def _set_tip(self, setting, vector, ev, score):
         names = setting.context[-1]
         weights = " + ".join(f"{display_label(n)} {w:g}" for n, w in zip(names, vector, strict=True))
@@ -518,18 +531,23 @@ class InsightsOverview(QObject):
                         Cell(self._counts(ev)),
                         Cell(self._mean(ev.group.f)),
                         Cell(self._mean(ev.group.q)),
-                        self._bars(ev),
+                        self._set_ratings(ev),
                     ),
                     tip,
                 )
             )
             marks.append(WeightSetMark(key, vector, score, ev.support(metric), tip))
         self.weight_sets.select(None)
+        names = " · ".join(display_label(n) for n in setting.context[-1]) if setting else ""
+        self.weight_sets.configure(
+            (f"Weights: {names}" if names else "Weights", "Ratings F / Q", "Avg. F", "Avg. Q", ""), (5, 3, 2, 2, 7)
+        )
         self.weight_sets.set_rows(tuple(rows))
         self.weight_map.set_data(
             [display_label(n) for n in setting.context[-1]] if setting else (),
             marks,
             {"balanced": "Balanced", "fidelity": "Fidelity", "quality": "Quality"}[metric],
+            minimum,
         )
 
     def _selected_weight(self, key):

@@ -578,10 +578,12 @@ class WeightSetMap(_Hit):
         self._max_count = 1
         self._lane: dict = {}
         self._rows: list[float] = []
+        self.minimum = 1
         self._best_at: list[dict] = []  # per LoRA row: weight -> (best score or None, number of sets)
         self.setAccessibleName("Tested weight sets on each LoRA's weight axis")
 
-    def set_data(self, names, marks, metric: str) -> None:
+    def set_data(self, names, marks, metric: str, minimum: int = 1) -> None:
+        self.minimum = minimum
         self.names, self.marks, self.metric_name = tuple(names), tuple(marks), metric
         self._hover = None
         keys = {m.key for m in self.marks}
@@ -841,7 +843,7 @@ class WeightSetMap(_Hit):
             self.colors["secondary"],
             QRectF(x, rect.top(), max(0.0, rect.right() - x), rect.height()),
             (
-                (_dot_swatch(self.colors["secondary"], hollow=True), "Too few ratings"),
+                (_dot_swatch(self.colors["secondary"], hollow=True), f"Under {self.minimum} ratings: not ranked"),
                 (_dot_swatch(self.colors["secondary"]), "Larger = more ratings"),
             ),
         )

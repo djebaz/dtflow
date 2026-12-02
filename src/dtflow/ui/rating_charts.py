@@ -382,7 +382,8 @@ class BarTable(_Hit):
     def _paint_headers(self, painter, columns) -> None:
         painter.setPen(self.colors["secondary"])
         for (x, width), text in zip(columns, self.headers, strict=False):
-            painter.drawText(QRectF(x, 0, width - 6, self.HEAD), Qt.AlignmentFlag.AlignVCenter, text)
+            shown = painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(width - 6))
+            painter.drawText(QRectF(x, 0, width - 6, self.HEAD), Qt.AlignmentFlag.AlignVCenter, shown)
 
     def _bars(self, painter, area, cell) -> None:
         painter.setPen(self.colors["secondary"])
