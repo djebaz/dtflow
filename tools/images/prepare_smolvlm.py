@@ -1,7 +1,7 @@
 """One-time experimental export of the SmolVLM-256M Base checkpoint.
 
 Run on a modern machine in an isolated uv environment (see smolvlm-poc.md).
-The exported graphs are for one 512 x 512 global image and next-token scoring.
+The exported graphs are for one 512 x 512 global image and greedy caption continuation.
 No DTFlow saved images, production dependencies or ratings are modified.
 """
 import hashlib
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = ROOT / "tmp" / "smolvlm_poc"
 BASE_REPO = "HuggingFaceTB/SmolVLM-256M-Base"
 BASE_DIR = SCRATCH / "models" / "base"
-BASE_ASSETS = ("config.json", "tokenizer.json", "vision.onnx", "embed.onnx", "decoder.onnx")
+BASE_ASSETS = ("config.json", "tokenizer.json", "preprocessor_config.json", "vision.onnx", "embed.onnx", "decoder.onnx")
 
 
 def digest(path):
@@ -103,7 +103,7 @@ def prepare():
     decoder = Decoder(model.model.text_model, model.lm_head).eval()
     with tempfile.TemporaryDirectory(dir=BASE_DIR) as folder:
         staging = Path(folder)
-        for name in ("config.json", "tokenizer.json"):
+        for name in ("config.json", "tokenizer.json", "preprocessor_config.json"):
             shutil.copyfile(snapshot / name, staging / name)
         specs = (
             (vision, (torch.zeros(1, 3, 512, 512),), "vision.onnx",
