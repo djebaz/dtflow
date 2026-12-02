@@ -37,6 +37,12 @@ MODELS = {
     "mobileclip2-s2-int8": "AX1Y2JP/MobileCLIP2-S2-ONNX",
 }
 ASSETS = ("tokenizer.json", "onnx/vision_model_int8.onnx", "onnx/text_model_int8.onnx")
+# Experimental CLIP-IQA-style pairs; margins are not calibrated human ratings.
+QUALITY_PAIRS = {
+    "quality": ("Good photo.", "Bad photo."),
+    "sharpness": ("Sharp photo.", "Blurry photo."),
+    "aesthetic": ("Beautiful photo.", "Ugly photo."),
+}
 LOG = logging.getLogger("dtflow.evaluation_poc")
 
 
@@ -251,6 +257,15 @@ def clip_special_ids(config):
     raise ValueError("CLIP start/end tokens not found in tokenizer vocabulary.")
 
 
+def cosine_similarity(np, image_embedding, text_embedding):
+    """Return the finite cosine similarity of two encoder outputs."""
+    denominator = float(np.linalg.norm(image_embedding) * np.linalg.norm(text_embedding))
+    score = float(np.dot(image_embedding, text_embedding) / denominator) if denominator > 0 else float("nan")
+    if not np.isfinite(score):
+        raise ValueError("Non-finite cosine similarity.")
+    return score
+
+
 def image_geometry_label(row):
     """Describe the actual spatial transformation in the local report."""
     if row["preprocess_mode"] == "letterbox":
@@ -281,8 +296,18 @@ def write_report(path, args, rows, status):
         heading = f'#{row["rank"]} · {escape(row["output_id"])}'
         if "cosine_similarity" in row:
             score = f'{row["cosine_similarity"]:.4f}'
+            preferences = []
+            for name, (positive, negative) in QUALITY_PAIRS.items():
+                margin = row[f"{name}_margin"]
+                preferences.append(
+                    f'<p><b>{name.capitalize()} preference: {margin:+.4f}</b>'
+                    f' · {escape(positive)} {row[f"{name}_positive"]:.4f}'
+                    f' · {escape(negative)} {row[f"{name}_negative"]:.4f}</p>'
+                )
             detail = (
-                f'<strong>Cosine similarity: {score}</strong>'
+                f'<strong>Prompt cosine similarity: {score}</strong>'
+                '<h3>Experimental visual scores</h3>'
+                + "".join(preferences) +
                 f'<p>Prompt truncated: {"Yes" if row["prompt_truncated"] else "No"}'
                 f' · Text embedding: {"Cached" if row["cache_hit"] else "New"}</p>'
                 f'<p>Content tokens: {row["content_count"]} · Used: {row["retained_count"]}/75'
@@ -298,7 +323,8 @@ def write_report(path, args, rows, status):
                 f'<h3>Actual input IDs (77 positions)</h3><p class="prompt">{escape(json.dumps(row["input_ids"]))}</p></details>'
                 f'<p>Total: {timing(row["total_ms"])} · Image: {timing(row["image_ms"])}'
                 f' · Text: {timing(row["text_ms"])} · Tokenization: {timing(row["tokenize_ms"])}'
-                f' · Preprocessing: {timing(row["preprocess_ms"])}</p>'
+                f' · Preprocessing: {timing(row["preprocess_ms"])}'
+                f' · Visual scoring: {timing(row["quality_score_ms"])}</p>'
             )
         else:
             detail = f'<strong>Failed: {escape(row["error_type"])} ({escape(row["stage"])})</strong>'
@@ -333,7 +359,8 @@ strong {{font-size:20px;color:#a8d2ff}} .prompt {{white-space:pre-wrap;overflow-
 <p>Image preprocessing: {escape(args.preprocess)} · RGB 256 × 256 · Bilinear resize · Pixel values divided by 255. The displayed original image is not modified.</p>
 <p>Status: {escape(status)} · Evaluated successfully: {succeeded} · Failed: {len(rows)-succeeded} · Actually truncated: {truncated_count}/{succeeded}</p>
 <p>Text context: 77 positions, 75 content tokens maximum · Export had padding: {flag("export_padding")} · Export had truncation: {flag("export_truncation")}. Both export settings are disabled in memory before manual input assembly.</p>
-<p>Cosine similarity is an embedding similarity, not a calibrated adherence rating.
+<p>Prompt cosine measures image-text alignment, not a calibrated adherence rating.
+Visual preferences are experimental CLIP-IQA-style cosine margins (positive description minus negative description, range −2 to +2; higher favors the positive description). They are independent of the original prompt, not calibrated ratings, and are not combined into an overall score. Style and subject matter can affect them.
 A dash means no measurement (including cached text encoding). The full original prompt and decoded retained content are shown separately. Decoded text may differ from original whitespace or capitalization because of tokenizer normalization. Raw text and input IDs stay in this local report, not the shared JSONL.
 This local report contains private prompts and links to original images; keep it on your machine unless you intend to share them.</p>
 {body}</body></html>"""
@@ -419,6 +446,19 @@ def run(args, report_rows):
     text = load(ASSETS[2], "input_ids")
     emit("tokenizer_loaded", load_ms=tokenizer_ms, context_length=77,
          start_token_id=start_id, end_token_id=end_id, pad_token_id=0, truncation="manual")
+    # Encode six fixed reference descriptions once per session, outside image timings.
+    emit("stage", stage="quality_reference_encoding")
+    before = perf_counter()
+    references = {}
+    for name, pair in QUALITY_PAIRS.items():
+        embeddings = []
+        for description in pair:
+            token_ids, _, _ = clip_tokens(tokenizer, description, start_id, end_id)
+            ids = np.asarray([token_ids], dtype=np.int64)
+            embeddings.append(text.run(None, {"input_ids": ids})[0].reshape(-1))
+        references[name] = embeddings
+    emit("quality_references_loaded", count=2*len(references),
+         load_ms=(perf_counter()-before)*1000, score_method="cosine_margin_v1")
     cache = {}
     successes, failures = [], 0
     total_cpu, total_wall = 0.0, 0.0
@@ -480,10 +520,15 @@ def run(args, report_rows):
             img = vision.run(None, {"pixel_values": pixels})[0].reshape(-1)
             vision_ms = (perf_counter() - before) * 1000
             stage = "score"
-            denominator = float(np.linalg.norm(img) * np.linalg.norm(txt))
-            score = float(np.dot(img, txt) / denominator) if denominator > 0 else float("nan")
-            if not np.isfinite(score):
-                raise ValueError("Non-finite cosine similarity.")
+            score = cosine_similarity(np, img, txt)
+            before = perf_counter()
+            visual_scores = {}
+            for name, (positive, negative) in references.items():
+                pos = cosine_similarity(np, img, positive)
+                neg = cosine_similarity(np, img, negative)
+                visual_scores.update({f"{name}_positive": pos, f"{name}_negative": neg,
+                                      f"{name}_margin": pos-neg})
+            quality_score_ms = (perf_counter()-before)*1000
             elapsed, consumed = perf_counter() - wall, process_time() - cpu
             total_cpu += consumed
             total_wall += elapsed
@@ -491,11 +536,13 @@ def run(args, report_rows):
                           cache_hit=hit, prompt_truncated=truncated, tokenize_ms=tokenize_ms, text_ms=text_ms,
                           image_ms=vision_ms, preprocess_ms=preprocess_ms, total_ms=elapsed*1000,
                           cpu_core_percent=100*consumed/elapsed, peak_rss_bytes=resources(),
+                          quality_score_ms=quality_score_ms, **visual_scores,
                           **text_evidence, **geometry)
             successes.append(result)
             report_rows.append(dict(result, image=image, prompt=prompt, **private_text))
             emit("evaluation", **result)
-            print(f"{rank}: cosine={score:.4f}, {elapsed*1000:.1f} ms (text cache: {hit})", flush=True)
+            print(f'{rank}: cosine={score:.4f}, quality={visual_scores["quality_margin"]:+.4f}, '
+                  f'{elapsed*1000:.1f} ms (text cache: {hit})', flush=True)
         except Exception as exc:
             failures += 1
             report_rows.append(dict(rank=rank, output_id=identity, image=image, prompt=prompt,
@@ -505,7 +552,8 @@ def run(args, report_rows):
             print(f"{rank}: failed during {stage} ({type(exc).__name__})", file=sys.stderr)
     warm = [item["total_ms"] for item in successes if item["rank"] != selected[0][0]]
     emit("summary", selected=len(selected), succeeded=len(successes), failed=failures,
-         preprocess_mode=args.preprocess,
+         preprocess_mode=args.preprocess, score_method="cosine_margin_v1",
+         quality_score_median_ms=float(np.median([item["quality_score_ms"] for item in successes])) if successes else None,
          warm_count=len(warm), warm_median_ms=float(np.median(warm)) if warm else None,
          warm_p95_ms=float(np.percentile(warm, 95)) if warm else None,
          cached_count=sum(item["cache_hit"] for item in successes),
