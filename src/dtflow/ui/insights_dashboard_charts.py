@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from dtflow.core.rating_analysis import mean, rated
@@ -830,11 +830,17 @@ class WeightSetMap(_Hit):
                 painter.setPen(QPen(self.colors["text"], 2))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(center, radius + 3, radius + 3)
-            halo = None
-            if not hollow:  # a thin light outline keeps neighbouring and overlapping dots apart
-                halo = QColor(self.colors["text"])
-                halo.setAlpha(50 if dim else 230)
-            _marker(painter, "circle", center, radius, color, hollow=hollow, outline=halo, width=2 if hollow else 1)
+            if not hollow:  # a soft glow in the dot's own colour makes it stand out on the dark canvas
+                glow = QRadialGradient(center, radius * 2.2)
+                strong, clear = QColor(color), QColor(color)
+                strong.setAlpha(60 if dim else 190)
+                clear.setAlpha(0)
+                glow.setColorAt(0.35, strong)
+                glow.setColorAt(1.0, clear)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(glow)
+                painter.drawEllipse(center, radius * 2.2, radius * 2.2)
+            _marker(painter, "circle", center, radius, color, hollow=hollow, width=2 if hollow else 1)
 
     def _legend(self, painter, rect):
         low, high = self._score_range
