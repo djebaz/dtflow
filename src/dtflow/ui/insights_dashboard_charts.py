@@ -778,9 +778,9 @@ class WeightSetMap(_Hit):
             faint = False
         if chosen is not None:
             points = [self._center(i, chosen, left, right, tops) for i in range(len(self.names))]
-            line = QColor(colors["text"])
-            line.setAlpha(90 if faint else 255)
-            painter.setPen(QPen(line, 1 if faint else 1.5))
+            line = QColor(colors["warning"])  # distinct from the grey grid and the blue-purple dots
+            line.setAlpha(170 if faint else 255)
+            painter.setPen(QPen(line, 1.5 if faint else 2))
             for a, b in zip(points, points[1:], strict=False):
                 painter.drawLine(a, b)
             if not faint:
@@ -831,16 +831,16 @@ class WeightSetMap(_Hit):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(center, radius + 3, radius + 3)
             if not hollow:  # a soft glow in the dot's own colour makes it stand out on the dark canvas
-                glow = QRadialGradient(center, radius * 2.2)
-                strong = QColor(color).lighter(165)  # the dot's own colour, lighter
+                glow = QRadialGradient(center, radius * 1.6)
+                strong = QColor(color).lighter(150)  # the dot's own colour, lighter
                 clear = QColor(strong)
-                strong.setAlpha(60 if dim else 190)
+                strong.setAlpha(50 if dim else 150)
                 clear.setAlpha(0)
-                glow.setColorAt(0.35, strong)
+                glow.setColorAt(0.6, strong)
                 glow.setColorAt(1.0, clear)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(glow)
-                painter.drawEllipse(center, radius * 2.2, radius * 2.2)
+                painter.drawEllipse(center, radius * 1.6, radius * 1.6)
             _marker(painter, "circle", center, radius, color, hollow=hollow, width=2 if hollow else 1)
 
     def _legend(self, painter, rect):

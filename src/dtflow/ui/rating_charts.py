@@ -30,6 +30,7 @@ def palette() -> dict[str, QColor]:
         "selection",
         "selectionBorder",
         "error",
+        "warning",
     )
     return {name: QColor(tokens[f"color.{name}"]) for name in names}
 
