@@ -1,6 +1,6 @@
 """CPU-only MobileCLIP2-S0 evaluation POC (Refs #657).
 
-Run with uv run --with tokenizers python tools/images/evaluation_poc.py -r 1-10.
+Run with uv run --with "tokenizers==0.22.2" python tools/images/evaluation_poc.py -r 1-10.
 Source outputs are read-only; all benchmark evidence and assets live under tmp.
 """
 
@@ -242,6 +242,12 @@ def run(args):
     tokenizer = Tokenizer.from_file(str(assets["tokenizer.json"]))
     emit("stage", stage="tokenizer_configure")
     start_id, end_id = clip_special_ids(assets["tokenizer.json"])
+    emit("tokenizer_api", tokenizer_type=type(tokenizer).__name__,
+         tokenizer_module=type(tokenizer).__module__,
+         encode_available=callable(getattr(tokenizer, "encode", None)))
+    if not callable(getattr(tokenizer, "encode", None)):
+        print('Incompatible tokenizer API. Use uv run --with "tokenizers==0.22.2".', file=sys.stderr)
+        raise AttributeError("Tokenizer.encode is unavailable.", name="encode", obj=tokenizer)
     tokenizer_ms = (perf_counter() - before) * 1000
 
     def load(name, expected):
