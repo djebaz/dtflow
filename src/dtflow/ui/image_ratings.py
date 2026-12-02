@@ -107,7 +107,11 @@ class ImageRatings(QObject):
         if watched.window() is not window or self.runner.closed:
             return False
         key = _rating_key(event, self._platform)
-        if (key not in _RATING_KEYS and key not in _COMBINED_KEYS) or QApplication.activePopupWidget() or QApplication.activeModalWidget():
+        if (
+            (key not in _RATING_KEYS and key not in _COMBINED_KEYS)
+            or QApplication.activePopupWidget()
+            or QApplication.activeModalWidget()
+        ):
             return False
         inline = getattr(window, "_inline_feedback", None)
         if (inline is not None and inline.owns_keyboard()) or _editing_text(QApplication.focusWidget() or watched):
