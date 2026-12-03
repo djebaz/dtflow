@@ -517,11 +517,25 @@ def report(path, args, rows, status):
                 )
             detail += '</ul></details>'
         elif "answers" in row:
-            detail = "".join(
-                f'<p>{escape(question)}<br>Yes preference: {answer["yes_preference"]:.3f}; '
-                f'answer mass: {answer["answer_mass"]:.3f}; top token: {escape(answer["top_answer"])}</p>'
-                for question, answer in zip(args.questions, row["answers"], strict=True)
-            )
+            detail = ""
+            for question, answer in zip(args.questions, row["answers"], strict=True):
+                yes = 100 * answer["yes_preference"]
+                no = 100 - yes
+                mass = 100 * answer["answer_mass"]
+                gauge_label = f"No {no:.1f}%; Yes {yes:.1f}% (conditional preference)"
+                detail += (
+                    '<div class="question">'
+                    f'<h3>{escape(question)}</h3>'
+                    '<div class="answer-labels">'
+                    f'<span>No {no:.1f}%</span><span>Yes {yes:.1f}%</span></div>'
+                    f'<div class="answer-gauge" role="img" aria-label="{gauge_label}">'
+                    f'<span class="answer-no" style="width:{no:.4f}%"></span>'
+                    f'<span class="answer-yes" style="width:{yes:.4f}%"></span>'
+                    '</div>'
+                    f'<p class="answer-meta">Answer mass: {mass:.1f}% &middot; '
+                    f'Top token: <code>{escape(repr(answer["top_answer"]))}</code> &middot; '
+                    f'{answer["question_ms"]:.0f} ms</p></div>'
+                )
         else:
             detail = f'<p>Failed: {escape(row["error_type"])} ({escape(row["stage"])})</p>'
         if "total_ms" in row:
@@ -533,10 +547,21 @@ def report(path, args, rows, status):
         'article{display:flex;gap:24px;padding:12px;border-bottom:1px solid #555}'
         'img{width:40%;height:420px;object-fit:contain}section{flex:1;min-width:0;overflow-wrap:anywhere}'
         'table{border-collapse:collapse;font-size:13px}th,td{border:1px solid #555;padding:4px;text-align:left}'
-        'code{white-space:pre-wrap;overflow-wrap:anywhere}</style>'
+        'code{white-space:pre-wrap;overflow-wrap:anywhere}'
+        '.question{margin:0 0 16px;padding:12px;background:#303238;border-radius:8px}'
+        '.question h3{margin:0 0 10px;font-size:16px;font-weight:600}'
+        '.answer-labels{display:flex;justify-content:space-between;font-size:14px;font-weight:600}'
+        '.answer-gauge{display:flex;height:14px;margin:6px 0 8px;overflow:hidden;'
+        'border-radius:7px;background:#555;position:relative}'
+        '.answer-no{background:#bd5555}.answer-yes{background:#3d9b70}'
+        '.answer-gauge:after{content:"";position:absolute;left:50%;top:0;bottom:0;'
+        'border-left:1px solid #eee;opacity:.65}'
+        '.answer-meta{font-size:13px;color:#ccc;margin:0}</style>'
         f'<h1>SmolVLM-256M {escape(args.model)}</h1><p>{escape(status)}; {escape(args.preprocess)}; {args.threads} threads.</p>'
-        '<p>Local private report. Yes preference is conditional on the selected single-token Yes/No forms; '
-        'answer mass is their combined probability in the full vocabulary. Neither is calibrated.</p>'
+        '<p>Local private report. No/Yes gauges show relative preference within the selected single-token '
+        'answer forms (sum = 100%), not calibrated visual accuracy. Answer mass is their combined '
+        'probability in the full vocabulary; low mass weakens the binary interpretation. '
+        'Top token is the single most likely next token across the full vocabulary.</p>'
         + "".join(parts) + '</html>'
     )
     with path.open("x", encoding="utf-8") as stream:
