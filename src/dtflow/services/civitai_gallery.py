@@ -22,6 +22,7 @@ from dtflow.services import civitai
 from dtflow.services.lora_convert.registry import (
     MAX_PROVIDER_LABEL,
     family_for_label,
+    provider_browse_group,
     provider_families,
     provider_family_key,
     provider_labels,
@@ -121,6 +122,7 @@ class GalleryCard:
     problem: str | None = None
     options: tuple[VersionOption, ...] = ()
     family_badges: tuple[tuple[str, bool], ...] = ()  # (display label, converter support), independent of card colour
+    base_model_labels: tuple[str, ...] = ()  # Exact observed provider labels, including versions without files.
 
     @property
     def key(self) -> tuple[int, int | None]:
@@ -178,6 +180,7 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
         options=tuple(options.values()),
         families=tuple(dict.fromkeys((*existing.families, *incoming.families))),
         family_badges=tuple(dict.fromkeys((*existing.family_badges, *incoming.family_badges))),
+        base_model_labels=tuple(dict.fromkeys((*existing.base_model_labels, *incoming.base_model_labels))),
         tags=tuple(dict.fromkeys((*existing.tags, *incoming.tags)))[:24],
         trained_words=tuple(dict.fromkeys((*existing.trained_words, *incoming.trained_words)))[:16],
         cover_url=cover.cover_url,
@@ -201,7 +204,7 @@ class GalleryPage:
 
 
 def family_choices(labels: tuple[str, ...] = ()) -> tuple[tuple[str, str], ...]:
-    """Supported groups first, followed by exact browse-only provider labels."""
+    """Supported groups first, then explicit browse-only groups and exact unfamiliar labels."""
     return tuple((choice.key, choice.label) for choice in provider_families("civitai", labels))
 
 
@@ -216,11 +219,19 @@ def filter_labels(family: str | tuple[str, ...] | None) -> tuple[str, ...]:
     for key in selected:
         if key in known:
             labels.extend(known[key].aliases.get("civitai", ()))
+        elif (group := provider_browse_group("civitai", key)) is not None and key == group.key:
+            labels.extend(group.labels)
         elif key.startswith("civitai:"):
             label = key.removeprefix("civitai:")
             if not 0 < len(label) <= MAX_PROVIDER_LABEL or any(ord(char) < 32 for char in label):
                 raise ValueError("Invalid Civitai family filter.")
-            labels.append(label)
+            normalized = provider_family_key("civitai", label)
+            if normalized in known:
+                labels.extend(known[normalized].aliases.get("civitai", ()))
+            elif (group := provider_browse_group("civitai", label)) is not None:
+                labels.extend(group.labels)
+            else:
+                labels.append(label)
         else:
             raise ValueError("Unknown Civitai family filter.")
     return tuple(dict.fromkeys(labels))
@@ -303,8 +314,15 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
     families: list[str] = []
     badges: list[tuple[str, bool]] = []
     family_keys: set[str] = set()
+    raw_labels: list[str] = []
     selected = {family} if isinstance(family, str) else set(family or ())
-    include_unsupported = family == ALL_FAMILIES or any(key.startswith("civitai:") for key in selected)
+    include_unsupported = family == ALL_FAMILIES or any(
+        key.startswith(("civitai:", "civitai-group:")) for key in selected
+    )
+    selected = {
+        provider_family_key("civitai", key.removeprefix("civitai:")) if key.startswith("civitai:") else key
+        for key in selected
+    }
     problem: str | None = None
     for candidate in versions:
         candidate_id = candidate.get("id")
@@ -315,10 +333,13 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
             continue
         raw_label = civitai._text(candidate.get("baseModel"), MAX_PROVIDER_LABEL)
         family_keys.add(provider_family_key("civitai", raw_label))
+        if raw_label and raw_label not in raw_labels:
+            raw_labels.append(raw_label)
+        group = provider_browse_group("civitai", raw_label)
         label = (
             candidate_spec.label + (" (experimental)" if candidate_spec.experimental else "")
             if candidate_spec
-            else raw_label or "Unknown base"
+            else group.label if group else raw_label or "Unknown base"
         )
         badge = (label, candidate_spec is not None)
         if badge not in badges:
@@ -384,6 +405,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         problem=problem,
         options=tuple(options),
         family_badges=tuple(badges),
+        base_model_labels=tuple(raw_labels),
     )
 
 
