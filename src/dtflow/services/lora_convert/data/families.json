@@ -38,7 +38,7 @@
       "status": "verified",
       "experimental": false,
       "aliases": {
-        "civitai": ["SD 1.4", "SD 1.5"]
+        "civitai": ["SD 1.4", "SD 1.5", "SD 1.5 LCM", "SD 1.5 Hyper"]
       }
     },
     {
@@ -48,7 +48,7 @@
       "status": "verified",
       "experimental": false,
       "aliases": {
-        "civitai": ["SDXL 1.0", "Pony", "Illustrious", "NoobAI", "SDXL Lightning"]
+        "civitai": ["SDXL 0.9", "SDXL 1.0", "SDXL 1.0 LCM", "SDXL Lightning", "SDXL Hyper", "SDXL Turbo", "Playground v2", "Pony", "Illustrious", "NoobAI"]
       }
     }
   ]
