@@ -175,6 +175,8 @@ async def remove_source(state: Path, sha256: str) -> bool:
         if row is None:
             return False
         _delete_file(path)
+        if row.get("converted_sha256"):
+            return await registry.update_source(sha256, file_state=FILE_DELETED)
         return await registry.delete_source(sha256)
 
     return await _scoped(Path(state), action)
