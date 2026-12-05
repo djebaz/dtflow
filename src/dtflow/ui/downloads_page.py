@@ -686,7 +686,14 @@ class DownloadsPage(QObject):
             if failure is not None:
                 item.detail = str(failure) or "The file could not be removed."
             else:
-                self.items = [other for other in self.items if other is not item]
+                for other in self.items:
+                    if other.source_sha == item.source_sha and other.state == engine.CONVERTED:
+                        other.source_kept = False
+                        other.detail = "Source file deleted"
+                self.items = [
+                    other for other in self.items
+                    if other is not item or other.state == engine.CONVERTED
+                ]
             self._render(force=True)
 
         self._runner.submit(work(), done)
@@ -716,7 +723,11 @@ class DownloadsPage(QObject):
                 item.detail = "Could not check the retained source file."
                 self._render(force=True)
             elif path is None:
-                item.state, item.detail = engine.FAILED, "Retained source file missing; download again."
+                if item.state == engine.CONVERTED:
+                    item.source_kept = False
+                    item.detail = "Converted · Raw source no longer available"
+                else:
+                    item.state, item.detail = engine.FAILED, "Retained source file missing; download again."
                 self._render(force=True)
                 self.changed.emit()
             elif copy:
@@ -898,14 +909,15 @@ class DownloadsPage(QObject):
                     ),
                     role="primary" if cloud else None,
                 )
-        elif state == engine.DOWNLOADED:
+        if state == engine.DOWNLOADED or (state == engine.CONVERTED and item.source_kept):
             button(
                 "Open folder",
                 self.open_source,
                 tip="Open the retained safetensors source folder for external conversion.",
             )
             button("Copy path", lambda row: self.open_source(row, copy=True), tip="Copy the retained source file path.")
-            button("Remove", self.remove, tip="Permanently delete the kept source file.")
+            button("Remove source" if state == engine.CONVERTED else "Remove", self.remove,
+                   tip="Permanently delete the kept source file.")
         elif state == engine.NOT_CONVERTIBLE:
             button("Remove", self.remove, tip="Permanently delete the kept file.")
         elif state == engine.FAILED and ("removed" in text or "not found" in text or "no longer" in text):
@@ -914,7 +926,7 @@ class DownloadsPage(QObject):
             button("Retry", self.retry)
             if "token" in text or "login" in text:
                 layout.addWidget(self._credentials_button(holder))
-        else:  # cancelled, interrupted
+        elif state in (engine.CANCELLED, engine.INTERRUPTED):
             button("Retry", self.retry)
             button("Remove", self.remove)
         return holder
