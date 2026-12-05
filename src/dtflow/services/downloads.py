@@ -163,6 +163,7 @@ class DownloadItem:
     source_sha: str | None = None
     converted_sha: str | None = None
     converted_size: int | None = None
+    source_kept: bool = False
     prepare_metadata: LoraPrepareMetadata | None = None  # exact metadata chosen during successful conversion
     auto_prepare_status: str = ""  # presentation-only detail for opted-in DT+ Prepare
     auto_prepare_phase: str = ""  # "", "preparing", or "prepared"; conversion itself remains durable
@@ -227,6 +228,7 @@ def _from_source(row: dict) -> DownloadItem:
         source_sha=row["sha256"],
         converted_sha=row.get("converted_sha256"),
         converted_size=row.get("converted_size"),
+        source_kept=state == CONVERTED and row.get("file_state") == "present",
         version_id=row.get("version_id"),
         model_id=row.get("model_id"),
     )
@@ -271,6 +273,10 @@ async def load_items(state: Path) -> list[DownloadItem]:
             item = _from_source(row)
             if item.state == DOWNLOADED and _source_file(state, row) is None:
                 item.state, item.detail = FAILED, "Retained source file missing; download again."
+            if item.source_kept:
+                item.source_kept = _source_file(state, row) is not None
+                if item.source_kept:
+                    item.detail = "Converted · Raw source also retained"
             items.append(item)
         return items
 
@@ -406,9 +412,17 @@ async def run_item(
         item.handle = None
     if result.state == "downloaded":
         item.state, item.detail = DOWNLOADED, "Conversion unsupported. Source file kept for external conversion."
+        # The registry owns one record per content hash, not per provider listing.
+        try:
+            row = await get_source(state, downloaded.sha256)
+        except (ValidationError, OSError):
+            row = None
+        if row and row.get("converted_sha256"):
+            item.detail += " Identical content is already recorded; after restart, use its existing conversion row."
     elif result.state == "converted" and result.prepared is not None:
         retained = result.prepared.retained
         item.state, item.converted_sha, item.converted_size = CONVERTED, retained.sha256, retained.size
+        item.source_kept = not result.source_deleted
         item.prepare_metadata = result.prepared.metadata
         item.detail = "Source file deleted" if result.source_deleted else "Converted"
         if result.warnings:
