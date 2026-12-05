@@ -29,6 +29,7 @@ from dtflow.services.lora_convert.registry import (
 )
 
 ALL_FAMILIES = "__all__"
+UNSUPPORTED_CONVERSION_TEXT = "CKPT conversion unsupported"
 
 PAGE_SIZE = 100  # owner-selected cursor batch size; the view appends results as you scroll
 SORTS = (
@@ -68,7 +69,7 @@ class VersionOption:
 
     @property
     def support_text(self) -> str:
-        return "DTFlow conversion supported" if self.converter_supported else "Conversion unsupported · download only"
+        return "DTFlow conversion supported" if self.converter_supported else UNSUPPORTED_CONVERSION_TEXT
 
     @property
     def key(self) -> tuple[int, int | None]:
@@ -153,7 +154,8 @@ class GalleryCard:
         if self.options:
             lines.append(f"{len(self.options)} version/file choices: Download lets you choose.")
         for label, supported in self.family_badges:
-            lines.append(f"{label}: DTFlow conversion {'supported' if supported else 'unsupported (download only)'}")
+            status = "DTFlow conversion supported" if supported else UNSUPPORTED_CONVERSION_TEXT
+            lines.append(f"{label}: {status}")
         if self.problem:
             lines.append(self.problem)
         return "\n".join(lines)

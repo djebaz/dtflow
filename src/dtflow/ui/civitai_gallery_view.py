@@ -967,7 +967,7 @@ class GalleryTab(QObject):
             host = panel.findChild(QWidget, "supportedFamilyHost" if supported else "unsupportedFamilyHost")
             checkbox = QCheckBox(label, host)
             checkbox.setProperty("conversionUnsupported", not supported)
-            status = "DTFlow conversion supported" if supported else "Conversion unsupported; download only"
+            status = "DTFlow conversion supported" if supported else gallery.UNSUPPORTED_CONVERSION_TEXT
             checkbox.setAccessibleName(f"Include {label} models. {status}")
             checkbox.setToolTip(f"{label}: {status}")
             checkbox.toggled.connect(lambda checked, family_key=key: individual(family_key, checked))
