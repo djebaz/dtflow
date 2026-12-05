@@ -1079,6 +1079,8 @@ def asset_view(record: dict) -> dict:
         # Same naming fallback as dispatch receipts: the shortcode or one architecture word in the name, labelled as such.
         if family := name_family(view["identifier"]):
             view["family"], view["family_source"] = family, "shortcode"
+    if "last_prepared_at_utc" in record:
+        view["last_prepared_at_utc"] = record["last_prepared_at_utc"]
     if "operations" in record:
         view["operations"] = record["operations"]
     return view
@@ -1331,6 +1333,7 @@ async def list_assets(state: Path, *, named: bool = False) -> list[dict]:
         if not named:
             return [asset_view(record) for record in records]
         parents = {record["asset_id"]: record for record in records}
+        dates = await asyncio.to_thread(LoraStore(state).prepared_dates)
         shown = {
             (record["asset_id"], record["identifier"]): asset_view(record)
             for record in records
@@ -1340,6 +1343,9 @@ async def list_assets(state: Path, *, named: bool = False) -> list[dict]:
         confirmed_names = {(item.receipt_id, item.identifier) for item in confirmed}
         for alias in await registry.choices(include_missing=True):
             record = dict(parents[alias.receipt_id])
+            # Only a retained successful Prepare/changed-source update for these exact bytes and name counts.
+            # Key confirmation and passive storage discovery are not preparation dates.
+            record["last_prepared_at_utc"] = dates.get((record["sha256"], record["size"], alias.identifier))
             record.update(
                 identifier=alias.identifier,
                 remote_id=alias.remote_id,

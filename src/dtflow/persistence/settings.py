@@ -71,6 +71,26 @@ def _write(state: Path, document: dict) -> Path:
     return target
 
 
+LORA_PICKER_SORTS = ("name_asc", "name_desc", "date_desc", "date_asc")
+
+
+def load_lora_picker_sort(state: Path) -> str:
+    """Read the application-wide display sort; invalid or missing values use A–Z."""
+    value = _read(state).get("lora_picker_sort")
+    return value if value in LORA_PICKER_SORTS else "name_asc"
+
+
+def save_lora_picker_sort(state: Path, value: str) -> None:
+    """Persist the display sort atomically without changing other preferences."""
+    if value not in LORA_PICKER_SORTS:
+        raise SettingsError("Unknown LoRA picker sort.")
+    with _SETTINGS_LOCK:
+        document = _read(state)
+        if document.get("lora_picker_sort") != value:
+            document["lora_picker_sort"] = value
+            _write(state, document)
+
+
 # Downloads Auto-Prepare is a global opt-in for the selected DT+ Cloud account.
 # It authorizes uploads of newly converted downloads; it never changes backend or account.
 def load_downloads_auto_prepare(state: Path) -> bool:

@@ -1,6 +1,8 @@
 """Edit the whole Generate LoRA selection in one inline editor: check, uncheck and weigh each LoRA."""
 
+import logging
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, Qt
@@ -9,9 +11,28 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QLabel, QPushButton, QSlider, QWidget
 
 from dtflow.core.models import LoRASelection
+from dtflow.persistence.settings import SettingsError, load_lora_picker_sort, save_lora_picker_sort
 from dtflow.services.lora_naming import display_label
 from dtflow.ui.inline_feedback import feedback
 from dtflow.ui.lora_hints import LoRAHover
+
+log = logging.getLogger(__name__)
+SORT_CHOICES = (
+    ("A → Z", "name_asc", "Name, ascending"),
+    ("Z → A", "name_desc", "Name, descending"),
+    ("Date ↓", "date_desc", "Last successful preparation/update, newest first"),
+    ("Date ↑", "date_asc", "Last successful preparation/update, oldest first"),
+)
+
+
+def _date_value(value: str) -> float | None:
+    """Parse an aware stored timestamp; malformed or undated entries remain unknown."""
+    try:
+        date = datetime.fromisoformat(value)
+        return date.timestamp() if date.tzinfo is not None else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
 
 WEIGHT_STEPS = 20  # slider ticks per 1.0 of weight: 0.05 per tick, per arrow key and per mouse-wheel notch
 DEFAULT_WEIGHT = 1.0
@@ -181,6 +202,8 @@ def edit_lora_selection(
     suggestions: dict[str, float | None] | None = None,
     families: dict[str, str] | None = None,
     marks: dict[str, str] | None = None,
+    added_dates: dict[str, str] | None = None,
+    sort_state: Path | None = None,
     title: str = "Edit LoRAs",
     hint: str | None = None,
     notice: str | None = None,
@@ -190,7 +213,7 @@ def edit_lora_selection(
 
     Selected LoRAs come first, checked, at their weights. Unchecked LoRAs start at 1.0. A loaded weight outside the
     slider range is kept exactly until its slider is moved. ``callback`` receives the checked (identifier, weight)
-    pairs in list order.
+    pairs in effective execution order.
 
     With ``multi_weight`` each row also has a **+** that collects the slider's weight as a chip (click a chip to drop
     it; clicking or releasing a drag anywhere on the slider does the same); a checked LoRA then yields one pair per collected weight, or one at the slider's weight when none were added.
@@ -217,19 +240,50 @@ def edit_lora_selection(
     weights: dict[str, float] = {}
     extra: dict[str, list[float]] = {}  # multi_weight: the weights collected per LoRA
     rows: dict[str, QWidget] = {}
+    dates = {name: _date_value(value) for name, value in (added_dates or {}).items()}
+    sort = editor.loraSelectionSort
+    for index, (label, mode, description) in enumerate(SORT_CHOICES):
+        sort.addItem(label, mode)
+        sort.setItemData(index, description, Qt.ItemDataRole.ToolTipRole)
+        sort.setItemData(index, description, Qt.ItemDataRole.AccessibleTextRole)
+    if sort_state is not None:
+        try:
+            sort.setCurrentIndex(max(0, sort.findData(load_lora_picker_sort(sort_state))))
+        except SettingsError:
+            log.warning("LoRA picker sort preference could not be read.")
 
     def reorder_rows() -> None:
-        """Selected first and A–Z within both groups; no execution-order mutation."""
+        """Sort each selection group independently without changing candidate or execution order."""
+        mode = sort.currentData()
         ordered = sorted(
             rows.items(),
-            key=lambda item: (
-                not item[1].loraSelectionCheck.isChecked(),
-                _display_label(item[0]).casefold(),
-                item[0].casefold(),
-            ),
+            key=lambda item: (_display_label(item[0]).casefold(), item[0].casefold(), item[0]),
+            reverse=mode == "name_desc",
         )
+        if mode in ("date_desc", "date_asc"):
+
+            def date_key(item):
+                value = dates.get(item[0])
+                if value is None:
+                    return True, 0.0
+                return False, -value if mode == "date_desc" else value
+
+            ordered.sort(key=date_key)
+        ordered.sort(key=lambda item: not item[1].loraSelectionCheck.isChecked())
         for index, (_identifier, row) in enumerate(ordered):
             rows_layout.insertWidget(index, row)
+
+    def sort_changed(index: int) -> None:
+        if index < 0:
+            return
+        sort.setToolTip(SORT_CHOICES[index][2])
+        sort.setAccessibleDescription(SORT_CHOICES[index][2])
+        reorder_rows()
+        if sort_state is not None:
+            try:
+                save_lora_picker_sort(sort_state, sort.currentData())
+            except (SettingsError, OSError):
+                log.warning("LoRA picker sort preference could not be saved.")
 
     current_order = list(dict.fromkeys(item.identifier for item in selected))
 
@@ -431,7 +485,7 @@ def edit_lora_selection(
     def accept() -> None:
         if editor.loraSelectionCustomIdentifier.text().strip():
             add_custom()  # an identifier typed but not yet added is part of the selection
-        # Visual A–Z sorting must never reorder existing effective requests or weights.
+        # Visual sorting must never reorder existing effective requests or weights.
         chosen = [(name, value) for name in effective_names() for value in (extra.get(name) or [weights[name]])]
         panel.dismiss()
         callback(chosen)
@@ -442,6 +496,9 @@ def edit_lora_selection(
         else:
             accept()
 
+    sort.setToolTip(SORT_CHOICES[sort.currentIndex()][2])
+    sort.setAccessibleDescription(SORT_CHOICES[sort.currentIndex()][2])
+    sort.currentIndexChanged.connect(sort_changed)
     editor.loraSelectionSearch.textChanged.connect(filter_rows)
     editor.loraSelectionCustomAddButton.clicked.connect(add_custom)
     for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
