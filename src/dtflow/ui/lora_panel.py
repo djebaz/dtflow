@@ -1401,6 +1401,7 @@ class LoraAssetPanel:
         self._render_prepare()
         converted_sha: list[str | None] = [None]
         converted_size: list[int | None] = [None]
+        metadata_warning: list[str | None] = [None]
 
         async def run_one():
             if self._prepare_convert_cancel.is_set():
@@ -1481,6 +1482,7 @@ class LoraAssetPanel:
                     )
                     raise ConversionError("Local conversion failed before any upload began.") from exc
                 path = result.retained.path
+                metadata_warning[0] = result.metadata_warning
                 prepared_metadata = result.metadata or metadata
                 converted_sha[0] = result.retained.sha256
                 converted_size[0] = result.retained.size
@@ -1504,7 +1506,7 @@ class LoraAssetPanel:
                     shown_name = event.name or shown_name
                     relay(PrepareEvent(event.stage, event.done, event.total, event.label, output_size, shown_name))
 
-            return await prepare_asset(
+            record = await prepare_asset(
                 self._state,
                 path,
                 provenance="gui",
@@ -1513,6 +1515,9 @@ class LoraAssetPanel:
                 progress=forward,
                 cancel=self._prepare_convert_cancel,
             )
+            if metadata_warning[0]:
+                record = dict(record, metadata_warning=metadata_warning[0])
+            return record
 
         self._runner.submit(
             run_one(),
@@ -1564,7 +1569,11 @@ class LoraAssetPanel:
             self._prepare_final[self._prepare_files[index]] = settled
             self._settle_prepare_progress(record, outcome, index=index, converted_sha=converted_sha)
             if self._prepare_editor is not None:
-                detail = present_asset_failure(failure).detail if failure is not None else None
+                detail = (
+                    present_asset_failure(failure).detail
+                    if failure is not None
+                    else (record or {}).get("metadata_warning")
+                )
                 if storage_refusal(failure):
                     self._prepare_storage_revision += 1  # discard any older advisory snapshot still in flight
                     free = reported_free_space(failure)
@@ -1587,6 +1596,14 @@ class LoraAssetPanel:
                     detail=detail,
                 )
                 self._release_prepare_editor_if_all_checked()
+            if outcome == "confirmed" and (record or {}).get("metadata_warning") and len(self._prepare_issues) < 8:
+                self._prepare_issues.append(
+                    (
+                        f"{index + 1}/{len(self._prepare_files)}",
+                        Path(self._prepare_files[index]).name,
+                        record["metadata_warning"],
+                    )
+                )
             if outcome != "confirmed":
                 explanation = (
                     present_asset_failure(failure)
@@ -1765,6 +1782,8 @@ class LoraAssetPanel:
             parts.append(f"{unstarted} unstarted")
         detail = ", ".join(parts) + ". No automatic retries."
         state = "error" if failed and not mostly_fine else "partial" if failed or unresolved or unstarted else "success"
+        if self._prepare_issues and state == "success":
+            state = "partial"
         level = "ok" if state == "success" else "error" if state == "error" else "warning"
         if editor_open:
             # One surface at a time: the open editor shows the result, so the bar job just ends quietly.
@@ -1813,6 +1832,10 @@ class LoraAssetPanel:
                 f"{display_label(record['identifier'])} ({record['evidence']}).",
             )
         )
+        if failure is None and (record or {}).get("metadata_warning"):
+            presentation = Presentation(
+                "warning", presentation.headline, presentation.detail + " " + record["metadata_warning"]
+            )
         editor_open = self._prepare_editor is not None and self._prepare_editor.active()
         if editor_open:
             # One surface at a time: the open editor shows the row's reason and Re-Prepare.
@@ -1832,10 +1855,11 @@ class LoraAssetPanel:
             self._show(
                 status,
                 Presentation(
-                    "ok" if record["state"] == "confirmed" else "warning",
+                    "ok" if record["state"] == "confirmed" and not record.get("metadata_warning") else "warning",
                     "Receipt " + record["state"],
                     f"{display_label(record['identifier'])} · {self.family_labels().get(record['identifier'], 'Unknown')} "
-                    f"({record['evidence']}).",
+                    f"({record['evidence']})."
+                    + (" " + record["metadata_warning"] if record.get("metadata_warning") else ""),
                 ),
             )
             if bind:

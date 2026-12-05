@@ -37,6 +37,8 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
+from dtflow.core.lora_metadata import provider as descriptive_projection
+
 from dtflow.core.models import ValidationError
 from dtflow.diagnostics import event as diagnostic_event
 
@@ -138,6 +140,7 @@ class CivitaiVersion:
     trained_words_state: str  # "missing" | "empty" | "populated"
     availability: str | None
     file: CivitaiFile
+    descriptive: dict = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,6 +442,35 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
     state = "missing" if not isinstance(words, list) else ("populated" if cleaned else "empty")
     creator = model.get("creator")
     tags = tuple(t[:60] for t in (model.get("tags") or []) if isinstance(t, str))[:32]
+    chosen = next(
+        (
+            item
+            for item in version.get("files") or []
+            if isinstance(item, dict)
+            and _int(item.get("id")) == candidates[0].id
+            and item.get("name") == candidates[0].name
+        ),
+        {},
+    )
+    file_metadata = chosen.get("metadata")
+    file_metadata = file_metadata if isinstance(file_metadata, dict) else {}
+    descriptive = descriptive_projection(
+        {
+            "model_description": model.get("description"),
+            "version_description": version.get("description"),
+            "model_created_at": model.get("createdAt"),
+            "model_updated_at": model.get("updatedAt"),
+            "version_created_at": version.get("createdAt"),
+            "version_updated_at": version.get("updatedAt"),
+            "version_published_at": version.get("publishedAt"),
+            "base_model_type": version.get("baseModelType"),
+            "availability": version.get("availability"),
+            "clip_skip": version.get("clipSkip"),
+            "file_format": file_metadata.get("format"),
+            "file_precision": file_metadata.get("fp"),
+            "file_size_label": file_metadata.get("size"),
+        }
+    )
     return CivitaiVersion(
         provider="civitai",
         model_id=model_id,
@@ -454,6 +486,7 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
         trained_words_state=state,
         availability=_text(version.get("availability"), 40),
         file=candidates[0],
+        descriptive=descriptive,
     )
 
 

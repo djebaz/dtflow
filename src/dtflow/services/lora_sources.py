@@ -22,6 +22,7 @@ from dtflow.core.models import ValidationError
 from dtflow.diagnostics import event as diagnostic_event
 from dtflow.persistence.assets import AssetRegistry, AssetsBusyError
 from dtflow.persistence.lora_sources import FILE_DELETED, FILE_PRESENT, SourceRecord
+from dtflow.persistence.store import PersistenceError
 from dtflow.services.civitai import CivitaiVersion, DownloadedFile, sources_dir
 
 log = logging.getLogger(__name__)
@@ -85,13 +86,33 @@ def civitai_record(
         classification_source="provider" if family else "unknown",
         classification_evidence=family_evidence or (f"{version.provider} base model label" if family else ""),
         hash_verified=downloaded.hash_verified,
+        descriptive=version.descriptive,
     )
 
 
-async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> None:
+async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> str | None:
     """Persist provenance for a verified download (refreshes an existing row without losing a user correction)."""
-    await _scoped(Path(state), lambda registry: registry.record_source(record, download_only=download_only))
+
+    async def action(registry):
+        warning = None
+        try:
+            await registry.record_source_descriptions(record)
+        except (OSError, ValueError, TypeError, RecursionError, ValidationError, PersistenceError):
+            warning = (
+                "Civitai descriptive metadata could not be saved. Existing metadata and the source were preserved."
+            )
+            diagnostic_event(
+                log,
+                "lora_metadata.provider_retention_failed",
+                level=logging.WARNING,
+                data={"reason": "persistence_unavailable"},
+            )
+        await registry.record_source(record, download_only=download_only, preserve_existing=warning is not None)
+        return warning
+
+    warning = await _scoped(Path(state), action)
     diagnostic_event(log, "lora_source.registered", data={"provider": record.provider})
+    return warning
 
 
 async def mark_downloaded(state: Path, sha256: str) -> None:

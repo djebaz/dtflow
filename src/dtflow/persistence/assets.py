@@ -907,6 +907,18 @@ class AssetRegistry:
 
         return await self._run(read)
 
+    async def descriptive_lora_metadata_many(self, contents: tuple[tuple[str, int], ...]) -> dict:
+        """Detached local descriptions under one SQLite read snapshot, off the GUI thread."""
+
+        def read():
+            if not self.path.exists():
+                return {}
+            with closing(self._connect()) as db:
+                db.execute("BEGIN")
+                return {identity: _descriptive.select(db, *identity) for identity in contents}
+
+        return await self._run(read)
+
     async def lora_name_snapshot(self) -> tuple[dict[str, Any], ...]:
         """Read accepted content-level managed names once for a Prepare batch.
 
@@ -1024,23 +1036,59 @@ class AssetRegistry:
         with closing(self._connect()) as db:
             return _sources.select_one(db, sha256)
 
-    async def record_source(self, record: _sources.SourceRecord, *, download_only: bool = False) -> None:
+    async def record_source(
+        self, record: _sources.SourceRecord, *, download_only: bool = False, preserve_existing: bool = False
+    ) -> None:
         """Insert or refresh provenance for verified downloaded bytes (keeps a user correction and the state)."""
 
         def action(db):
             now = _now()
-            existing = _sources.select_one(db, record.sha256) if download_only else None
-            if existing and existing.get("converted_sha256"):
-                # The same bytes can be advertised under a different Civitai family.
-                # Preserve the established conversion and its original provenance.
+            existing = _sources.select_one(db, record.sha256)
+            if existing and (preserve_existing or (download_only and existing.get("converted_sha256"))):
                 _sources.set_state(db, record.sha256, now, file_state="present")
                 return
             _sources.upsert(db, record, now)
             if download_only:
-                # Raw-download completion and provenance must survive restart together, without a schema change.
                 _sources.set_state(
                     db, record.sha256, now, state="downloaded", detail="conversion_unsupported", file_state="present"
                 )
+
+        await self._run(self._write, action)
+
+    async def record_source_descriptions(self, record: _sources.SourceRecord) -> None:
+        """Optional provider observations in a separate transaction, before refreshing the operational source row."""
+
+        def action(db):
+            descriptive = {
+                key: getattr(record, key)
+                for key in (
+                    "provider",
+                    "model_id",
+                    "version_id",
+                    "file_id",
+                    "model_name",
+                    "version_name",
+                    "creator",
+                    "original_filename",
+                    "license",
+                    "tags",
+                    "trigger_words",
+                    "trigger_words_state",
+                    "base_model_label",
+                )
+            }
+            if isinstance(record.descriptive, dict):
+                descriptive.update(
+                    {
+                        key: value
+                        for key, value in record.descriptive.items()
+                        if key not in ("provider", "model_id", "version_id", "file_id")
+                    }
+                )
+            existing = _sources.select_one(db, record.sha256)
+            if existing and existing["size"] == record.size:
+                _descriptive.retain_provider(db, record.sha256, record.size, existing, fill_only=True)
+            _descriptive.retain_provider(db, record.sha256, record.size, descriptive)
 
         await self._run(self._write, action)
 
@@ -1053,12 +1101,16 @@ class AssetRegistry:
         file_state: str | None = None,
         converted: tuple[str, int] | None = None,
     ) -> bool:
-        return await self._run(
-            self._write,
-            lambda db: _sources.set_state(
+        def action(db):
+            changed = _sources.set_state(
                 db, sha256, _now(), state=state, detail=detail, file_state=file_state, converted=converted
-            ),
-        )
+            )
+            if changed and converted is not None:
+                source = _sources.select_one(db, sha256)
+                _descriptive.link_source(db, sha256, source["size"], *converted)
+            return changed
+
+        return await self._run(self._write, action)
 
     async def declare_source_family(self, sha256: str, family: str | None) -> bool:
         """Record a user correction (``None`` clears it); the original label and classification stay."""

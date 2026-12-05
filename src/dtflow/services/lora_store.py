@@ -164,6 +164,16 @@ class LoraStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         return wait_lock(self.directory / ".store.lock")
 
+    def descriptive_snapshot(self) -> list[dict]:
+        """Detached, locked migration input; never recover files or rewrite the legacy index here."""
+        if not self._index_path.exists():
+            return []
+        with self._locked():
+            return [
+                {key: entry[key] for key in ("sha256", "size", "source_metadata", "quantized_from") if key in entry}
+                for entry in self._read()
+            ]
+
     # -- operations (blocking; callers run them in a worker thread) -------------------------------------------------
 
     def _path(self, item: dict) -> Path:
@@ -422,7 +432,6 @@ class LoraStore:
         *,
         managed_name: str,
         conversion: dict,
-        source_metadata: dict | None = None,
     ) -> RetainedFile:
         """Adopt a completed conversion from the store volume without overwriting an existing retained file.
 
@@ -497,8 +506,6 @@ class LoraStore:
                 records.append(conversion)
             matching["conversions"] = records
             matching["conversion"] = existing if existing is not None else conversion
-            if source_metadata is not None:
-                matching["source_metadata"] = source_metadata  # one bounded copy per file, newest wins
             try:
                 self._write(files)
             except OSError as exc:
@@ -524,23 +531,6 @@ class LoraStore:
                 },
             )
             return retained
-        finally:
-            handle.close()
-
-    def update_source_metadata(self, sha256: str, size: int, metadata: dict | None) -> None:
-        """Backfill descriptive metadata when Prepare reuses already converted bytes without reconverting."""
-        if metadata is None:
-            return
-        handle = self._locked()
-        try:
-            files = self._read_recovering()
-            entry = next(
-                (item for item in files if (item.get("sha256"), item.get("size")) == (sha256, size)),
-                None,
-            )
-            if entry is not None and entry.get("source_metadata") != metadata:
-                entry["source_metadata"] = metadata
-                self._write(files)
         finally:
             handle.close()
 
@@ -793,12 +783,6 @@ class LoraStore:
             if identity not in sources:
                 sources.append(identity)
             entry.setdefault("quantization_metadata", metadata)
-            source_entry = next(
-                (item for item in files if (item.get("sha256"), item.get("size")) == (source.sha256, source.size)),
-                {},
-            )
-            if isinstance(source_entry.get("source_metadata"), dict):
-                entry.setdefault("source_metadata", source_entry["source_metadata"])
             self._write(files)
         finally:
             handle.close()

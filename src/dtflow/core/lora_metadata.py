@@ -33,6 +33,33 @@ MAX_TAGS = 4096
 MAX_TAG_CHARS = 512
 MAX_RECORD_BYTES = 2 * 1024 * 1024
 MAX_COUNT = 10**12
+_PRIVATE_TEXT = re.compile(
+    r"(?i)(?:https?://[^\s<>\"]*[?&](?:amp;)?(?:token|api_key|signature|x-amz-[\w-]+|x-goog-[\w-]+)=|"
+    r"\bbearer\s+[a-z0-9._-]{8,}|\bsk-[a-z0-9_-]{24,}|\b[a-z]:[\\/]|/(?:home|Users|mnt)/|\\\\[^\\\s]+\\)"
+)
+PROVIDER_TEXT_FIELDS = frozenset(
+    (
+        "provider",
+        "model_name",
+        "version_name",
+        "creator",
+        "original_filename",
+        "base_model_label",
+        "trigger_words_state",
+        "model_description",
+        "version_description",
+        "model_created_at",
+        "model_updated_at",
+        "version_created_at",
+        "version_updated_at",
+        "version_published_at",
+        "base_model_type",
+        "availability",
+        "file_format",
+        "file_precision",
+        "file_size_label",
+    )
+)
 
 
 def text(value: object, limit: int = MAX_TEXT_CHARS) -> str | None:
@@ -43,6 +70,8 @@ def text(value: object, limit: int = MAX_TEXT_CHARS) -> str | None:
         return None
     # NUL and surrogate code points cannot be represented safely by SQLite/UTF-8.
     if "\x00" in value or any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+        return None
+    if _PRIVATE_TEXT.search(value):
         return None
     return value
 
@@ -60,6 +89,9 @@ def identity(sha256: object, size: object) -> bool:
 def embedded(value: object) -> dict | None:
     """Allowlist a descriptive record, retaining legacy values without re-normalizing their wording."""
     if not isinstance(value, dict):
+        return None
+    version = value.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version not in (1, 2):
         return None
     raw = value.get("fields")
     fields = {}
@@ -80,13 +112,57 @@ def embedded(value: object) -> dict | None:
             text(tag, MAX_TAG_CHARS) is not None
             and isinstance(count, int)
             and not isinstance(count, bool)
-            and count >= 0
+            and 0 <= count <= 10**24
         ):
-            tags.append([tag, min(count, MAX_COUNT)])
+            tags.append([tag, count])  # legacy aggregates may exceed the new extractor's per-tag cap
     if not fields and not tags:
         return None
     result = {"version": 2, "fields": fields, "tags": tags}
-    return result if len(encode(result).encode("utf-8")) <= MAX_RECORD_BYTES else None
+    # Apply the aggregate budget to tag entries, not to their text/identity and not to unrelated fields.
+    budget = len(encode({**result, "tags": []}).encode("utf-8"))
+    result["tags"] = []
+    for pair in tags:
+        cost = len(json.dumps(pair, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + bool(result["tags"])
+        if budget + cost > MAX_RECORD_BYTES:
+            break
+        result["tags"].append(pair)
+        budget += cost
+    return result
+
+
+def provider(value: object) -> dict:
+    """Explicit projection, never a raw provider payload or arbitrary nested training details."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for key in PROVIDER_TEXT_FIELDS:
+        limit = MAX_DESCRIPTION_CHARS if key.endswith("_description") else MAX_TEXT_CHARS
+        cleaned = text(value.get(key), limit)
+        if cleaned is not None:
+            out[key] = re.split(r"[\\/]", cleaned)[-1] if key == "original_filename" else cleaned
+    for key in ("model_id", "version_id", "file_id", "clip_skip"):
+        number = value.get(key)
+        if isinstance(number, int) and not isinstance(number, bool) and 0 <= number <= MAX_COUNT:
+            out[key] = number
+    for key in ("tags", "trigger_words"):
+        values = value.get(key)
+        if isinstance(values, (tuple, list)):
+            out[key] = [item for item in values[:256] if text(item, MAX_TAG_CHARS) is not None]
+    license_value = value.get("license")
+    if isinstance(license_value, dict):
+        permissions = {}
+        for key in ("allowNoCredit", "allowDerivatives", "allowDifferentLicense", "allowCommercialUse"):
+            item = license_value.get(key)
+            if isinstance(item, bool) or text(item, 60) is not None:
+                permissions[key] = item
+            elif isinstance(item, list):
+                permissions[key] = [part for part in item[:8] if text(part, 60) is not None]
+        if permissions:
+            out["license"] = permissions
+    for key in ("tags", "trigger_words"):
+        while len(encode(out).encode("utf-8")) > MAX_RECORD_BYTES and out.get(key):
+            out[key] = out[key][: len(out[key]) // 2]
+    return out
 
 
 def encode(value: dict) -> str:

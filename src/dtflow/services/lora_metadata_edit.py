@@ -16,16 +16,22 @@ import asyncio
 
 from dtflow.persistence.assets import AssetRegistry, AssetsBusyError
 from dtflow.services.lora_store import LoraStore
+from dtflow.services.lora_descriptions import migrate_descriptions
 
 _ARCHITECTURE = re.compile(r"[a-z0-9_.-]+")
 
 
 async def read_lora_rows(state: Path) -> dict[tuple[str, int], dict[str, Any]]:
-    """Canonical metadata keyed by content identity; no provider call and no write."""
+    """Canonical metadata plus a detached descriptive projection; optional local migration, never a provider call."""
+    warning = await migrate_descriptions(state)
     registry = AssetRegistry(Path(state))
     await registry.open()
     try:
         records = await registry.lora_records()
+        descriptions = await registry.descriptive_lora_metadata_many(tuple((r["sha256"], r["size"]) for r in records))
+        for record in records:
+            record["descriptive_metadata"] = descriptions.get((record["sha256"], record["size"]))
+            record["metadata_warning"] = warning
     finally:
         await registry.aclose()
     return {(record["sha256"], record["size"]): record for record in records}

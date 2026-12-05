@@ -89,6 +89,8 @@ from dtflow.ui.button_focus import KeyboardFocusGuard
 from dtflow.ui.current_page_stack import CurrentPageStack
 from dtflow.ui.cloud_usage_panel import CloudUsagePanel
 from dtflow.services.lora_convert.source_metadata import DetailModel, detail_model
+from dtflow.core.lora_metadata import display_record
+from dtflow.services.lora_descriptions import descriptive_entries
 from dtflow.ui.dt_storage_overlay import DtStorageOverlay, SegmentMeter, gigabytes
 from dtflow.ui.lora_metadata_overlay import LoraMetadataOverlay
 from dtflow.ui.lora_hints import HintLibrary, PromptHintOverlay
@@ -2376,7 +2378,8 @@ class MainWindow:
         def read():
             # Only the index and a stat per file: the table must paint at once. Hashing and naming follow separately.
             store = LoraStore(self.state_dir)
-            return len(Catalogue(self.state_dir).user_loras()), store.entries(), store.usage()
+            entries = asyncio.run(descriptive_entries(self.state_dir, store.entries()))
+            return len(Catalogue(self.state_dir).user_loras()), entries, store.usage()
 
         self._read_summary("loras", read, lambda result, error: self._custom_loras_read(result, error, rescan=rescan))
 
@@ -2384,7 +2387,8 @@ class MainWindow:
         """Refresh presentation metadata off Qt after Prepare or metadata edits; never hash or call a provider."""
 
         def read():
-            return LoraStore(self.state_dir).entries(), self._read_lora_records_sync(self.state_dir)
+            entries = asyncio.run(descriptive_entries(self.state_dir, LoraStore(self.state_dir).entries()))
+            return entries, self._read_lora_records_sync(self.state_dir)
 
         def delivered(result, error):
             hints = self.form._lora_hint_library
@@ -2430,6 +2434,7 @@ class MainWindow:
         self._update_retained_status()
         self._lora_entries = entries
         self.form._lora_hint_library.entries = entries
+        self._update_retained_status()
         self._prompt_hints.refresh()
         self.workflows.prompt_hints.refresh()
         self._render_lora_table()  # the retained files show at once; metadata columns follow from a separate read
@@ -2449,6 +2454,8 @@ class MainWindow:
         missing = len(self._lora_unretained)
         if missing:
             text += f" {missing} with no local copy."
+        if any(entry.get("metadata_warning") for entry in self._lora_entries):
+            text += " Descriptive metadata unavailable or incomplete; legacy index preserved."
         self.form.retainedLorasStatusLabel.setText(text)
 
     def _read_unretained_loras(self):
@@ -2520,7 +2527,7 @@ class MainWindow:
             asyncio.run(normalize_previous_retained(self.state_dir))
         named = time.monotonic()
         store = LoraStore(self.state_dir)
-        entries = store.entries()
+        entries = asyncio.run(descriptive_entries(self.state_dir, store.entries()))
         identities = [
             (entry["sha256"], entry["size"])
             for entry in entries
@@ -3067,9 +3074,10 @@ class MainWindow:
         )
 
     def _retained_source_details(self, identity: tuple[str, int]) -> DetailModel:
-        """Read-only content from the descriptive metadata kept with the newest conversion of this retained LoRA."""
+        """Detached SQLite projection of one declared source (or legacy output observation), never merged sources."""
         entry = next((e for e in self._lora_entries if (e.get("sha256"), e.get("size")) == identity), None)
-        descriptive = (entry or {}).get("source_metadata")
+        metadata = (entry or self._lora_records.get(identity) or {}).get("descriptive_metadata")
+        descriptive = display_record(metadata)
         if not isinstance(descriptive, dict):
             return DetailModel()
         return detail_model(descriptive)
