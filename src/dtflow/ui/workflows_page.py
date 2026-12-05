@@ -1355,6 +1355,8 @@ class WorkflowsPage(QObject):
                     selected=selected,
                     suggestions=dict(loras),
                     families=families,
+                    added_dates=(self.choices_source() or {}).get("lora_added_dates", {}),
+                    sort_state=self.state,
                     title=f"LoRAs · node {node_id}",
                     notice=lora_notice,
                     callback=lambda chosen: self._set_loras(node_id, param, chosen),
