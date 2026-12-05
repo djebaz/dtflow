@@ -1681,18 +1681,16 @@
   },
   {
     "file": "animatelcm_svd_xt_v1.1_f16.ckpt",
-    "base_model": "sd_1",
+    "base_model": "svd",
     "modes": [
-      "t2i",
-      "i2i"
+      "i2v"
     ]
   },
   {
     "file": "animatelcm_svd_xt_v1.1_q6p_q8p.ckpt",
-    "base_model": "sd_1",
+    "base_model": "svd",
     "modes": [
-      "t2i",
-      "i2i"
+      "i2v"
     ]
   },
   {
@@ -1797,7 +1795,7 @@
   },
   {
     "file": "artsy_vibe_v1_q5p_svd.ckpt",
-    "base_model": "sd_1",
+    "base_model": "flux_1",
     "modes": [
       "t2i",
       "i2i"
@@ -1805,7 +1803,7 @@
   },
   {
     "file": "artsy_vibe_v1_q8p.ckpt",
-    "base_model": "sd_1",
+    "base_model": "flux_1",
     "modes": [
       "t2i",
       "i2i"
@@ -2147,20 +2145,6 @@
     ]
   },
   {
-    "file": "counterfeit_v3.0_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
-    ]
-  },
-  {
-    "file": "counterfeit_v3.0_q6p_q8p.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
-    ]
-  },
-  {
     "file": "crow___pony_qp_f16.ckpt",
     "base_model": "sdxl",
     "modes": [
@@ -2181,14 +2165,6 @@
     "base_model": "sd_1",
     "modes": [
       "t2i"
-    ]
-  },
-  {
-    "file": "cyberrealistic_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i",
-      "i2i"
     ]
   },
   {
@@ -2245,13 +2221,6 @@
     "modes": [
       "t2i",
       "i2i"
-    ]
-  },
-  {
-    "file": "deliberate_v2_q6p_q8p.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
     ]
   },
   {
@@ -2319,20 +2288,6 @@
     "modes": [
       "t2i",
       "i2i"
-    ]
-  },
-  {
-    "file": "dreamshaper_v8_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
-    ]
-  },
-  {
-    "file": "dreamshaper_v8_q6p_q8p.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
     ]
   },
   {
@@ -3078,13 +3033,6 @@
     ]
   },
   {
-    "file": "juggernaut_reborn_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
-    ]
-  },
-  {
     "file": "juggernaut_xl_ragnarok_f16.ckpt",
     "base_model": "sdxl",
     "modes": [
@@ -3262,20 +3210,6 @@
     "modes": [
       "t2i",
       "i2i"
-    ]
-  },
-  {
-    "file": "majicmix_realistic_v7_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
-    ]
-  },
-  {
-    "file": "majicmix_realistic_v7_q6p_q8p.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
     ]
   },
   {
@@ -3791,20 +3725,6 @@
     ]
   },
   {
-    "file": "realistic_vision_v5.1_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
-    ]
-  },
-  {
-    "file": "realistic_vision_v5.1_q6p_q8p.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i"
-    ]
-  },
-  {
     "file": "realvisxl_v4.0_f16.ckpt",
     "base_model": "sdxl",
     "modes": [
@@ -3835,22 +3755,6 @@
   },
   {
     "file": "redshift_v1_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i",
-      "i2i"
-    ]
-  },
-  {
-    "file": "rev_animated_v1.22_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i",
-      "i2i"
-    ]
-  },
-  {
-    "file": "rev_animated_v1.22_q6p_q8p.ckpt",
     "base_model": "sd_1",
     "modes": [
       "t2i",
@@ -3896,33 +3800,10 @@
     ]
   },
   {
-    "file": "sd-v1.5.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i",
-      "i2i"
-    ]
-  },
-  {
     "file": "sd_v1.4_f16.ckpt",
     "base_model": "sd_1",
     "modes": [
       "t2i",
-      "i2i"
-    ]
-  },
-  {
-    "file": "sd_v1.5_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
-      "t2i",
-      "i2i"
-    ]
-  },
-  {
-    "file": "sd_v1.5_inpainting_f16.ckpt",
-    "base_model": "sd_1",
-    "modes": [
       "i2i"
     ]
   },
@@ -4030,28 +3911,28 @@
   },
   {
     "file": "skyreels_v1_hunyuan_i2v_q5p_svd.ckpt",
-    "base_model": "sd_1",
+    "base_model": "hunyuan_video",
     "modes": [
       "i2v"
     ]
   },
   {
     "file": "skyreels_v1_hunyuan_i2v_q8p.ckpt",
-    "base_model": "sd_1",
+    "base_model": "hunyuan_video",
     "modes": [
       "i2v"
     ]
   },
   {
     "file": "skyreels_v1_hunyuan_t2v_q5p_svd.ckpt",
-    "base_model": "sd_1",
+    "base_model": "hunyuan_video",
     "modes": [
       "t2v"
     ]
   },
   {
     "file": "skyreels_v1_hunyuan_t2v_q8p.ckpt",
-    "base_model": "sd_1",
+    "base_model": "hunyuan_video",
     "modes": [
       "t2v"
     ]
