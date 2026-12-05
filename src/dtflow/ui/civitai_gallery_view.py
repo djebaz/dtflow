@@ -1061,9 +1061,13 @@ class GalleryTab(QObject):
             self._runner.submit(cached(), loaded)
 
     def _add_catalogue_labels(self, labels: tuple[str, ...]) -> None:
-        self._catalogue_labels = tuple(dict.fromkeys((*self._catalogue_labels, *labels)))
+        updated = tuple(dict.fromkeys((*self._catalogue_labels, *labels)))
+        if updated == self._catalogue_labels:
+            return
+        self._catalogue_labels = updated
         self._family_choices = gallery.family_choices(self._catalogue_labels)
         self._update_family_summary()
+        self._layout_filter_row()
 
     def shutdown(self) -> None:
         if self._preferences_timer.isActive():
