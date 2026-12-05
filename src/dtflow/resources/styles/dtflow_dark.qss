@@ -907,6 +907,12 @@ QCheckBox::indicator:checked {
   background: ${color.accent};
   border-color: ${color.focus};
 }
+QCheckBox[checkFill="striped"]::indicator:checked:enabled {
+  image: url(../images/controls/check-hatched.svg);
+}
+QCheckBox[conversionUnsupported="true"] {
+  color: ${color.secondary};
+}
 QCheckBox::indicator:disabled {
   background: ${color.disabledBorder};
   border-color: ${color.checkDisabledBorder};

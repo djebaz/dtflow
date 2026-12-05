@@ -13,8 +13,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -46,6 +46,7 @@ STATE_TEXT = {
     engine.DOWNLOADING: "Downloading",
     engine.CONVERTING: "Converting",
     engine.CONVERTED: "Converted",
+    engine.DOWNLOADED: engine.DOWNLOAD_ONLY_TEXT,
     engine.NOT_CONVERTIBLE: "Downloaded, not convertible",
     engine.FAILED: "Failed",
     engine.CANCELLED: "Cancelled",
@@ -53,6 +54,7 @@ STATE_TEXT = {
 }
 STATE_COLOURS = {  # the design's status colours (color.success, color.warning, color.error, color.disabled)
     engine.CONVERTED: "#78c97c",
+    engine.DOWNLOADED: "#b2b2b2",
     engine.NOT_CONVERTIBLE: "#ffbf59",
     engine.INTERRUPTED: "#ffbf59",
     engine.FAILED: "#ff8179",
@@ -88,6 +90,7 @@ class DownloadsPage(QObject):
         open_credentials: Callable[[], None],
         open_prepare: Callable[[list[str]], None],
         auto_prepare: Callable[[str, LoraPrepareMetadata, Callable[[str], None]], str | None] | None = None,
+        no_cache: bool = False,
     ):
         super().__init__(form)
         self.form = form
@@ -107,6 +110,7 @@ class DownloadsPage(QObject):
             self._auto_prepare_settings_problem = str(exc)
         self.items: list[engine.DownloadItem] = []
         self._entries: list[engine.ResolvedEntry] = []
+        self._gallery_eligibility = (0, 0)
         self._manager: civitai.DownloadManager | None = None
         self._loaded = False
         self._resolving = False
@@ -136,11 +140,14 @@ class DownloadsPage(QObject):
             state_of=self._card_state,
             version_state=self._version_state,
             state_dir=self._state,
+            no_cache=no_cache,
         )
+        self.gallery.eligibility_changed.connect(self._gallery_selection_changed)
         form.downloadsTabs.currentChanged.connect(self._tab_changed)
         for checkbox in (form.linksAutoPrepareCheck, form.galleryAutoPrepareCheck):
             checkbox.setChecked(self._auto_prepare_enabled)
             checkbox.toggled.connect(self._toggle_auto_prepare)
+        self._update_auto_prepare_eligibility()
         if self._auto_prepare_settings_problem:
             form.downloadStatus.setText(self._auto_prepare_settings_problem)
         self._configure(form.resolvedTable, {0: 30, 1: 200, 2: 180, 3: 70, 4: 140, 5: 150}, 6)
@@ -164,6 +171,42 @@ class DownloadsPage(QObject):
             was_blocked = checkbox.blockSignals(True)
             checkbox.setChecked(enabled)
             checkbox.blockSignals(was_blocked)
+        self._update_auto_prepare_eligibility()
+
+    def _gallery_selection_changed(self, eligible: int, total: int) -> None:
+        self._gallery_eligibility = (eligible, total)
+        self._update_auto_prepare_eligibility()
+
+    def _update_auto_prepare_eligibility(self) -> None:
+        selected = self._selected_entries()
+        selections = (
+            (
+                self.form.linksAutoPrepareCheck,
+                self.form.linksPrepareEligibility,
+                sum(entry.family is not None for entry in selected),
+                len(selected),
+            ),
+            (self.form.galleryAutoPrepareCheck, self.form.galleryPrepareEligibility, *self._gallery_eligibility),
+        )
+        tip = (
+            "Auto-prepare applies only to files supported by DTFlow’s converter. Other files will be downloaded "
+            "without conversion or preparation. Successfully converted files use the selected DT+ Cloud account; "
+            "DTFlow never switches backend or account."
+        )
+        for checkbox, label, eligible, total in selections:
+            text = f"{eligible} of {total} eligible"
+            explanation = tip + (" This selection will only be downloaded." if total and not eligible else "")
+            label.setText(text)
+            label.setToolTip(explanation)
+            checkbox.setToolTip(explanation)
+            checkbox.setAccessibleDescription(f"{text}. {explanation}")
+            partial = self._auto_prepare_enabled and total > 0 and eligible < total
+            fill = "striped" if partial else "solid"
+            if checkbox.property("checkFill") != fill:
+                checkbox.setProperty("checkFill", fill)
+                checkbox.style().unpolish(checkbox)
+                checkbox.style().polish(checkbox)
+                checkbox.update()
 
     # ------------------------------------------------------------------------------------------------- table setup
     @staticmethod
@@ -201,6 +244,7 @@ class DownloadsPage(QObject):
             (counts.get(engine.QUEUED, 0), "queued"),
             (counts.get("prepared", 0), "prepared"),
             (counts.get(engine.CONVERTED, 0), "converted"),
+            (counts.get(engine.DOWNLOADED, 0), "downloaded (conversion unsupported)"),
             (counts.get(engine.NOT_CONVERTIBLE, 0) + counts.get(engine.INTERRUPTED, 0), "not converted"),
             (counts.get(engine.FAILED, 0), "failed"),
             (counts.get(engine.CANCELLED, 0), "cancelled"),
@@ -377,16 +421,16 @@ class DownloadsPage(QObject):
                     version.base_model or "–",
                     (entry.family.label + (", experimental" if entry.family.experimental else ""))
                     if entry.family
-                    else "None",
+                    else "Conversion unsupported",
                 ]
             if busy:
                 status = "Already in the downloads list"
             elif entry.problem:
                 status = entry.problem
             else:
-                status = "Ready"
+                status = "Ready" if entry.family else "Download only · Conversion unsupported"
                 if version and version.availability and version.availability.casefold() != "public":
-                    status = f"Ready ({version.availability})"
+                    status += f" ({version.availability})"
             cells.append(status)
             for offset, text in enumerate(cells, 1):
                 cell = QTableWidgetItem(text)
@@ -420,7 +464,7 @@ class DownloadsPage(QObject):
         button.setText(f"Download selected ({count})" if count else "Download selected")
         button.setEnabled(count > 0 and not self._runner.closed)
         if count:
-            reason = "One action: download, then convert automatically."
+            reason = "Download selected files; convert supported families only."
         elif not self._entries:
             reason = "Resolve a link first."
         else:
@@ -428,6 +472,7 @@ class DownloadsPage(QObject):
             reason = f"Nothing to download: {first}" if first else "Tick at least one entry."
         self.form.downloadStatus.setText(reason)
         button.setToolTip(reason)
+        self._update_auto_prepare_eligibility()
 
     # ------------------------------------------------------------------------------------------------ downloading
     def download_selected(self) -> None:
@@ -450,6 +495,7 @@ class DownloadsPage(QObject):
                 )
             return {
                 engine.CONVERTED: "In your LoRAs",
+                engine.DOWNLOADED: engine.DOWNLOAD_ONLY_TEXT,
                 engine.NOT_CONVERTIBLE: "Not convertible",
                 engine.FAILED: "Failed",
                 engine.INTERRUPTED: "Not converted",
@@ -461,6 +507,9 @@ class DownloadsPage(QObject):
         """A card may have several individually downloaded versions, across different families."""
         states = [self._version_state(option.version) for option in card.options]
         done = sum(state == "In your LoRAs" for state in states)
+        raw = sum(state == engine.DOWNLOAD_ONLY_TEXT for state in states)
+        if raw:
+            return (f"{done} converted · " if done else "") + f"{raw} downloaded · Conversion unsupported"
         if done:
             return f"{done} of {len(states)} in your LoRAs"
         active = sum(state in ("Queued", "Downloading", "Converting") for state in states)
@@ -503,7 +552,7 @@ class DownloadsPage(QObject):
         self.changed.emit()
 
     def _finished(self, item: engine.DownloadItem) -> None:
-        if item.state == engine.CONVERTED:
+        if item.state in (engine.CONVERTED, engine.DOWNLOADED):
             self.finished_unseen += 1
         elif item.state in (engine.FAILED, engine.NOT_CONVERTIBLE):
             self.failed_unseen += 1
@@ -637,7 +686,11 @@ class DownloadsPage(QObject):
             if failure is not None:
                 item.detail = str(failure) or "The file could not be removed."
             else:
-                self.items = [other for other in self.items if other is not item]
+                for other in self.items:
+                    if item.source_sha and other.source_sha == item.source_sha and other.state == engine.CONVERTED:
+                        other.source_kept = False
+                        other.detail = "Source file deleted"
+                self.items = [other for other in self.items if other is not item or other.state == engine.CONVERTED]
             self._render(force=True)
 
         self._runner.submit(work(), done)
@@ -655,6 +708,30 @@ class DownloadsPage(QObject):
                 self._render(force=True)
                 return
             self._open_prepare([str(path)])
+
+        self._runner.submit(work(), done)
+
+    def open_source(self, item: engine.DownloadItem, *, copy: bool = False) -> None:
+        async def work():
+            return await engine.source_path(self._state, item)
+
+        def done(path, failure) -> None:
+            if failure is not None:
+                item.detail = "Could not check the retained source file."
+                self._render(force=True)
+            elif path is None:
+                if item.state == engine.CONVERTED:
+                    item.source_kept = False
+                    item.detail = "Converted · Raw source no longer available"
+                else:
+                    item.state, item.detail = engine.FAILED, "Retained source file missing; download again."
+                self._render(force=True)
+                self.changed.emit()
+            elif copy:
+                QGuiApplication.clipboard().setText(str(path))
+            elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent))):
+                item.detail = "The source folder could not be opened; use Copy path."
+                self._render(force=True)
 
         self._runner.submit(work(), done)
 
@@ -733,7 +810,7 @@ class DownloadsPage(QObject):
             look = "error"
         elif item.state == engine.DOWNLOADING:
             look = ""
-        if item.state == engine.CONVERTED and not cloud and not item.auto_prepare_status:
+        if item.state == engine.CONVERTED and not cloud and not item.auto_prepare_status and not item.source_kept:
             text = engine.PREPARE_NEEDS_CLOUD
         bar.setVisible(item.state == engine.DOWNLOADING)
         if item.state == engine.DOWNLOADING:
@@ -777,6 +854,7 @@ class DownloadsPage(QObject):
                     else STATE_TEXT[item.state]
                 )
                 state = QTableWidgetItem(label)
+                state.setToolTip(label)
                 colour = STATE_COLOURS.get(item.state)
                 if colour:
                     state.setForeground(QColor(colour))
@@ -828,6 +906,18 @@ class DownloadsPage(QObject):
                     ),
                     role="primary" if cloud else None,
                 )
+        if state == engine.DOWNLOADED or (state == engine.CONVERTED and item.source_kept):
+            button(
+                "Open folder",
+                self.open_source,
+                tip="Open the retained safetensors source folder for external conversion.",
+            )
+            button("Copy path", lambda row: self.open_source(row, copy=True), tip="Copy the retained source file path.")
+            button(
+                "Remove source" if state == engine.CONVERTED else "Remove",
+                self.remove,
+                tip="Permanently delete the kept source file.",
+            )
         elif state == engine.NOT_CONVERTIBLE:
             button("Remove", self.remove, tip="Permanently delete the kept file.")
         elif state == engine.FAILED and ("removed" in text or "not found" in text or "no longer" in text):
@@ -836,7 +926,7 @@ class DownloadsPage(QObject):
             button("Retry", self.retry)
             if "token" in text or "login" in text:
                 layout.addWidget(self._credentials_button(holder))
-        else:  # cancelled, interrupted
+        elif state in (engine.CANCELLED, engine.INTERRUPTED):
             button("Retry", self.retry)
             button("Remove", self.remove)
         return holder

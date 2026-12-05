@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -22,7 +24,7 @@ from dtflow.services import civitai
 from dtflow.services.lora_convert.errors import ConversionCancelled
 from dtflow.services.lora_convert.registry import FamilySpec
 from dtflow.services.lora_download import convert_downloaded
-from dtflow.services.lora_sources import list_sources, remove_source, sweep_orphans
+from dtflow.services.lora_sources import get_source, list_sources, remove_source, sweep_orphans
 from dtflow.services.lora_store import LoraStore
 from dtflow.services.lora_naming import LoraPrepareMetadata
 
@@ -39,6 +41,8 @@ CONVERTED, NOT_CONVERTIBLE, FAILED, CANCELLED, INTERRUPTED = (
     "cancelled",
     "interrupted",
 )
+DOWNLOADED = "downloaded"
+DOWNLOAD_ONLY_TEXT = "Downloaded · Conversion unsupported"
 ACTIVE = (QUEUED, DOWNLOADING, CONVERTING)
 
 PREPARE_NEEDS_CLOUD = "Prepare needs DT+ Cloud"
@@ -51,7 +55,7 @@ SPEED_WINDOW = 0.5  # seconds between two speed samples
 
 @dataclass(frozen=True, slots=True)
 class ResolvedEntry:
-    """One reviewed line. ``version`` and ``family`` both set and no ``problem``: Download is allowed."""
+    """A reviewed downloadable file may have no converter family. Problems block downloading, not classification."""
 
     label: str  # shown when there is no version (a line that failed), never the pasted text
     version: civitai.CivitaiVersion | None = None
@@ -60,7 +64,7 @@ class ResolvedEntry:
 
     @property
     def downloadable(self) -> bool:
-        return self.version is not None and self.family is not None and self.problem is None
+        return self.version is not None and self.problem is None
 
 
 def canonical_line(ref: civitai.CivitaiRef) -> str | None:
@@ -75,9 +79,12 @@ def canonical_line(ref: civitai.CivitaiRef) -> str | None:
 def entry_for(version: civitai.CivitaiVersion) -> ResolvedEntry:
     label = f"{version.model_name} · {version.version_name}".strip(" ·") or f"Version {version.version_id}"
     try:
-        family = civitai.supported_family(version)
-    except civitai.CivitaiUnsupportedFamily as exc:
+        civitai.validate_download(version)
+    except civitai.CivitaiError as exc:
         return ResolvedEntry(label, version, None, str(exc))
+    from dtflow.services.lora_convert.registry import family_for_label
+
+    family = family_for_label(version.provider, version.base_model)
     return ResolvedEntry(label, version, family)
 
 
@@ -156,6 +163,7 @@ class DownloadItem:
     source_sha: str | None = None
     converted_sha: str | None = None
     converted_size: int | None = None
+    source_kept: bool = False
     prepare_metadata: LoraPrepareMetadata | None = None  # exact metadata chosen during successful conversion
     auto_prepare_status: str = ""  # presentation-only detail for opted-in DT+ Prepare
     auto_prepare_phase: str = ""  # "", "preparing", or "prepared"; conversion itself remains durable
@@ -177,11 +185,13 @@ class DownloadItem:
 
 def item_for(entry: ResolvedEntry) -> DownloadItem:
     version, family = entry.version, entry.family
-    assert version is not None and family is not None
+    assert version is not None and entry.downloadable
     return DownloadItem(
         entry.label,
         (version.version_id, version.file.id),
-        family.label + (", experimental" if family.experimental else ""),
+        (family.label + (", experimental" if family.experimental else ""))
+        if family
+        else version.base_model or "Unknown",
         version,
         version_id=version.version_id,
         model_id=version.model_id,
@@ -192,9 +202,13 @@ def _from_source(row: dict) -> DownloadItem:
     state = {"converted": CONVERTED, "refused": NOT_CONVERTIBLE, "failed": NOT_CONVERTIBLE}.get(
         row["state"], INTERRUPTED
     )
+    if row["state"] == "downloaded" and row.get("state_detail") == "conversion_unsupported":
+        state = DOWNLOADED
     name = f"{row.get('model_name') or ''} · {row.get('version_name') or ''}".strip(" ·") or "Downloaded LoRA"
     detail = ""
-    if state == CONVERTED:
+    if state == DOWNLOADED:
+        detail = "Conversion unsupported. Source file kept for external conversion."
+    elif state == CONVERTED:
         detail = "Source file deleted" if row.get("file_state") == "deleted" else "Converted"
     elif state == NOT_CONVERTIBLE:
         detail = (row.get("state_detail") or "The converter could not use this file.") + " File kept."
@@ -207,13 +221,14 @@ def _from_source(row: dict) -> DownloadItem:
     return DownloadItem(
         name,
         (row.get("version_id"), row.get("file_id")),
-        labels.get(family, family),
+        labels.get(family, family) or row.get("base_model_label") or "Unknown",
         None,
         state,
         detail=detail,
         source_sha=row["sha256"],
         converted_sha=row.get("converted_sha256"),
         converted_size=row.get("converted_size"),
+        source_kept=state == CONVERTED and row.get("file_state") == "present",
         version_id=row.get("version_id"),
         model_id=row.get("model_id"),
     )
@@ -249,7 +264,23 @@ async def load_items(state: Path) -> list[DownloadItem]:
         rows = await list_sources(state)
     except (ValidationError, OSError):
         return []
-    return [_from_source(row) for row in reversed(rows) if row.get("provider") == "civitai"]
+
+    def restore() -> list[DownloadItem]:
+        items = []
+        for row in reversed(rows):
+            if row.get("provider") != "civitai":
+                continue
+            item = _from_source(row)
+            if item.state == DOWNLOADED and _source_file(state, row) is None:
+                item.state, item.detail = FAILED, "Retained source file missing; download again."
+            if item.source_kept:
+                item.source_kept = _source_file(state, row) is not None
+                if item.source_kept:
+                    item.detail = "Converted · Raw source also retained"
+            items.append(item)
+        return items
+
+    return await asyncio.to_thread(restore)
 
 
 def reresolve(item: DownloadItem, token: str | None) -> ResolvedEntry:
@@ -263,7 +294,7 @@ def reresolve(item: DownloadItem, token: str | None) -> ResolvedEntry:
 
 
 async def remove_item(state: Path, item: DownloadItem) -> bool:
-    """Remove a kept (not convertible or interrupted) source: its file and its row, permanently."""
+    """Remove an explicitly selected retained source: its file and its row, permanently."""
     if item.source_sha:
         return await remove_source(state, item.source_sha)
     return True
@@ -275,6 +306,34 @@ async def retained_path(state: Path, item: DownloadItem) -> Path | None:
         return None
     found = await asyncio.to_thread(LoraStore(state).find, item.converted_sha, item.converted_size)
     return None if found is None else found.path
+
+
+async def source_path(state: Path, item: DownloadItem) -> Path | None:
+    """An explicitly retained, ordinary source file for external conversion; never a provider URL."""
+    if not item.source_sha or re.fullmatch(r"[0-9a-f]{64}", item.source_sha) is None:
+        return None
+    row = await get_source(state, item.source_sha)
+    return await asyncio.to_thread(_source_file, state, row)
+
+
+def _source_file(state: Path, row: dict | None) -> Path | None:
+    if row is None or row.get("file_state") != "present":
+        return None
+    sha = row.get("sha256", "")
+    if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{64}", sha) is None:
+        return None
+    folder = civitai.sources_dir(state)
+    path = folder / f"{sha}.safetensors"
+    try:
+        for candidate in (folder, path):
+            info = candidate.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                return None
+        if not stat.S_ISREG(info.st_mode) or info.st_size != row["size"]:
+            return None
+    except OSError:
+        return None
+    return path
 
 
 # ------------------------------------------------------------------------------------------------------- running
@@ -330,10 +389,11 @@ async def run_item(
         if item.cancel.is_set():
             handle.cancel.set()
         downloaded = await asyncio.wrap_future(handle.future)
-        if item.cancel.is_set():
-            raise civitai.CivitaiCancelled("Cancelled.")
         item.speed = 0.0
-        item.state, item.done, item.total, item.detail = CONVERTING, 0, None, item.family
+        from dtflow.services.lora_convert.registry import family_for_label
+
+        if family_for_label(version.provider, version.base_model) is not None:
+            item.state, item.done, item.total, item.detail = CONVERTING, 0, None, item.family
         item.source_sha = downloaded.sha256
         result = await convert_downloaded(state, version, downloaded, progress=on_convert, cancel=item.cancel)
     except (civitai.CivitaiCancelled, ConversionCancelled, asyncio.CancelledError):
@@ -350,9 +410,19 @@ async def run_item(
         return
     finally:
         item.handle = None
-    if result.state == "converted" and result.prepared is not None:
+    if result.state == "downloaded":
+        item.state, item.detail = DOWNLOADED, "Conversion unsupported. Source file kept for external conversion."
+        # The registry owns one record per content hash, not per provider listing.
+        try:
+            row = await get_source(state, downloaded.sha256)
+        except (ValidationError, OSError):
+            row = None
+        if row and row.get("converted_sha256"):
+            item.detail += " Identical content is already recorded; after restart, use its existing conversion row."
+    elif result.state == "converted" and result.prepared is not None:
         retained = result.prepared.retained
         item.state, item.converted_sha, item.converted_size = CONVERTED, retained.sha256, retained.size
+        item.source_kept = not result.source_deleted
         item.prepare_metadata = result.prepared.metadata
         item.detail = "Source file deleted" if result.source_deleted else "Converted"
         if result.warnings:

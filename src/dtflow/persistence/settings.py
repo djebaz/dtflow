@@ -117,10 +117,15 @@ def _browse_preferences(raw: object) -> dict:
     families = raw.get("families")
     if (
         isinstance(families, list)
-        and len(families) <= 32
-        and all(isinstance(key, str) and 0 < len(key) <= 32 for key in families)
+        and len(families) <= 512
+        and all(isinstance(key, str) and 0 < len(key) <= 208 and not any(ord(c) < 32 for c in key) for key in families)
     ):
         values["families"] = list(dict.fromkeys(families))
+    mode = raw.get("family_mode")
+    # Legacy empty selection meant all *supported* families, never unrestricted discovery.
+    if mode not in ("supported", "all", "selected"):
+        mode = "selected" if values.get("families") else "supported"
+    values["family_mode"] = "supported" if mode == "selected" and not values.get("families") else mode
     tags = raw.get("tags")
     if (
         isinstance(tags, list)

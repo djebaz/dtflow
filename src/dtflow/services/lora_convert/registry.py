@@ -186,3 +186,69 @@ def family_for_label(provider: str, label: str | None) -> FamilySpec | None:
 def provider_labels(provider: str) -> tuple[str, ...]:
     """Every label of ``provider`` that maps to a supported family, in file order (for a gallery's exact filter)."""
     return tuple(label for spec in supported_families() for label in spec.aliases.get(provider, ()))
+
+
+MAX_PROVIDER_LABEL = 200
+MAX_PROVIDER_FAMILIES = 512
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderFamily:
+    """Discovery metadata, not a converter specification or a promise of conversion."""
+
+    key: str
+    label: str
+    labels: tuple[str, ...]
+    converter: FamilySpec | None = None
+
+
+# Explicit browsing groups based on adapter architecture evidence. These never register converters.
+_CIVITAI_BROWSE_GROUPS = (
+    ProviderFamily("civitai-group:flux2-klein-4b", "Flux 2 Klein 4B", ("Flux.2 Klein 4B", "Flux.2 Klein 4B-base")),
+    ProviderFamily("civitai-group:flux2-klein-9b", "Flux 2 Klein 9B", ("Flux.2 Klein 9B", "Flux.2 Klein 9B-base")),
+    ProviderFamily("civitai-group:flux3-klein", "Flux 3 Klein", ("Flux.3 Klein", "Flux.3 Klein-base")),
+    ProviderFamily("civitai-group:sd2", "SD 2.x", ("SD 2.0", "SD 2.0 768", "SD 2.1", "SD 2.1 768")),
+    ProviderFamily("civitai-group:sd3-medium", "SD 3 Medium", ("SD 3", "SD 3.5 Medium")),
+    ProviderFamily("civitai-group:sd35-large", "SD 3.5 Large", ("SD 3.5 Large", "SD 3.5 Large Turbo")),
+    ProviderFamily("civitai-group:fibo2", "Fibo 2.0", ("Fibo 2.0", "Fibo 2.0 Turbo")),
+    ProviderFamily("civitai-group:svd", "SVD", ("SVD", "SVD XT")),
+    ProviderFamily(
+        "civitai-group:wan21-i2v-14b", "Wan 2.1 I2V 14B", ("Wan Video 14B i2v 480p", "Wan Video 14B i2v 720p")
+    ),
+)
+
+
+def provider_browse_group(provider: str, value: str | None) -> ProviderFamily | None:
+    """Find an explicitly grouped label or its stable browsing key."""
+    if provider != "civitai":
+        return None
+    return next((group for group in _CIVITAI_BROWSE_GROUPS if value == group.key or value in group.labels), None)
+
+
+def provider_family_key(provider: str, label: str | None) -> str:
+    """A converter key, explicit browsing group, or exact provider-scoped identity."""
+    spec = family_for_label(provider, label)
+    if spec:
+        return spec.key
+    group = provider_browse_group(provider, label)
+    return group.key if group else f"{provider}:{label or ''}"
+
+
+def provider_families(provider: str, labels: tuple[str, ...]) -> tuple[ProviderFamily, ...]:
+    """Supported groups first; explicitly grouped or unfamiliar labels remain browse-only."""
+    supported = tuple(
+        ProviderFamily(spec.key, spec.label, spec.aliases[provider], spec)
+        for spec in supported_families()
+        if spec.aliases.get(provider)
+    )
+    unknown: dict[str, ProviderFamily] = {}
+    for label in labels:
+        if family_for_label(provider, label) is not None:
+            continue
+        group = provider_browse_group(provider, label)
+        if group:
+            unknown[group.key] = group
+        else:
+            key = provider_family_key(provider, label)
+            unknown[key] = ProviderFamily(key, label, (label,))
+    return supported + tuple(sorted(unknown.values(), key=lambda choice: choice.label.casefold()))

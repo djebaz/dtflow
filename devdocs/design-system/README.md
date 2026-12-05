@@ -117,6 +117,12 @@ DTFlow's components are Qt Widgets styled through:
 - **Lists/tables**: selection navy, explicit empty states, scrollable for long content
 - **Side panels (rails)**: a rail scrolls vertically only when its own shown page overflows; the height of another tab's panel never adds a scrollbar. In Qt this is `CurrentPageStack` (`dtflow.ui.current_page_stack`) for the shell's left and right stacks; a mockup should size each rail from its own content.
 
+### Checkboxes
+
+The reusable native **striped checkbox** uses `checkFill="striped"` on an ordinary `QCheckBox` to indicate a checked preference that applies to only part of its current target selection. Shared [QSS](../../src/dtflow/resources/styles/dtflow_dark.qss) retains the token-based accent blue and applies the [dark-band SVG](../../src/dtflow/resources/images/controls/check-hatched.svg) with opaque charcoal (`#151515`, the canvas palette color); no tick or lighter stripe is added. Default/`checkFill="solid"` remains the normal checkbox. Stripes apply only while checked and enabled; unchecked/disabled, focus and keyboard behavior remain standard.
+
+Keep the setting boolean, derive the visual variant from current eligibility and pair it with a count and accessible explanation. Python publishes that state, not colors, SVG drawing or inline styling. This is not a third selectable or persisted state and does not change the separate Images selection-glyph design. See the [native contract](../../DESIGN.md#fields-and-selection). This specification is source-reviewed; native visual acceptance remains owner-provided.
+
 ### Image preview
 
 The `ImagePreview` widget preserves original pixels with Fit/100%/zoom/pan support. Floating controls (zoom, expand, file actions) live in opaque dark overlays atop the canvas. Designation badges identify saved, preview, fixture, or sample images—never presented ambiguously.

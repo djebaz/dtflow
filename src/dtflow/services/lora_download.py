@@ -1,6 +1,7 @@
 """Download a LoRA from a provider, convert it for Draw Things, and retain the result (#463, epic #327).
 
-Qt-free. One explicit call does: refuse an unsupported family (before any bytes), download and verify, convert with
+Qt-free. Desktop acquisition registers every verified download, retaining unsupported families without conversion.
+The conversion-oriented CLI helper still refuses unsupported families before fetching bytes. Supported sources use
 the existing Prepare converter path, keep provenance, and permanently delete the downloaded ``.safetensors`` only
 after the converted ``.ckpt`` is retained and verified. It never uploads to DT+ and never starts generation; Prepare
 stays an explicit user action on the converted file.
@@ -30,7 +31,7 @@ from dtflow.services import civitai
 from dtflow.services.lora_convert import ConversionProgress
 from dtflow.services.lora_convert.detect import inspect_source
 from dtflow.services.lora_convert.errors import ConversionCancelled, ConversionError
-from dtflow.services.lora_convert.registry import FamilySpec
+from dtflow.services.lora_convert.registry import FamilySpec, family_for_label
 from dtflow.services.lora_convert_prepare import PreparedConversion, convert_for_prepare
 from dtflow.services.lora_naming import (
     LoraPrepareMetadata,
@@ -50,17 +51,17 @@ from dtflow.services.lora_store import LoraStore
 
 log = logging.getLogger(__name__)
 
-State = Literal["converted", "not_convertible"]
+State = Literal["converted", "not_convertible", "downloaded"]
 FORMAT = "F16"  # the converter's only output for a .safetensors source; the user can change the name in Prepare
 
 
 @dataclass(frozen=True, slots=True)
 class AcquiredLora:
-    """Outcome of one download and conversion. ``converted``: the ``.ckpt`` is retained; otherwise the source is kept."""
+    """Acquisition outcome: converted checkpoint, refused conversion, or successful raw download only."""
 
     state: State
     version: civitai.CivitaiVersion
-    family: FamilySpec
+    family: FamilySpec | None
     downloaded: civitai.DownloadedFile
     reason: str | None = None  # why the converter refused, for "downloaded, not convertible"
     prepared: PreparedConversion | None = None
@@ -135,9 +136,9 @@ async def convert_downloaded(
     progress: Callable[[ConversionProgress], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> AcquiredLora:
-    """Convert an already downloaded source with the family its Civitai label maps to."""
-    family = civitai.supported_family(version)
-    note = await asyncio.to_thread(_detector_note, downloaded.path, family)
+    """Register verified source bytes, then convert only when the exact provider label has a converter binding."""
+    civitai.validate_download(version)
+    family = family_for_label(version.provider, version.base_model)
     words = default_trigger_words(version)
     # The row exists before conversion, so a kept source always has a durable record.
     await register_source(
@@ -146,12 +147,20 @@ async def convert_downloaded(
             version,
             downloaded,
             datetime.now(UTC).isoformat(),
-            family=family.key,
-            family_evidence=f"{version.provider} base model label {version.base_model!r} in families.json",
+            family=family.key if family else None,
+            family_evidence=(
+                f"{version.provider} base model label {version.base_model!r} in families.json" if family else ""
+            ),
         ),
+        download_only=family is None,
     )
 
+    if family is None:
+        return AcquiredLora("downloaded", version, None, downloaded, "Conversion unsupported", trigger_words=words)
     await mark_downloaded(state, downloaded.sha256)
+    if cancel is not None and cancel.is_set():
+        raise ConversionCancelled("Conversion cancelled; downloaded file kept.")
+    note = await asyncio.to_thread(_detector_note, downloaded.path, family)
 
     async def kept(reason: str, *, refused: bool) -> AcquiredLora:
         await mark_not_convertible(state, downloaded.sha256, reason, refused=refused)
@@ -216,7 +225,9 @@ async def download_and_convert(
     cancel: threading.Event | None = None,
 ) -> AcquiredLora:
     """The one Download action: refuse an unsupported family, download, verify, convert, retain."""
-    civitai.supported_family(version)  # refused here and again inside download(), before any bytes
+    # Keep the conversion-oriented CLI contract: unsupported families fail before any bytes.
+    # Downloads uses convert_downloaded after the shared verified raw download instead.
+    civitai.supported_family(version)
     if manager is not None:
         handle = manager.submit(version, token, on_download)
         downloaded = await asyncio.wrap_future(handle.future)

@@ -386,6 +386,7 @@ class MainWindow:
             self._downloads_form,
             runner=self.runner,
             state_dir=self.state_dir,
+            no_cache=no_cache,
             read_token=lambda: self._download_tokens.get(CIVITAI),
             token_state=lambda: self._token_state,
             cloud_ready=lambda: self.form.backendCombo.currentText() == "cloud",

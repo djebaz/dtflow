@@ -88,9 +88,9 @@ def civitai_record(
     )
 
 
-async def register_source(state: Path, record: SourceRecord) -> None:
+async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> None:
     """Persist provenance for a verified download (refreshes an existing row without losing a user correction)."""
-    await _scoped(Path(state), lambda registry: registry.record_source(record))
+    await _scoped(Path(state), lambda registry: registry.record_source(record, download_only=download_only))
     diagnostic_event(log, "lora_source.registered", data={"provider": record.provider})
 
 
@@ -167,7 +167,7 @@ async def finish_conversion(state: Path, sha256: str, converted_sha256: str, ret
 
 
 async def remove_source(state: Path, sha256: str) -> bool:
-    """Remove a kept source (failed or refused conversion): permanently delete its file and its row."""
+    """Remove a kept source; preserve its row when it records a conversion."""
     path = sources_dir(Path(state)) / f"{sha256}.safetensors"
 
     async def action(registry: AssetRegistry) -> bool:
@@ -175,6 +175,8 @@ async def remove_source(state: Path, sha256: str) -> bool:
         if row is None:
             return False
         _delete_file(path)
+        if row.get("converted_sha256"):
+            return await registry.update_source(sha256, file_state=FILE_DELETED)
         return await registry.delete_source(sha256)
 
     return await _scoped(Path(state), action)
