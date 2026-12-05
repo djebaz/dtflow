@@ -32,6 +32,7 @@ from dtflow.core.models import (
     ValidationError,
 )
 from dtflow.persistence import lora_sources as _sources
+from dtflow.persistence import lora_metadata as _descriptive
 from dtflow.core.tasks import settle
 from dtflow.persistence import store
 from dtflow.persistence.asset_leases import AssetsBusyError, lock_file as _lock_file, wait_lock
@@ -301,7 +302,7 @@ class AssetRegistry:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
             try:
-                for statement in (*SCHEMA, *_sources.SCHEMA_STATEMENTS):  # additive tables: no version bump
+                for statement in (*SCHEMA, *_sources.SCHEMA_STATEMENTS, *_descriptive.SCHEMA):
                     db.execute(statement)
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS asset_operation_owners ("
@@ -882,6 +883,29 @@ class AssetRegistry:
             if row is None:
                 return None
             return _record(row)
+
+    async def migrate_lora_descriptions(self, entries: list[dict]) -> tuple[int, int]:
+        """Atomically copy legacy output-associated metadata; never modify the caller's index or user fields."""
+        return await self._run(self._write, _descriptive.migrate_legacy, entries)
+
+    async def retain_lora_description(
+        self, sha256: str, size: int, source_sha256: str, source_size: int, metadata: dict | None
+    ) -> bool:
+        return await self._run(
+            self._write, _descriptive.retain_embedded, sha256, size, source_sha256, source_size, metadata
+        )
+
+    async def descriptive_lora_metadata(self, sha256: str, size: int) -> dict:
+        """Backend-neutral local lookup, independent of source-file presence and provider access."""
+
+        def read():
+            if not self.path.exists():
+                return {"embedded_sources": [], "legacy_outputs": [], "providers": [], "saved_trigger_words": ""}
+            with closing(self._connect()) as db:
+                db.execute("BEGIN")
+                return _descriptive.select(db, sha256, size)
+
+        return await self._run(read)
 
     async def lora_name_snapshot(self) -> tuple[dict[str, Any], ...]:
         """Read accepted content-level managed names once for a Prepare batch.
