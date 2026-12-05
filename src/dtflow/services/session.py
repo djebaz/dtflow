@@ -1079,6 +1079,8 @@ def asset_view(record: dict) -> dict:
         # Same naming fallback as dispatch receipts: the shortcode or one architecture word in the name, labelled as such.
         if family := name_family(view["identifier"]):
             view["family"], view["family_source"] = family, "shortcode"
+    if "first_added_at_utc" in record:
+        view["first_added_at_utc"] = record["first_added_at_utc"]
     if "operations" in record:
         view["operations"] = record["operations"]
     return view
@@ -1340,6 +1342,10 @@ async def list_assets(state: Path, *, named: bool = False) -> list[dict]:
         confirmed_names = {(item.receipt_id, item.identifier) for item in confirmed}
         for alias in await registry.choices(include_missing=True):
             record = dict(parents[alias.receipt_id])
+            # Parent confirmation is historical; key receipt confirmation may be refreshed.
+            # A secondary alias has no reliable first-addition timestamp in the existing schema.
+            if record["identifier"] == alias.identifier:
+                record["first_added_at_utc"] = record.get("confirmed_at_utc")
             record.update(
                 identifier=alias.identifier,
                 remote_id=alias.remote_id,
