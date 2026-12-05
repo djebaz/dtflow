@@ -25,6 +25,7 @@ Clearing the last choice restores Supported only.</string></property>
     <property name="role" stdset="0"><string>secondary</string></property>
    </widget></item>
    <item><widget class="QScrollArea" name="familiesScroll">
+    <property name="frameShape"><enum>QFrame::NoFrame</enum></property>
     <property name="minimumSize"><size><width>0</width><height>200</height></size></property>
     <property name="maximumSize"><size><width>16777215</width><height>360</height></size></property>
     <property name="widgetResizable"><bool>true</bool></property>
