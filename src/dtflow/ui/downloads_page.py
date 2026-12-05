@@ -712,9 +712,13 @@ class DownloadsPage(QObject):
             return await engine.source_path(self._state, item)
 
         def done(path, failure) -> None:
-            if failure is not None or path is None:
-                item.detail = "The retained source file is no longer available."
+            if failure is not None:
+                item.detail = "Could not check the retained source file."
                 self._render(force=True)
+            elif path is None:
+                item.state, item.detail = engine.FAILED, "Retained source file missing; download again."
+                self._render(force=True)
+                self.changed.emit()
             elif copy:
                 QGuiApplication.clipboard().setText(str(path))
             elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent))):
