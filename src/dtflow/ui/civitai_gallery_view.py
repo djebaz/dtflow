@@ -13,7 +13,8 @@ from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, Signal, QTimer
+from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QRect, QSize, Qt, Signal, QTimer
+from PySide6.QtUiTools import QUiLoader
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -52,7 +53,9 @@ from PySide6.QtWidgets import (
 from dtflow.diagnostics import event as diagnostic_event
 from dtflow.persistence.settings import SettingsError, load_civitai_browse_preferences, save_civitai_browse_preferences
 from dtflow.services import civitai
+from dtflow.services import civitai_catalogue
 from dtflow.services import civitai_gallery as gallery
+from dtflow.services.downloads import DOWNLOAD_ONLY_TEXT
 from dtflow.ui.gallery_loading import _SpinningRing
 from dtflow.ui.queue_composer import ValueChips
 from dtflow.ui.runner import AsyncRunner
@@ -66,6 +69,7 @@ GAP = 10
 SOURCE = 360  # side of the decoded square cover; painted scaled to the card
 CARD_ROLE = Qt.ItemDataRole.UserRole
 MAX_PIXMAPS = 180  # decoded square covers (encoded thumbnails have their own bounded LRU)
+UNAVAILABLE_DOWNLOAD_STATES = ("Queued", "Downloading", "Converting", "In your LoRAs", DOWNLOAD_ONLY_TEXT)
 
 # The design's colours (devdocs/mockups/civitai_downloads_view.html, values of the design tokens).
 TEXT, SECONDARY = QColor("#e6e6e6"), QColor("#b2b2b2")
@@ -221,8 +225,11 @@ class CardDelegate(QStyledItemDelegate):
         # A model can have versions for different Civitai base models and converter families.
         painter.setFont(tiny)
         y = rect.top() + 6
-        for family in card.families:
-            y = self._chip(painter, family, rect, y, SELECTION, SELECTION_BORDER, SELECTION_TEXT, right=True)
+        for family, supported in card.family_badges or tuple((label, True) for label in card.families):
+            fill, border, text = (
+                (SELECTION, SELECTION_BORDER, SELECTION_TEXT) if supported else (ITEM_SURFACE, SECTION_BORDER, TEXT)
+            )
+            y = self._chip(painter, family, rect, y, fill, border, text, right=True)
         # Top left: the checkbox, then the badges.
         box = self.check_rect(rect)
         painter.setPen(QPen(QColor("#909090"), 1))
@@ -333,7 +340,7 @@ class CardDelegate(QStyledItemDelegate):
         if card.published:
             rows.append(("Published", card.published))
         if len(card.options) > 1:
-            rows.append(("Versions", f"{len(card.options)} supported"))
+            rows.append(("Versions", f"{len(card.options)} downloadable"))
         if card.problem:
             rows.append(("Note", card.problem))
         painter.setFont(font)
@@ -495,6 +502,8 @@ class _FamilyComboFilter(QObject):
 class GalleryTab(QObject):
     """Continuous-scroll Civitai model gallery and explicit version/file selection."""
 
+    eligibility_changed = Signal(int, int)
+
     def __init__(
         self,
         form: QWidget,
@@ -504,11 +513,15 @@ class GalleryTab(QObject):
         state_of: Callable[[gallery.GalleryCard], str],
         version_state: Callable[[civitai.CivitaiVersion], str],
         state_dir: Path | None = None,
+        no_cache: bool = False,
     ):
         super().__init__(form)
         self.form, self._runner, self._download = form, runner, download
         self._state_of, self._version_state = state_of, version_state
         self._preferences_state = Path(state_dir) if state_dir is not None else None
+        self._no_cache = no_cache
+        self._catalogue_loaded = False
+        self._catalogue_labels: tuple[str, ...] = ()
         try:
             preferences = (
                 load_civitai_browse_preferences(self._preferences_state) if self._preferences_state is not None else {}
@@ -521,8 +534,18 @@ class GalleryTab(QObject):
         self._preferences_timer.setInterval(450)
         self._preferences_timer.timeout.connect(self._save_preferences)
         self._family_choices = gallery.family_choices()
-        saved_families = set(preferences.get("families", ()))
-        self._selected_families = tuple(key for key, _label in self._family_choices if key in saved_families)
+        self._family_mode = preferences.get("family_mode", "supported")
+        self._selected_families = tuple(
+            key
+            for key in preferences.get("families", ())
+            if key in {key for key, _ in self._family_choices} or key.startswith("civitai:")
+        )
+        if self._family_mode == "selected" and not self._selected_families:
+            self._family_mode = "supported"
+        self._catalogue_labels = tuple(
+            key.removeprefix("civitai:") for key in self._selected_families if key.startswith("civitai:")
+        )
+        self._family_choices = gallery.family_choices(self._catalogue_labels)
         self._family_popup: QMenu | None = None
         self._selected_tags: tuple[str, ...] = tuple(preferences.get("tags", ()))
         self._keyword_tag_mode = preferences.get("keyword_tag_mode", "and")
@@ -577,7 +600,7 @@ class GalleryTab(QObject):
 
         for sort in gallery.SORTS:
             form.gallerySortCombo.addItem(sort)
-        form.galleryFamilyCombo.addItem("All families")
+        form.galleryFamilyCombo.addItem("Supported only")
         self._family_filter = _FamilyComboFilter(form.galleryFamilyCombo, self._show_family_menu)
         form.galleryFamilyCombo.installEventFilter(self._family_filter)
         self._update_family_summary()
@@ -673,6 +696,7 @@ class GalleryTab(QObject):
                     "sort": self.form.gallerySortCombo.currentText(),
                     "period": self.form.galleryPeriodCombo.currentData(),
                     "families": list(self._selected_families),
+                    "family_mode": self._family_mode,
                     "tags": list(self._selected_tags),
                     "keyword_tag_mode": self._keyword_tag_mode,
                     "tag_match_mode": self._tag_match_mode,
@@ -769,7 +793,8 @@ class GalleryTab(QObject):
         labels = (
             gallery.SORTS,
             (
-                "All families",
+                "Supported only",
+                "All",
                 *(name for _, name in self._family_choices),
                 *(f"{count} families" for count in range(2, len(self._family_choices) + 1)),
             ),
@@ -831,18 +856,40 @@ class GalleryTab(QObject):
     def _update_family_summary(self) -> None:
         combo = self.form.galleryFamilyCombo
         labels = [label for key, label in self._family_choices if key in self._selected_families]
-        title = labels[0] if len(labels) == 1 else f"{len(labels)} families" if labels else "All families"
+        title = (
+            "All"
+            if self._family_mode == "all"
+            else "Supported only"
+            if self._family_mode == "supported"
+            else labels[0]
+            if len(labels) == 1
+            else f"{len(labels)} families"
+        )
         combo.setItemText(0, title)
         combo.setAccessibleName("Filter Civitai LoRAs by families")
-        combo.setToolTip("Select any combination of supported families. " + (", ".join(labels) or "All families"))
+        combo.setToolTip(
+            "Show only families supported by DTFlow’s converter."
+            if self._family_mode == "supported"
+            else "Show all Civitai families, including those not supported by DTFlow’s converter."
+            if self._family_mode == "all"
+            else "Match any selected family: " + ", ".join(labels)
+        )
 
-    def _set_families(self, selected: tuple[str, ...]) -> None:
+    def _set_families(self, selected: tuple[str, ...], mode: str = "selected") -> None:
         available = {key for key, _label in self._family_choices}
         choices = set(selected) & available
+        if len(choices) > 512:
+            self.form.galleryStatus.setText("Select at most 512 families; use All for unrestricted browsing.")
+            return
         updated = tuple(key for key, _label in self._family_choices if key in choices)
-        if updated == self._selected_families:
+        if mode == "selected" and not updated:
+            mode = "supported"
+        if mode != "selected":
+            updated = ()
+        if updated == self._selected_families and mode == self._family_mode:
             return
         self._selected_families = updated
+        self._family_mode = mode
         self._update_family_summary()
         self._mark_preferences_changed()
         if self._family_popup is None:
@@ -866,32 +913,67 @@ class GalleryTab(QObject):
         # The checkbox menu is a separate QMenu, so QComboBox:on never activates.
         # Preserve the full focus border while that menu owns keyboard focus.
         self._set_family_menu_focus(True)
-        initial_families = self._selected_families
-
-        def reset() -> None:
-            self._set_families(())
-
-        menu.addAction("All families", reset)
-        menu.addSeparator()
-        panel = QWidget(menu)
+        initial_families = (self._family_mode, self._selected_families)
+        file = QFile(str(Path(__file__).with_name("forms") / "civitai_families.ui"))
+        if not file.open(QIODevice.OpenModeFlag.ReadOnly):
+            self._family_popup = None
+            self._set_family_menu_focus(False)
+            menu.deleteLater()
+            self.form.galleryStatus.setText("The family filter form could not be opened.")
+            return
+        try:
+            panel = QUiLoader().load(file, menu)
+        finally:
+            file.close()
+        if panel is None:
+            self._family_popup = None
+            self._set_family_menu_focus(False)
+            menu.deleteLater()
+            self.form.galleryStatus.setText("The family filter form could not be loaded.")
+            return
         panel.setMinimumWidth(max(160, combo.width()))
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(10, 7, 10, 7)
-        layout.setSpacing(6)
+        aggregates = {
+            "supported": panel.findChild(QCheckBox, "supportedOnlyCheck"),
+            "all": panel.findChild(QCheckBox, "allFamiliesCheck"),
+        }
+        boxes: dict[str, QCheckBox] = {}
+
+        def synchronise() -> None:
+            for mode, box in aggregates.items():
+                box.blockSignals(True)
+                box.setChecked(self._family_mode == mode)
+                box.blockSignals(False)
+            for key, box in boxes.items():
+                box.blockSignals(True)
+                box.setChecked(self._family_mode == "selected" and key in self._selected_families)
+                box.blockSignals(False)
+
+        def aggregate(mode: str) -> None:
+            self._set_families((), mode)
+            synchronise()
+
+        for mode, box in aggregates.items():
+            box.toggled.connect(lambda _checked, value=mode: aggregate(value))
+        supported_keys = {key for key, _label in gallery.family_choices()}
+
+        def individual(key: str, checked: bool) -> None:
+            chosen = set(self._selected_families) if self._family_mode == "selected" else set()
+            chosen.add(key) if checked else chosen.discard(key)
+            self._set_families(tuple(chosen))
+            synchronise()
+
         for key, label in self._family_choices:
-            checkbox = QCheckBox(label, panel)
-            checkbox.setChecked(key in self._selected_families)
-            checkbox.setAccessibleName(f"Include {label} models")
-            checkbox.toggled.connect(
-                lambda checked, family_key=key: self._set_families(
-                    tuple(
-                        k
-                        for k, _name in self._family_choices
-                        if (k == family_key and checked) or (k != family_key and k in self._selected_families)
-                    )
-                )
-            )
-            layout.addWidget(checkbox)
+            supported = key in supported_keys
+            host = panel.findChild(QWidget, "supportedFamilyHost" if supported else "unsupportedFamilyHost")
+            checkbox = QCheckBox(label, host)
+            checkbox.setProperty("conversionUnsupported", not supported)
+            status = "DTFlow conversion supported" if supported else "Conversion unsupported; download only"
+            checkbox.setAccessibleName(f"Include {label} models. {status}")
+            checkbox.setToolTip(f"{label}: {status}")
+            checkbox.toggled.connect(lambda checked, family_key=key: individual(family_key, checked))
+            boxes[key] = checkbox
+            host.layout().addWidget(checkbox)
+        synchronise()
         action = QWidgetAction(menu)
         action.setDefaultWidget(panel)
         menu.addAction(action)
@@ -899,7 +981,7 @@ class GalleryTab(QObject):
         def closed() -> None:
             self._family_popup = None
             self._set_family_menu_focus(False)
-            if self._selected_families != initial_families:
+            if (self._family_mode, self._selected_families) != initial_families:
                 # One Civitai request after the user finishes multiple checkbox changes.
                 self._filters_changed()
             menu.deleteLater()
@@ -947,6 +1029,41 @@ class GalleryTab(QObject):
             )
             self.form.galleryStatus.setText(prompt)
             self._show_empty_state(prompt)
+        if not self._catalogue_loaded and not self._runner.closed:
+            self._catalogue_loaded = True
+
+            async def cached():
+                return await asyncio.to_thread(
+                    civitai_catalogue.load_catalogue, self._preferences_state, no_cache=self._no_cache
+                )
+
+            def loaded(labels, failure):
+                if labels is not None and failure is None:
+                    self._add_catalogue_labels(labels)
+
+                async def refresh():
+                    return await asyncio.to_thread(
+                        civitai_catalogue.refresh_catalogue, self._preferences_state, no_cache=self._no_cache
+                    )
+
+                def refreshed(values, error):
+                    if error is None and values is not None:
+                        self._add_catalogue_labels(values)
+                    else:
+                        self.form.galleryFamilyCombo.setToolTip(
+                            self.form.galleryFamilyCombo.toolTip()
+                            + " Catalogue refresh unavailable; cached choices remain usable. All still works."
+                        )
+
+                if not self._runner.closed:
+                    self._runner.submit(refresh(), refreshed)
+
+            self._runner.submit(cached(), loaded)
+
+    def _add_catalogue_labels(self, labels: tuple[str, ...]) -> None:
+        self._catalogue_labels = tuple(dict.fromkeys((*self._catalogue_labels, *labels)))
+        self._family_choices = gallery.family_choices(self._catalogue_labels)
+        self._update_family_summary()
 
     def shutdown(self) -> None:
         if self._preferences_timer.isActive():
@@ -981,7 +1098,11 @@ class GalleryTab(QObject):
             self.form.gallerySearchEdit.text(),
             self._selected_tags,
             self.form.gallerySortCombo.currentText(),
-            self._selected_families,
+            gallery.ALL_FAMILIES
+            if self._family_mode == "all"
+            else self._selected_families
+            if self._family_mode == "selected"
+            else (),
             self.form.galleryPeriodCombo.currentData(),
             keyword_tag_mode=self._keyword_tag_mode,
             tag_match_mode=self._tag_match_mode,
@@ -1096,6 +1217,20 @@ class GalleryTab(QObject):
         self._has_more = bool(new_cursor and new_cursor not in self._seen_cursors and new_cursor != cursor)
         self._cursor = new_cursor if self._has_more else None
         positions = {card.model_id: index for index, card in enumerate(self.cards)}
+        self._add_catalogue_labels(
+            tuple(
+                option.version.base_model
+                for card in result.cards
+                for option in card.options
+                if option.version.base_model
+            )
+            + tuple(
+                label
+                for card in result.cards
+                for label, supported in card.family_badges
+                if not supported and label != "Unknown base"
+            )
+        )
         added = 0
         for card in result.cards:
             position = positions.get(card.model_id)
@@ -1116,7 +1251,7 @@ class GalleryTab(QObject):
                 item = self._view.item(position)
             item.setData(CARD_ROLE, card)
             choice = "Download directly" if len(card.options) == 1 else "Choose download versions"
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{card.name}. {choice}. Tags: {', '.join(card.tags)}")
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{card.tooltip()}. {choice}.")
             item.setToolTip(card.tooltip())
         self._fit()
         self._load_visible_covers()
@@ -1262,7 +1397,7 @@ class GalleryTab(QObject):
         for card in cards:
             if len(card.options) == 1 and card.model_id not in self._previous_selected_models:
                 option = card.options[0]
-                if self._version_state(option.version) not in ("Queued", "Downloading", "Converting", "In your LoRAs"):
+                if self._version_state(option.version) not in UNAVAILABLE_DOWNLOAD_STATES:
                     self._bulk_selected.add(option.key)
             for option in card.options:
                 if option.key not in seen:
@@ -1279,10 +1414,13 @@ class GalleryTab(QObject):
             for row, (card, option) in enumerate(chosen):
                 version = option.version
                 state = self._version_state(version)
-                available = state not in ("Queued", "Downloading", "Converting", "In your LoRAs")
+                available = state not in UNAVAILABLE_DOWNLOAD_STATES
                 checkbox = QCheckBox(table)
                 checkbox.setAccessibleName(f"Select {card.name}, {version.version_name}, {version.file.name}")
-                checkbox.setToolTip(f"Civitai version {version.version_id} · {option.family} · file {version.file.id}")
+                checkbox.setToolTip(
+                    f"Civitai version {version.version_id} · {option.family} · {option.support_text} · file {version.file.id}"
+                )
+                checkbox.setAccessibleDescription(option.support_text)
                 checkbox.setEnabled(available)
                 checkbox.setChecked(available and option.key in self._bulk_selected)
                 checkbox.toggled.connect(lambda checked, key=option.key: self._set_bulk_checked(key, checked))
@@ -1297,7 +1435,7 @@ class GalleryTab(QObject):
                 for col, content in enumerate(cells, 1):
                     cell = QTableWidgetItem(content)
                     cell.setToolTip(
-                        f"Civitai version {version.version_id} · file {version.file.id} · {state or 'Ready'}"
+                        f"Civitai version {version.version_id} · file {version.file.id} · {state or 'Ready'} · {option.support_text}"
                     )
                     table.setItem(row, col, cell)
             self.form.galleryVersionsHeading.setText(f"Versions from selected models ({len(chosen)})")
@@ -1325,7 +1463,7 @@ class GalleryTab(QObject):
         self._bulk_selected = {
             option.key
             for _card, option in self._bulk_rows
-            if self._version_state(option.version) not in ("Queued", "Downloading", "Converting", "In your LoRAs")
+            if self._version_state(option.version) not in UNAVAILABLE_DOWNLOAD_STATES
         }
         self._selection_changed()
 
@@ -1338,11 +1476,12 @@ class GalleryTab(QObject):
             option
             for _card, option in self._bulk_rows
             if option.key in self._bulk_selected
-            and self._version_state(option.version) not in ("Queued", "Downloading", "Converting", "In your LoRAs")
+            and self._version_state(option.version) not in UNAVAILABLE_DOWNLOAD_STATES
         ]
         button = self.form.galleryDownloadButton
         button.setText(f"Download selected ({len(ready)})" if ready else "Download selected")
         button.setEnabled(bool(ready) and not self._runner.closed)
+        self.eligibility_changed.emit(sum(option.converter_supported for option in ready), len(ready))
         self.form.galleryStatus.setToolTip(
             "Choose exact Civitai versions in the table, then Download selected starts immediately."
         )
@@ -1353,7 +1492,7 @@ class GalleryTab(QObject):
             option.version
             for _card, option in self._bulk_rows
             if option.key in self._bulk_selected
-            and self._version_state(option.version) not in ("Queued", "Downloading", "Converting", "In your LoRAs")
+            and self._version_state(option.version) not in UNAVAILABLE_DOWNLOAD_STATES
         ]
         if ready:
             self._start(ready)
@@ -1365,7 +1504,7 @@ class GalleryTab(QObject):
         """Download a sole file directly; show a checkbox dropdown only when choices exist."""
         if len(card.options) == 1:
             version = card.options[0].version
-            if self._version_state(version) not in ("Queued", "Downloading", "Converting", "In your LoRAs"):
+            if self._version_state(version) not in UNAVAILABLE_DOWNLOAD_STATES:
                 self._start([version])
             return
         if not card.options:
@@ -1394,12 +1533,15 @@ class GalleryTab(QObject):
             state = self._version_state(v)
             box = QCheckBox(f"{v.version_name or 'Version'} · {v.base_model or 'Unknown base'}", rows_panel)
             box.setToolTip(
-                f"Family: {option.family}\nCivitai version ID: {v.version_id}\nFile: {v.file.name} (ID {v.file.id})"
+                f"Family: {option.family}\n{option.support_text}\nCivitai version ID: {v.version_id}\nFile: {v.file.name} (ID {v.file.id})"
             )
-            box.setEnabled(state not in ("Queued", "Downloading", "Converting", "In your LoRAs"))
+            box.setAccessibleDescription(option.support_text)
+            box.setEnabled(state not in UNAVAILABLE_DOWNLOAD_STATES)
             rows.addWidget(box)
             detail = QLabel(
-                f"{option.family} · ID {v.version_id} · {v.file.name}" + (f" · {state}" if state else ""), rows_panel
+                f"{option.family} · {option.support_text} · ID {v.version_id} · {v.file.name}"
+                + (f" · {state}" if state else ""),
+                rows_panel,
             )
             detail.setWordWrap(True)
             detail.setProperty("role", "secondary")
@@ -1413,7 +1555,9 @@ class GalleryTab(QObject):
         layout.addWidget(submit)
 
         def update_button() -> None:
-            number = sum(1 for box, _option in boxes if box.isChecked() and box.isEnabled())
+            selected = [option for box, option in boxes if box.isChecked() and box.isEnabled()]
+            number = len(selected)
+            self.eligibility_changed.emit(sum(option.converter_supported for option in selected), number)
             submit.setText(f"Download selected ({number})" if number else "Download selected")
             submit.setEnabled(bool(number))
 
@@ -1432,6 +1576,7 @@ class GalleryTab(QObject):
         menu.exec(QCursor.pos())
         if chosen:
             self._start(chosen)
+        self._bulk_buttons()
 
     def _start(self, versions: list[civitai.CivitaiVersion]) -> None:
         """Both download entry points share DownloadsPage's existing queue and converter."""

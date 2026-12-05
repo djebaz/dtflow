@@ -63,7 +63,7 @@ class VersionOption:
     """One downloadable version of a card's model."""
 
     version: civitai.CivitaiVersion
-    family: str  # the converter family label
+    family: str  # mapped display group, or the unchanged provider label without converter support
     converter_supported: bool = True
 
     @property
@@ -96,7 +96,7 @@ class VersionOption:
 
 @dataclass(frozen=True, slots=True)
 class GalleryCard:
-    """One model with all known supported families and explicitly downloadable version/file choices."""
+    """One LoRA model with family/support metadata and explicitly downloadable version/file choices."""
 
     model_id: int
     version_id: int
@@ -109,7 +109,7 @@ class GalleryCard:
     size_bytes: int | None
     base_model: str | None
     family: str  # family of the representative version
-    families: tuple[str, ...]  # all supported families across listed versions, in first-seen order
+    families: tuple[str, ...]  # display groups/provider labels across retained versions, in first-seen order
     nsfw_level: int  # the cover image's level (1 = general audience)
     availability: str | None
     trained_words: tuple[str, ...]
@@ -194,7 +194,7 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
 class GalleryPage:
     cards: tuple[GalleryCard, ...]
     next_cursor: str | None
-    skipped: int  # results left out (a family not supported, or no usable file)
+    skipped: int  # non-LoRA/malformed results or cards outside the explicit family filter
     withheld_note: bool  # mature content looks withheld for this region
 
 
@@ -291,7 +291,7 @@ def _resolve(model: dict, version: dict, model_id: int, version_id: int) -> civi
 
 
 def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCard | None:
-    """Keep every returned LoRA version, even without converter support; filter cards, not their versions."""
+    """Keep unsupported versions in All or browse-only selections; supported-only retains its original projection."""
     versions = [v for v in model.get("modelVersions") or [] if isinstance(v, dict)]
     model_id = model.get("id")
     if not versions or not isinstance(model_id, int) or model.get("type") != civitai.LORA_TYPE:
@@ -301,17 +301,22 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
     families: list[str] = []
     badges: list[tuple[str, bool]] = []
     family_keys: set[str] = set()
+    selected = {family} if isinstance(family, str) else set(family or ())
+    include_unsupported = family == ALL_FAMILIES or any(key.startswith("civitai:") for key in selected)
     problem: str | None = None
     for candidate in versions:
         candidate_id = candidate.get("id")
         candidate_spec = family_for_label("civitai", candidate.get("baseModel"))
         if not isinstance(candidate_id, int):
             continue
+        if candidate_spec is None and not include_unsupported:
+            continue
         raw_label = civitai._text(candidate.get("baseModel"), MAX_PROVIDER_LABEL)
         family_keys.add(provider_family_key("civitai", raw_label))
         label = (
             candidate_spec.label + (" (experimental)" if candidate_spec.experimental else "")
-            if candidate_spec else raw_label or "Unknown base"
+            if candidate_spec
+            else raw_label or "Unknown base"
         )
         badge = (label, candidate_spec is not None)
         if badge not in badges:
@@ -335,7 +340,6 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
                 options.append(VersionOption(resolved, label, candidate_spec is not None))
             except civitai.CivitaiError as exc:
                 problem = problem or str(exc)
-    selected = {family} if isinstance(family, str) else set(family or ())
     if not selected:
         selected = {spec.key for spec in supported_families()}
     if shown is None or (family != ALL_FAMILIES and selected.isdisjoint(family_keys)):
@@ -445,7 +449,7 @@ class GallerySearch:
         query: str,
         tags: tuple[str, ...],
         sort: str,
-        family: tuple[str, ...],
+        family: str | tuple[str, ...],
         period: str | None,
         *,
         keyword_tag_mode: str = "and",

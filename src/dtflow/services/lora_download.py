@@ -1,6 +1,7 @@
 """Download a LoRA from a provider, convert it for Draw Things, and retain the result (#463, epic #327).
 
-Qt-free. One explicit call does: refuse an unsupported family (before any bytes), download and verify, convert with
+Qt-free. Desktop acquisition registers every verified download, retaining unsupported families without conversion.
+The conversion-oriented CLI helper still refuses unsupported families before fetching bytes. Supported sources use
 the existing Prepare converter path, keep provenance, and permanently delete the downloaded ``.safetensors`` only
 after the converted ``.ckpt`` is retained and verified. It never uploads to DT+ and never starts generation; Prepare
 stays an explicit user action on the converted file.
@@ -56,7 +57,7 @@ FORMAT = "F16"  # the converter's only output for a .safetensors source; the use
 
 @dataclass(frozen=True, slots=True)
 class AcquiredLora:
-    """Outcome of one download and conversion. ``converted``: the ``.ckpt`` is retained; otherwise the source is kept."""
+    """Acquisition outcome: converted checkpoint, refused conversion, or successful raw download only."""
 
     state: State
     version: civitai.CivitaiVersion
@@ -135,7 +136,7 @@ async def convert_downloaded(
     progress: Callable[[ConversionProgress], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> AcquiredLora:
-    """Convert an already downloaded source with the family its Civitai label maps to."""
+    """Register verified source bytes, then convert only when the exact provider label has a converter binding."""
     civitai.validate_download(version)
     family = family_for_label(version.provider, version.base_model)
     words = default_trigger_words(version)
@@ -151,11 +152,12 @@ async def convert_downloaded(
                 f"{version.provider} base model label {version.base_model!r} in families.json" if family else ""
             ),
         ),
+        download_only=family is None,
     )
 
-    await mark_downloaded(state, downloaded.sha256, conversion_unsupported=family is None)
     if family is None:
         return AcquiredLora("downloaded", version, None, downloaded, "Conversion unsupported", trigger_words=words)
+    await mark_downloaded(state, downloaded.sha256)
     if cancel is not None and cancel.is_set():
         raise ConversionCancelled("Conversion cancelled; downloaded file kept.")
     note = await asyncio.to_thread(_detector_note, downloaded.path, family)

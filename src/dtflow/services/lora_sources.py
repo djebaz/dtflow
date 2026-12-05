@@ -88,22 +88,17 @@ def civitai_record(
     )
 
 
-async def register_source(state: Path, record: SourceRecord) -> None:
+async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> None:
     """Persist provenance for a verified download (refreshes an existing row without losing a user correction)."""
-    await _scoped(Path(state), lambda registry: registry.record_source(record))
+    await _scoped(Path(state), lambda registry: registry.record_source(record, download_only=download_only))
     diagnostic_event(log, "lora_source.registered", data={"provider": record.provider})
 
 
-async def mark_downloaded(state: Path, sha256: str, *, conversion_unsupported: bool = False) -> None:
+async def mark_downloaded(state: Path, sha256: str) -> None:
     """The file is on disk again (a re-download after its source was deleted): back to "downloaded", file present."""
     await _scoped(
         Path(state),
-        lambda registry: registry.update_source(
-            sha256,
-            state="downloaded",
-            detail="conversion_unsupported" if conversion_unsupported else "",
-            file_state=FILE_PRESENT,
-        ),
+        lambda registry: registry.update_source(sha256, state="downloaded", detail="", file_state=FILE_PRESENT),
     )
 
 

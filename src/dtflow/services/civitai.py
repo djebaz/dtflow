@@ -671,8 +671,8 @@ def _check_header(head: bytes) -> None:
 def supported_family(version: CivitaiVersion):
     """The converter family of the version's base-model label, or ``CivitaiUnsupportedFamily``.
 
-    The one gate for every caller (CLI, Downloads view, queue): it needs no network and runs before any bytes are
-    fetched. The label comes from Civitai's own ``baseModel``; nothing is guessed from filenames or tags."""
+    Conversion-only gate (including the conversion-oriented CLI), not raw download eligibility.
+    The label comes from Civitai's own ``baseModel``; nothing is guessed from filenames or tags."""
     from dtflow.services.lora_convert.registry import family_for_label
 
     spec = family_for_label(version.provider, version.base_model)
@@ -691,13 +691,17 @@ def validate_download(version: CivitaiVersion) -> None:
         raise CivitaiError("Only Civitai LoRAs can be downloaded here.")
     if not version.file.name.lower().endswith(".safetensors"):
         raise CivitaiError("Only .safetensors LoRA files can be downloaded here.")
-    parts = urlsplit(version.file.download_url)
+    try:
+        parts = urlsplit(version.file.download_url)
+        port = parts.port
+    except ValueError as exc:
+        raise CivitaiError("The Civitai download address is invalid.") from exc
     if (
         parts.scheme != "https"
         or parts.hostname != HOST
         or parts.username
         or parts.password
-        or parts.port not in (None, 443)
+        or port not in (None, 443)
         or parts.path != f"/api/download/models/{version.version_id}"
         or "token" in parse_qs(parts.query)
     ):

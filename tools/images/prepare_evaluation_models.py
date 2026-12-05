@@ -4,6 +4,7 @@ TinyCLIP splitting needs only ONNX. OpenVision export needs a modern CPU or
 GPU-capable machine with PyTorch; run the documented isolated uv command.
 No saved DTFlow image or rating is read or written by this tool.
 """
+
 import argparse
 import hashlib
 import json
@@ -32,11 +33,15 @@ TINY_VARIANTS = {
     TINY_FP32: (TINY_REPO, TINY_REVISION, "onnx/model.onnx", "fp32"),
     TINY40: (
         "onnx-community/TinyCLIP-ViT-40M-32-Text-19M-LAION400M-ONNX",
-        "737108a175dc6c043d9e64cf738baa91a272f7cb", "onnx/model_int8.onnx", "upstream_int8",
+        "737108a175dc6c043d9e64cf738baa91a272f7cb",
+        "onnx/model_int8.onnx",
+        "upstream_int8",
     ),
     TINY39: (
         "onnx-community/TinyCLIP-ViT-39M-16-Text-19M-YFCC15M-ONNX",
-        "3db5c5bb7947742868eaa7aa12ea4649f9d4f082", "onnx/model_int8.onnx", "upstream_int8",
+        "3db5c5bb7947742868eaa7aa12ea4649f9d4f082",
+        "onnx/model_int8.onnx",
+        "upstream_int8",
     ),
 }
 SPLIT_ASSETS = ("tokenizer.json", "vision_model.onnx", "text_model.onnx")
@@ -77,8 +82,7 @@ def prepared_assets(model):
         if record["model"] != model or record["format"] != 1:
             return None
         paths = {name: directory / name for name in SPLIT_ASSETS}
-        if all(path.is_file() and digest(path) == record["assets"][name]
-               for name, path in paths.items()):
+        if all(path.is_file() and digest(path) == record["assets"][name] for name, path in paths.items()):
             return paths
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -88,8 +92,9 @@ def prepared_assets(model):
 def publish(model, staging, provenance):
     """Publish prepared files and a manifest last, retaining source provenance."""
     directory = MODELS_DIR / model
-    record = dict(format=1, model=model, provenance=provenance,
-                  assets={name: digest(staging / name) for name in SPLIT_ASSETS})
+    record = dict(
+        format=1, model=model, provenance=provenance, assets={name: digest(staging / name) for name in SPLIT_ASSETS}
+    )
     for name in SPLIT_ASSETS:
         (staging / name).replace(directory / name)
     manifest = staging / "manifest.json"
@@ -141,14 +146,26 @@ def prepare_tiny(variant=TINY):
         raise ValueError("Unexpected additional TinyCLIP input.")
     with tempfile.TemporaryDirectory(dir=directory) as folder:
         staging = Path(folder)
-        for name, ins, out in (("vision_model.onnx", ["pixel_values"], "image_embeds"),
-                               ("text_model.onnx", text_inputs, "text_embeds")):
+        for name, ins, out in (
+            ("vision_model.onnx", ["pixel_values"], "image_embeds"),
+            ("text_model.onnx", text_inputs, "text_embeds"),
+        ):
             onnx.utils.extract_model(str(graph), str(staging / name), ins, [out])
         shutil.copyfile(tokenizer, staging / "tokenizer.json")
-        publish(variant, staging, dict(repo=repo, revision=revision, source_asset=graph_name,
-                                       source_sha256=digest(graph), tokenizer_sha256=digest(tokenizer),
-                                       processor_sha256=digest(processor),
-                                       onnx=onnx.__version__, precision=precision))
+        publish(
+            variant,
+            staging,
+            dict(
+                repo=repo,
+                revision=revision,
+                source_asset=graph_name,
+                source_sha256=digest(graph),
+                tokenizer_sha256=digest(tokenizer),
+                processor_sha256=digest(processor),
+                onnx=onnx.__version__,
+                precision=precision,
+            ),
+        )
 
 
 def prepare_openvision():
@@ -207,18 +224,41 @@ def prepare_openvision():
         ):
             fp32 = staging / ("fp32_" + name)
             with torch.no_grad():
-                torch.onnx.export(wrapper, (example,), str(fp32), input_names=[input_name],
-                                  output_names=[output_name], opset_version=17, dynamo=False)
-            quantize_dynamic(str(fp32), str(staging / name), weight_type=QuantType.QInt8,
-                             op_types_to_quantize=["MatMul", "Gemm"],
-                             extra_options={"MatMulConstBOnly": True})
+                torch.onnx.export(
+                    wrapper,
+                    (example,),
+                    str(fp32),
+                    input_names=[input_name],
+                    output_names=[output_name],
+                    opset_version=17,
+                    dynamo=False,
+                )
+            quantize_dynamic(
+                str(fp32),
+                str(staging / name),
+                weight_type=QuantType.QInt8,
+                op_types_to_quantize=["MatMul", "Gemm"],
+                extra_options={"MatMulConstBOnly": True},
+            )
             onnx.checker.check_model(str(staging / name))
-        publish(OV, staging, dict(repo=OV_REPO, revision=OV_REVISION,
-                                  checkpoint_sha256=digest(checkpoint), config_sha256=digest(config_path),
-                                  vocabulary_repo=OV_VOCAB_REPO, vocabulary_revision="main",
-                                  vocabulary_sha256=digest(vocab), onnx=onnx.__version__,
-                                  onnxruntime=onnxruntime.__version__, torch=torch.__version__,
-                                  open_clip=getattr(open_clip, "__version__", "unknown"), precision="dynamic_int8_matmul"))
+        publish(
+            OV,
+            staging,
+            dict(
+                repo=OV_REPO,
+                revision=OV_REVISION,
+                checkpoint_sha256=digest(checkpoint),
+                config_sha256=digest(config_path),
+                vocabulary_repo=OV_VOCAB_REPO,
+                vocabulary_revision="main",
+                vocabulary_sha256=digest(vocab),
+                onnx=onnx.__version__,
+                onnxruntime=onnxruntime.__version__,
+                torch=torch.__version__,
+                open_clip=getattr(open_clip, "__version__", "unknown"),
+                precision="dynamic_int8_matmul",
+            ),
+        )
 
 
 def main():

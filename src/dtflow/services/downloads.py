@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -22,7 +24,7 @@ from dtflow.services import civitai
 from dtflow.services.lora_convert.errors import ConversionCancelled
 from dtflow.services.lora_convert.registry import FamilySpec
 from dtflow.services.lora_download import convert_downloaded
-from dtflow.services.lora_sources import list_sources, remove_source, sweep_orphans
+from dtflow.services.lora_sources import get_source, list_sources, remove_source, sweep_orphans
 from dtflow.services.lora_store import LoraStore
 from dtflow.services.lora_naming import LoraPrepareMetadata
 
@@ -53,7 +55,7 @@ SPEED_WINDOW = 0.5  # seconds between two speed samples
 
 @dataclass(frozen=True, slots=True)
 class ResolvedEntry:
-    """One reviewed line. ``version`` and ``family`` both set and no ``problem``: Download is allowed."""
+    """A reviewed downloadable file may have no converter family. Problems block downloading, not classification."""
 
     label: str  # shown when there is no version (a line that failed), never the pasted text
     version: civitai.CivitaiVersion | None = None
@@ -186,7 +188,9 @@ def item_for(entry: ResolvedEntry) -> DownloadItem:
     return DownloadItem(
         entry.label,
         (version.version_id, version.file.id),
-        (family.label + (", experimental" if family.experimental else "")) if family else version.base_model or "Unknown",
+        (family.label + (", experimental" if family.experimental else ""))
+        if family
+        else version.base_model or "Unknown",
         version,
         version_id=version.version_id,
         model_id=version.model_id,
@@ -272,7 +276,7 @@ def reresolve(item: DownloadItem, token: str | None) -> ResolvedEntry:
 
 
 async def remove_item(state: Path, item: DownloadItem) -> bool:
-    """Remove a kept (not convertible or interrupted) source: its file and its row, permanently."""
+    """Remove an explicitly selected retained source: its file and its row, permanently."""
     if item.source_sha:
         return await remove_source(state, item.source_sha)
     return True
@@ -284,6 +288,27 @@ async def retained_path(state: Path, item: DownloadItem) -> Path | None:
         return None
     found = await asyncio.to_thread(LoraStore(state).find, item.converted_sha, item.converted_size)
     return None if found is None else found.path
+
+
+async def source_path(state: Path, item: DownloadItem) -> Path | None:
+    """An explicitly retained, ordinary source file for external conversion; never a provider URL."""
+    if not item.source_sha or re.fullmatch(r"[0-9a-f]{64}", item.source_sha) is None:
+        return None
+    row = await get_source(state, item.source_sha)
+    if row is None or row.get("file_state") != "present":
+        return None
+    folder = civitai.sources_dir(state)
+    path = folder / f"{item.source_sha}.safetensors"
+    try:
+        for candidate in (folder, path):
+            info = candidate.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                return None
+        if not stat.S_ISREG(info.st_mode) or info.st_size != row["size"]:
+            return None
+    except OSError:
+        return None
+    return path
 
 
 # ------------------------------------------------------------------------------------------------------- running

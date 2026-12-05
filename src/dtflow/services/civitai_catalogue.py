@@ -8,10 +8,10 @@ import uuid
 from pathlib import Path
 
 from dtflow.persistence.cache_coordination import cache_access, category_path, check_path
+from dtflow.persistence.inventory_cache import CACHE_VERSION
 from dtflow.services import civitai
 from dtflow.services.lora_convert.registry import MAX_PROVIDER_FAMILIES, MAX_PROVIDER_LABEL
 
-CACHE_VERSION = 1
 MAX_BYTES = 256 * 1024
 FALLBACK = Path(__file__).with_name("lora_convert") / "data" / "civitai_base_models.json"
 
