@@ -690,9 +690,7 @@ class DownloadsPage(QObject):
                     if item.source_sha and other.source_sha == item.source_sha and other.state == engine.CONVERTED:
                         other.source_kept = False
                         other.detail = "Source file deleted"
-                self.items = [
-                    other for other in self.items if other is not item or other.state == engine.CONVERTED
-                ]
+                self.items = [other for other in self.items if other is not item or other.state == engine.CONVERTED]
             self._render(force=True)
 
         self._runner.submit(work(), done)
