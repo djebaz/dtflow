@@ -262,6 +262,7 @@ async def load_items(state: Path) -> list[DownloadItem]:
         rows = await list_sources(state)
     except (ValidationError, OSError):
         return []
+
     def restore() -> list[DownloadItem]:
         items = []
         for row in reversed(rows):

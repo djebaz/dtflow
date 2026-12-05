@@ -1072,9 +1072,7 @@ class GalleryTab(QObject):
             self._catalogue_labels = labels
         else:
             self._observed_family_labels = tuple(dict.fromkeys((*self._observed_family_labels, *labels)))
-        selected = tuple(
-            key.removeprefix("civitai:") for key in self._selected_families if key.startswith("civitai:")
-        )
+        selected = tuple(key.removeprefix("civitai:") for key in self._selected_families if key.startswith("civitai:"))
         choices = gallery.family_choices((*self._catalogue_labels, *self._observed_family_labels, *selected))
         if choices == self._family_choices:
             return
