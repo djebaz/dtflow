@@ -4,6 +4,8 @@ Issue #459, child of epic #327. Date: 2026-11-15. Mockups: [`devdocs/mockups/civ
 
 This note settles only what the other children (#460, #464, #462, #463, #465, #466, #468, #469) depend on. Every decision below was made by the owner on 2026-11-15 unless marked otherwise. Contract points are marked **documented** (stated by Civitai's developer pages), **observed** (seen in a live request on the date given) or **untested** (needs the owner's real token; listed as steps for #462).
 
+**Supersession note (2026-12-05, #670 / PR #671):** This is the historical 2026-11-15 design record. Its supported-only catalogue/download restrictions and ActiveBaseModel-based inventory are superseded by the [current family compatibility and browsing contract](../architecture/lora-convert.md#civitai-family-compatibility-and-browsing-670) and [desktop Downloads guide](../guides/desktop.md#downloads-and-auto-prepare-477-479-670). The current desktop uses BaseModel, separates browsing groups from converter bindings, retains unsupported raw downloads and limits Auto-prepare to eligible successful conversions. The CLI remains conversion-oriented. Historical decisions, observations and acceptance evidence below are preserved.
+
 ## 1. Storage
 
 - `assets.sqlite3` is at `SCHEMA_VERSION = 6`; `_check_version` refuses any other `user_version`, with no migration (the owner resets `.dtflow` by hand, as in #370). It also holds DT+ receipts and `lora_records`.
