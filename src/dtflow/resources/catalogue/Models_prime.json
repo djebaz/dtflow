@@ -56,6 +56,49 @@
     ]
   },
   {
+    "file": "counterfeit_v3.0_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
+    "file": "counterfeit_v3.0_q6p_q8p.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
+    "file": "cyberrealistic_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i",
+      "i2i"
+    ]
+  },
+  {
+    "file": "deliberate_v2_q6p_q8p.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
+    "file": "dreamshaper_v8_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
+    "file": "dreamshaper_v8_q6p_q8p.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
     "file": "flux_1_canny_dev_q5p.ckpt",
     "base_model": "flux_1",
     "modes": [
@@ -388,6 +431,13 @@
     ]
   },
   {
+    "file": "juggernaut_reborn_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
     "file": "juggernaut_reborn_q6p_q8p.ckpt",
     "base_model": "sd_1",
     "modes": [
@@ -593,6 +643,20 @@
     "modes": [
       "t2v",
       "i2v"
+    ]
+  },
+  {
+    "file": "majicmix_realistic_v7_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
+    "file": "majicmix_realistic_v7_q6p_q8p.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
     ]
   },
   {
@@ -898,8 +962,46 @@
     ]
   },
   {
+    "file": "realistic_vision_v5.1_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
+    "file": "realistic_vision_v5.1_q6p_q8p.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i"
+    ]
+  },
+  {
+    "file": "rev_animated_v1.22_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i",
+      "i2i"
+    ]
+  },
+  {
+    "file": "rev_animated_v1.22_q6p_q8p.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i",
+      "i2i"
+    ]
+  },
+  {
     "file": "schnellmode_v3.3_q8p.ckpt",
     "base_model": "flux_1",
+    "modes": [
+      "t2i",
+      "i2i"
+    ]
+  },
+  {
+    "file": "sd-v1.5.ckpt",
+    "base_model": "sd_1",
     "modes": [
       "t2i",
       "i2i"
@@ -982,6 +1084,21 @@
     "base_model": "sd3",
     "modes": [
       "t2i",
+      "i2i"
+    ]
+  },
+  {
+    "file": "sd_v1.5_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
+      "t2i",
+      "i2i"
+    ]
+  },
+  {
+    "file": "sd_v1.5_inpainting_f16.ckpt",
+    "base_model": "sd_1",
+    "modes": [
       "i2i"
     ]
   },
