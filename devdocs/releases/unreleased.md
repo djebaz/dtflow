@@ -10,6 +10,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- Add advisory model-specific SD 1.x suggestions for seven established checkpoints, shared across quantizations. Retain existing family defaults and CyberRealistic's prior derived-description eligibility. No new UI messages.
+
 - Downloads family filters distinguish Supported only, All and individual OR-combined choices. Blue and grey tags identify converter support, not Draw Things model compatibility. Auto-prepare applies only to eligible conversions and shows the eligible selection count.
 
 - Faster manual image rating shortcuts: 1–5 for Fidelity and 7/8/9 for Quality scores 1/3/5. All five Quality levels remain available with the mouse; 6 sets both ratings to 5/5 and 0 sets both to 1/5.
