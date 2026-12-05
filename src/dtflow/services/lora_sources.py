@@ -167,7 +167,7 @@ async def finish_conversion(state: Path, sha256: str, converted_sha256: str, ret
 
 
 async def remove_source(state: Path, sha256: str) -> bool:
-    """Remove a kept source (failed or refused conversion): permanently delete its file and its row."""
+    """Remove a kept source; preserve its row when it records a conversion."""
     path = sources_dir(Path(state)) / f"{sha256}.safetensors"
 
     async def action(registry: AssetRegistry) -> bool:
