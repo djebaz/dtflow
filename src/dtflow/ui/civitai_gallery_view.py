@@ -545,8 +545,8 @@ class GalleryTab(QObject):
                 else key
                 for key in preferences.get("families", ())
                 if key in supported_keys
-                or key.startswith("civitai:")
-                or (group := gallery.provider_browse_group("civitai", key)) is not None and key == group.key
+                or (key.startswith("civitai:") and len(key) > len("civitai:"))
+                or ((group := gallery.provider_browse_group("civitai", key)) is not None and key == group.key)
             )
         )
         if self._family_mode == "selected" and not self._selected_families:
