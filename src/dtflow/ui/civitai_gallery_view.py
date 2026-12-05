@@ -536,10 +536,16 @@ class GalleryTab(QObject):
         self._preferences_timer.timeout.connect(self._save_preferences)
         self._family_choices = gallery.family_choices()
         self._family_mode = preferences.get("family_mode", "supported")
+        supported_keys = {key for key, _ in self._family_choices}
+        # A previously browse-only label may now belong to a supported converter group.
         self._selected_families = tuple(
-            key
-            for key in preferences.get("families", ())
-            if key in {key for key, _ in self._family_choices} or key.startswith("civitai:")
+            dict.fromkeys(
+                gallery.provider_family_key("civitai", key.removeprefix("civitai:"))
+                if key.startswith("civitai:")
+                else key
+                for key in preferences.get("families", ())
+                if key in supported_keys or key.startswith("civitai:")
+            )
         )
         if self._family_mode == "selected" and not self._selected_families:
             self._family_mode = "supported"
