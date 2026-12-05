@@ -20,8 +20,8 @@ log = logging.getLogger(__name__)
 SORT_CHOICES = (
     ("A → Z", "name_asc", "Name, ascending"),
     ("Z → A", "name_desc", "Name, descending"),
-    ("Date ↓", "date_desc", "Date added, newest first"),
-    ("Date ↑", "date_asc", "Date added, oldest first"),
+    ("Date ↓", "date_desc", "Last successful preparation/update, newest first"),
+    ("Date ↑", "date_asc", "Last successful preparation/update, oldest first"),
 )
 
 
