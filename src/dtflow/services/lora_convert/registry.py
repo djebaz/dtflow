@@ -212,7 +212,9 @@ _CIVITAI_BROWSE_GROUPS = (
     ProviderFamily("civitai-group:sd35-large", "SD 3.5 Large", ("SD 3.5 Large", "SD 3.5 Large Turbo")),
     ProviderFamily("civitai-group:fibo2", "Fibo 2.0", ("Fibo 2.0", "Fibo 2.0 Turbo")),
     ProviderFamily("civitai-group:svd", "SVD", ("SVD", "SVD XT")),
-    ProviderFamily("civitai-group:wan21-i2v-14b", "Wan 2.1 I2V 14B", ("Wan Video 14B i2v 480p", "Wan Video 14B i2v 720p")),
+    ProviderFamily(
+        "civitai-group:wan21-i2v-14b", "Wan 2.1 I2V 14B", ("Wan Video 14B i2v 480p", "Wan Video 14B i2v 720p")
+    ),
 )
 
 
@@ -220,9 +222,7 @@ def provider_browse_group(provider: str, value: str | None) -> ProviderFamily | 
     """Find an explicitly grouped label or its stable browsing key."""
     if provider != "civitai":
         return None
-    return next(
-        (group for group in _CIVITAI_BROWSE_GROUPS if value == group.key or value in group.labels), None
-    )
+    return next((group for group in _CIVITAI_BROWSE_GROUPS if value == group.key or value in group.labels), None)
 
 
 def provider_family_key(provider: str, label: str | None) -> str:
