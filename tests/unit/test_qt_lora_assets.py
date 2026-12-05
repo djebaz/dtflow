@@ -285,7 +285,7 @@ def test_overlapping_downloads_convert_and_auto_prepare(window, cloud, qtbot, tm
                 trained_words_state="missing",
                 availability=None,
                 file=civitai.CivitaiFile(
-                    number, f"{name}.safetensors", None, None, True, "https://civitai.com/fixture"
+                    number, f"{name}.safetensors", None, None, True, f"https://civitai.com/api/download/models/{number}"
                 ),
             )
         )
