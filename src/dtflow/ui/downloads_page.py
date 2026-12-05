@@ -687,12 +687,11 @@ class DownloadsPage(QObject):
                 item.detail = str(failure) or "The file could not be removed."
             else:
                 for other in self.items:
-                    if other.source_sha == item.source_sha and other.state == engine.CONVERTED:
+                    if item.source_sha and other.source_sha == item.source_sha and other.state == engine.CONVERTED:
                         other.source_kept = False
                         other.detail = "Source file deleted"
                 self.items = [
-                    other for other in self.items
-                    if other is not item or other.state == engine.CONVERTED
+                    other for other in self.items if other is not item or other.state == engine.CONVERTED
                 ]
             self._render(force=True)
 
@@ -813,7 +812,7 @@ class DownloadsPage(QObject):
             look = "error"
         elif item.state == engine.DOWNLOADING:
             look = ""
-        if item.state == engine.CONVERTED and not cloud and not item.auto_prepare_status:
+        if item.state == engine.CONVERTED and not cloud and not item.auto_prepare_status and not item.source_kept:
             text = engine.PREPARE_NEEDS_CLOUD
         bar.setVisible(item.state == engine.DOWNLOADING)
         if item.state == engine.DOWNLOADING:
@@ -916,8 +915,11 @@ class DownloadsPage(QObject):
                 tip="Open the retained safetensors source folder for external conversion.",
             )
             button("Copy path", lambda row: self.open_source(row, copy=True), tip="Copy the retained source file path.")
-            button("Remove source" if state == engine.CONVERTED else "Remove", self.remove,
-                   tip="Permanently delete the kept source file.")
+            button(
+                "Remove source" if state == engine.CONVERTED else "Remove",
+                self.remove,
+                tip="Permanently delete the kept source file.",
+            )
         elif state == engine.NOT_CONVERTIBLE:
             button("Remove", self.remove, tip="Permanently delete the kept file.")
         elif state == engine.FAILED and ("removed" in text or "not found" in text or "no longer" in text):
