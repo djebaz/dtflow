@@ -1034,6 +1034,7 @@ class MainWindow:
             "models": models,
             "loras": choices.get("loras", {}),
             "lora_families": choices.get("lora_families", {}),
+            "lora_added_dates": choices.get("lora_added_dates", {}),
             "listed_loras": self.generation._catalogue.dt_plus_lora_names(),
             "lora_versions": choices.get("lora_versions", {}),
             "model_versions": {model: checkpoint_picker_versions(model, snapshot) for model in models},
