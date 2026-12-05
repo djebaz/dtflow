@@ -446,7 +446,7 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
         model_name=_text(model.get("name")) or "",
         version_name=_text(version.get("name")) or "",
         creator=_text(creator.get("username"), 80) if isinstance(creator, dict) else None,
-        base_model=_text(version.get("baseModel"), 80),
+        base_model=_text(version.get("baseModel"), 200),
         model_type=model_type,
         permissions=_permissions(model),
         tags=tags,
@@ -685,6 +685,25 @@ def supported_family(version: CivitaiVersion):
     return spec
 
 
+def validate_download(version: CivitaiVersion) -> None:
+    """Download eligibility is independent of converter support; LoRA and file boundaries remain strict."""
+    if version.provider != "civitai" or version.model_type != LORA_TYPE:
+        raise CivitaiError("Only Civitai LoRAs can be downloaded here.")
+    if not version.file.name.lower().endswith(".safetensors"):
+        raise CivitaiError("Only .safetensors LoRA files can be downloaded here.")
+    parts = urlsplit(version.file.download_url)
+    if (
+        parts.scheme != "https"
+        or parts.hostname != HOST
+        or parts.username
+        or parts.password
+        or parts.port not in (None, 443)
+        or parts.path != f"/api/download/models/{version.version_id}"
+        or "token" in parse_qs(parts.query)
+    ):
+        raise CivitaiError("The download address does not match this Civitai version.")
+
+
 def download(
     version: CivitaiVersion,
     state: Path,
@@ -698,7 +717,7 @@ def download(
     """Download the resolved file. Publishes only after complete streaming, size and header checks and a measured
     SHA-256 that matches the published one; on any failure the staging file is removed. One automatic retry, for
     connectivity/timeout failures only. A file already stored under the published hash is reused untouched."""
-    supported_family(version)  # before any file or network access
+    validate_download(version)
     token = _valid_token(token)
     file = version.file
     directory = sources_dir(state)
@@ -785,7 +804,7 @@ class DownloadManager:
         token: str | None,
         on_progress: Callable[[DownloadProgress], None] | None = None,
     ) -> DownloadHandle:
-        supported_family(version)
+        validate_download(version)
         key = (version.version_id, version.file.id)
         with self._lock:
             current = self._handles.get(key)

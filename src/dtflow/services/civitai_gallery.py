@@ -2,9 +2,8 @@
 
 Qt-free and blocking: call from a worker thread. Design: ``devdocs/plans/2026-11-15-civitai-downloads-design.md``.
 
-- The listing is ``GET /api/v1/models`` with ``types=LORA`` and ``baseModels`` set to the Civitai aliases of the
-  global supported-families file, so unsupported entries are not requested; every result is checked against the same
-  file again. Paging uses the cursor (``page`` is not used). NSFW is always requested. No token is sent for listing.
+- The listing is ``GET /api/v1/models`` with ``types=LORA``; converter support, unrestricted browsing and explicit
+  provider-family selections are separate filters. Paging uses the cursor, and NSFW is always requested.
 - A card keeps only bounded fields the API returned. Thumbnails live in a small in-memory LRU and are never written to
   disk; only ``https`` addresses on ``civitai.com`` and its subdomains are fetched, without credentials.
 """
@@ -20,7 +19,16 @@ from urllib.parse import quote, urljoin, urlsplit
 import httpx
 
 from dtflow.services import civitai
-from dtflow.services.lora_convert.registry import family_for_label, provider_labels, supported_families
+from dtflow.services.lora_convert.registry import (
+    MAX_PROVIDER_LABEL,
+    family_for_label,
+    provider_families,
+    provider_family_key,
+    provider_labels,
+    supported_families,
+)
+
+ALL_FAMILIES = "__all__"
 
 PAGE_SIZE = 100  # owner-selected cursor batch size; the view appends results as you scroll
 SORTS = (
@@ -56,6 +64,11 @@ class VersionOption:
 
     version: civitai.CivitaiVersion
     family: str  # the converter family label
+    converter_supported: bool = True
+
+    @property
+    def support_text(self) -> str:
+        return "DTFlow conversion supported" if self.converter_supported else "Conversion unsupported · download only"
 
     @property
     def key(self) -> tuple[int, int | None]:
@@ -72,6 +85,7 @@ class VersionOption:
                 self.version.version_name or "Version",
                 self.version.base_model or "Unknown base",
                 self.family,
+                self.support_text,
                 f"ID {self.version.version_id}",
                 self.version.file.name,
                 text,
@@ -105,6 +119,7 @@ class GalleryCard:
     version: civitai.CivitaiVersion | None  # None: not downloadable here, see ``problem``
     problem: str | None = None
     options: tuple[VersionOption, ...] = ()
+    family_badges: tuple[tuple[str, bool], ...] = ()  # (display label, converter support), independent of card colour
 
     @property
     def key(self) -> tuple[int, int | None]:
@@ -136,9 +151,9 @@ class GalleryCard:
         if self.published:
             lines.append(f"Published {self.published}")
         if self.options:
-            lines.append(f"{len(self.options)} supported version/file choices: Download lets you choose.")
-        if self.families:
-            lines.append("Supported families: " + ", ".join(self.families))
+            lines.append(f"{len(self.options)} version/file choices: Download lets you choose.")
+        for label, supported in self.family_badges:
+            lines.append(f"{label}: DTFlow conversion {'supported' if supported else 'unsupported (download only)'}")
         if self.problem:
             lines.append(self.problem)
         return "\n".join(lines)
@@ -160,6 +175,7 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
         primary,
         options=tuple(options.values()),
         families=tuple(dict.fromkeys((*existing.families, *incoming.families))),
+        family_badges=tuple(dict.fromkeys((*existing.family_badges, *incoming.family_badges))),
         tags=tuple(dict.fromkeys((*existing.tags, *incoming.tags)))[:24],
         trained_words=tuple(dict.fromkeys((*existing.trained_words, *incoming.trained_words)))[:16],
         cover_url=cover.cover_url,
@@ -182,9 +198,30 @@ class GalleryPage:
     withheld_note: bool  # mature content looks withheld for this region
 
 
-def family_choices() -> tuple[tuple[str, str], ...]:
-    """(key, label) of every family that has Civitai labels, in file order, for the gallery's family filter."""
-    return tuple((spec.key, spec.label) for spec in supported_families() if spec.aliases.get("civitai"))
+def family_choices(labels: tuple[str, ...] = ()) -> tuple[tuple[str, str], ...]:
+    """Supported groups first, followed by exact browse-only provider labels."""
+    return tuple((choice.key, choice.label) for choice in provider_families("civitai", labels))
+
+
+def filter_labels(family: str | tuple[str, ...] | None) -> tuple[str, ...]:
+    if family == ALL_FAMILIES:
+        return ()
+    selected = (family,) if isinstance(family, str) else family or ()
+    if not selected:
+        return provider_labels("civitai")
+    known = {spec.key: spec for spec in supported_families()}
+    labels: list[str] = []
+    for key in selected:
+        if key in known:
+            labels.extend(known[key].aliases.get("civitai", ()))
+        elif key.startswith("civitai:"):
+            label = key.removeprefix("civitai:")
+            if not 0 < len(label) <= MAX_PROVIDER_LABEL or any(ord(char) < 32 for char in label):
+                raise ValueError("Invalid Civitai family filter.")
+            labels.append(label)
+        else:
+            raise ValueError("Unknown Civitai family filter.")
+    return tuple(dict.fromkeys(labels))
 
 
 def listing_query(
@@ -197,14 +234,8 @@ def listing_query(
     period: str | None = None,
     tag: str | None = None,
 ) -> str:
-    """Request supported LoRA models with optional text and tag constraints and cursor paging."""
-    labels = provider_labels("civitai")
-    selected = {family} if isinstance(family, str) else set(family or ())
-    if selected:
-        chosen = [spec for spec in supported_families() if spec.key in selected]
-        if not chosen:
-            raise ValueError("Unknown Civitai family filter.")
-        labels = tuple(label for spec in chosen for label in spec.aliases.get("civitai", ()))
+    """Request LoRAs with optional exact, OR-combined family labels; All has no baseModels restriction."""
+    labels = filter_labels(family)
     sort = sort if sort in SORTS else SORTS[0]
     parts = [("types", "LORA"), ("nsfw", "true"), ("limit", str(max(1, min(limit, 100))))]
     parts.append(("sort", sort))
@@ -260,27 +291,35 @@ def _resolve(model: dict, version: dict, model_id: int, version_id: int) -> civi
 
 
 def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCard | None:
-    """One Civitai model, with explicit options for every listed supported version and safetensors file."""
+    """Keep every returned LoRA version, even without converter support; filter cards, not their versions."""
     versions = [v for v in model.get("modelVersions") or [] if isinstance(v, dict)]
     model_id = model.get("id")
     if not versions or not isinstance(model_id, int) or model.get("type") != civitai.LORA_TYPE:
         return None
-    shown: tuple[dict, int, object] | None = None
+    shown: tuple[dict, int] | None = None
     options: list[VersionOption] = []
     families: list[str] = []
+    badges: list[tuple[str, bool]] = []
     family_keys: set[str] = set()
     problem: str | None = None
     for candidate in versions:
         candidate_id = candidate.get("id")
         candidate_spec = family_for_label("civitai", candidate.get("baseModel"))
-        if candidate_spec is None or not isinstance(candidate_id, int):
+        if not isinstance(candidate_id, int):
             continue
-        family_keys.add(candidate_spec.key)
-        label = candidate_spec.label + (" (experimental)" if candidate_spec.experimental else "")
+        raw_label = civitai._text(candidate.get("baseModel"), MAX_PROVIDER_LABEL)
+        family_keys.add(provider_family_key("civitai", raw_label))
+        label = (
+            candidate_spec.label + (" (experimental)" if candidate_spec.experimental else "")
+            if candidate_spec else raw_label or "Unknown base"
+        )
+        badge = (label, candidate_spec is not None)
+        if badge not in badges:
+            badges.append(badge)
         if label not in families:
             families.append(label)
         if shown is None:
-            shown = (candidate, candidate_id, candidate_spec)
+            shown = (candidate, candidate_id)
         safetensors = [
             f
             for f in (candidate.get("files") or [])
@@ -289,23 +328,22 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
             and str(f.get("name", "")).lower().endswith(".safetensors")
         ]
         if not safetensors:
-            problem = problem or "A supported version has no .safetensors file."
+            problem = problem or "No downloadable .safetensors file is listed."
         for file in safetensors:
             try:
                 resolved = civitai.normalise(model, candidate, model_id, candidate_id, file["id"])
-                options.append(VersionOption(resolved, label))
+                options.append(VersionOption(resolved, label, candidate_spec is not None))
             except civitai.CivitaiError as exc:
                 problem = problem or str(exc)
     selected = {family} if isinstance(family, str) else set(family or ())
-    if shown is None or (selected and selected.isdisjoint(family_keys)):
+    if not selected:
+        selected = {spec.key for spec in supported_families()}
+    if shown is None or (family != ALL_FAMILIES and selected.isdisjoint(family_keys)):
         return None
-    version, version_id, spec = shown
+    version, version_id = shown
     if options:
         version_id = options[0].version.version_id
         version = next(v for v in versions if v.get("id") == version_id)
-        matched_spec = family_for_label("civitai", version.get("baseModel"))
-        if matched_spec is not None:
-            spec = matched_spec
         problem = None
     resolved = options[0].version if options else None
     cover, level = _cover(version)
@@ -325,8 +363,8 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         thumbs_up=_stat(stats, "thumbsUpCount"),
         thumbs_down=_stat(stats, "thumbsDownCount"),
         size_bytes=size,
-        base_model=civitai._text(version.get("baseModel"), 80),
-        family=spec.label + (" (experimental)" if spec.experimental else ""),
+        base_model=civitai._text(version.get("baseModel"), MAX_PROVIDER_LABEL),
+        family=options[0].family if options else badges[0][0],
         families=tuple(families),
         nsfw_level=level,
         availability=civitai._text(version.get("availability"), 40),
@@ -339,6 +377,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         version=resolved,
         problem=problem,
         options=tuple(options),
+        family_badges=tuple(badges),
     )
 
 

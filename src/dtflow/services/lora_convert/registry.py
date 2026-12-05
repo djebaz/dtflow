@@ -186,3 +186,38 @@ def family_for_label(provider: str, label: str | None) -> FamilySpec | None:
 def provider_labels(provider: str) -> tuple[str, ...]:
     """Every label of ``provider`` that maps to a supported family, in file order (for a gallery's exact filter)."""
     return tuple(label for spec in supported_families() for label in spec.aliases.get(provider, ()))
+
+
+MAX_PROVIDER_LABEL = 200
+MAX_PROVIDER_FAMILIES = 512
+
+
+def provider_family_key(provider: str, label: str | None) -> str:
+    """A converter key when mapped, otherwise an exact, provider-scoped browse identity."""
+    spec = family_for_label(provider, label)
+    return spec.key if spec else f"{provider}:{label or ''}"
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderFamily:
+    """Discovery metadata, not a converter specification or a promise of conversion."""
+
+    key: str
+    label: str
+    labels: tuple[str, ...]
+    converter: FamilySpec | None = None
+
+
+def provider_families(provider: str, labels: tuple[str, ...]) -> tuple[ProviderFamily, ...]:
+    """Reuse the authoritative alias map; unfamiliar labels remain selectable without runners."""
+    supported = tuple(
+        ProviderFamily(spec.key, spec.label, spec.aliases[provider], spec)
+        for spec in supported_families()
+        if spec.aliases.get(provider)
+    )
+    unknown = tuple(
+        ProviderFamily(provider_family_key(provider, label), label, (label,))
+        for label in sorted(set(labels), key=str.casefold)
+        if family_for_label(provider, label) is None
+    )
+    return supported + unknown

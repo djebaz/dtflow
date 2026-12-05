@@ -39,6 +39,8 @@ CONVERTED, NOT_CONVERTIBLE, FAILED, CANCELLED, INTERRUPTED = (
     "cancelled",
     "interrupted",
 )
+DOWNLOADED = "downloaded"
+DOWNLOAD_ONLY_TEXT = "Downloaded · Conversion unsupported"
 ACTIVE = (QUEUED, DOWNLOADING, CONVERTING)
 
 PREPARE_NEEDS_CLOUD = "Prepare needs DT+ Cloud"
@@ -60,7 +62,7 @@ class ResolvedEntry:
 
     @property
     def downloadable(self) -> bool:
-        return self.version is not None and self.family is not None and self.problem is None
+        return self.version is not None and self.problem is None
 
 
 def canonical_line(ref: civitai.CivitaiRef) -> str | None:
@@ -75,9 +77,12 @@ def canonical_line(ref: civitai.CivitaiRef) -> str | None:
 def entry_for(version: civitai.CivitaiVersion) -> ResolvedEntry:
     label = f"{version.model_name} · {version.version_name}".strip(" ·") or f"Version {version.version_id}"
     try:
-        family = civitai.supported_family(version)
-    except civitai.CivitaiUnsupportedFamily as exc:
+        civitai.validate_download(version)
+    except civitai.CivitaiError as exc:
         return ResolvedEntry(label, version, None, str(exc))
+    from dtflow.services.lora_convert.registry import family_for_label
+
+    family = family_for_label(version.provider, version.base_model)
     return ResolvedEntry(label, version, family)
 
 
@@ -177,11 +182,11 @@ class DownloadItem:
 
 def item_for(entry: ResolvedEntry) -> DownloadItem:
     version, family = entry.version, entry.family
-    assert version is not None and family is not None
+    assert version is not None and entry.downloadable
     return DownloadItem(
         entry.label,
         (version.version_id, version.file.id),
-        family.label + (", experimental" if family.experimental else ""),
+        (family.label + (", experimental" if family.experimental else "")) if family else version.base_model or "Unknown",
         version,
         version_id=version.version_id,
         model_id=version.model_id,
@@ -192,9 +197,13 @@ def _from_source(row: dict) -> DownloadItem:
     state = {"converted": CONVERTED, "refused": NOT_CONVERTIBLE, "failed": NOT_CONVERTIBLE}.get(
         row["state"], INTERRUPTED
     )
+    if row["state"] == "downloaded" and row.get("state_detail") == "conversion_unsupported":
+        state = DOWNLOADED
     name = f"{row.get('model_name') or ''} · {row.get('version_name') or ''}".strip(" ·") or "Downloaded LoRA"
     detail = ""
-    if state == CONVERTED:
+    if state == DOWNLOADED:
+        detail = "Conversion unsupported. Source file kept for external conversion."
+    elif state == CONVERTED:
         detail = "Source file deleted" if row.get("file_state") == "deleted" else "Converted"
     elif state == NOT_CONVERTIBLE:
         detail = (row.get("state_detail") or "The converter could not use this file.") + " File kept."
@@ -207,7 +216,7 @@ def _from_source(row: dict) -> DownloadItem:
     return DownloadItem(
         name,
         (row.get("version_id"), row.get("file_id")),
-        labels.get(family, family),
+        labels.get(family, family) or row.get("base_model_label") or "Unknown",
         None,
         state,
         detail=detail,
@@ -330,10 +339,11 @@ async def run_item(
         if item.cancel.is_set():
             handle.cancel.set()
         downloaded = await asyncio.wrap_future(handle.future)
-        if item.cancel.is_set():
-            raise civitai.CivitaiCancelled("Cancelled.")
         item.speed = 0.0
-        item.state, item.done, item.total, item.detail = CONVERTING, 0, None, item.family
+        from dtflow.services.lora_convert.registry import family_for_label
+
+        if family_for_label(version.provider, version.base_model) is not None:
+            item.state, item.done, item.total, item.detail = CONVERTING, 0, None, item.family
         item.source_sha = downloaded.sha256
         result = await convert_downloaded(state, version, downloaded, progress=on_convert, cancel=item.cancel)
     except (civitai.CivitaiCancelled, ConversionCancelled, asyncio.CancelledError):
@@ -350,7 +360,9 @@ async def run_item(
         return
     finally:
         item.handle = None
-    if result.state == "converted" and result.prepared is not None:
+    if result.state == "downloaded":
+        item.state, item.detail = DOWNLOADED, "Conversion unsupported. Source file kept for external conversion."
+    elif result.state == "converted" and result.prepared is not None:
         retained = result.prepared.retained
         item.state, item.converted_sha, item.converted_size = CONVERTED, retained.sha256, retained.size
         item.prepare_metadata = result.prepared.metadata
