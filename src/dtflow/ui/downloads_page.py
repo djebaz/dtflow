@@ -201,8 +201,9 @@ class DownloadsPage(QObject):
             checkbox.setToolTip(explanation)
             checkbox.setAccessibleDescription(f"{text}. {explanation}")
             partial = self._auto_prepare_enabled and total > 0 and eligible < total
-            if checkbox.property("partialEligibility") != partial:
-                checkbox.setProperty("partialEligibility", partial)
+            fill = "striped" if partial else "solid"
+            if checkbox.property("checkFill") != fill:
+                checkbox.setProperty("checkFill", fill)
                 checkbox.style().unpolish(checkbox)
                 checkbox.style().polish(checkbox)
                 checkbox.update()
