@@ -1,5 +1,9 @@
 # Current development status
 
+## In review: Civitai family browsing and download-only sources (#670, PR #671; 2026-12-05)
+
+Downloads separates catalogue discovery from DTFlow converter support. Supported only, All and explicit OR-combined family choices share the existing search and download pipeline. The packaged 123-label catalogue maps to five converter-backed groups (22 aliases), nine browse-only groups (20 labels) and 81 individual browse-only choices. Unsupported conversion retains the verified raw source, without conversion or Auto-prepare; the conversion-oriented CLI contract is unchanged. See the [desktop guide](guides/desktop.md#downloads-and-auto-prepare-477-479-670), [family compatibility reference](architecture/lora-convert.md#civitai-family-compatibility-and-browsing-670) and [PR #671](https://github.com/djebaz/dtflow/pull/671) for mapping, review follow-ups and evidence. Static catalogue reconciliation and source inspection support the implementation; new alias conversion, adapter interchangeability and final-head Windows/CI acceptance are not established by those checks. Owner acceptance remains recorded in the PR.
+
 ## In review: F6 New during saved-image bursts (#665, PR #666; 2026-12-02)
 
 Phase 8 Gallery refinement removes passive-refresh gating from available slideshow navigation, reuses one bounded head read during healthy New playback, and defers facet/hidden-view work until exit. Arrival and resume navigation use verified identities, with bounded pending arrivals rather than exhaustive delivery. The owner reports improved Windows playback; a sealed development log's final 30 presentations had a 1.724 s median display interval at 1.6 s dwell. [The implementation/evidence note](plans/2026-12-02-slideshow-burst-playback.md) separates that observation from final-head CI, concurrent-queue and wider regression acceptance.
