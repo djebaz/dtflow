@@ -261,9 +261,12 @@ def edit_lora_selection(
             reverse=mode == "name_desc",
         )
         if mode in ("date_desc", "date_asc"):
+
             def date_key(item):
                 value = dates.get(item[0])
-                return value is None, (0 if value is None else -value if mode == "date_desc" else value)
+                if value is None:
+                    return True, 0.0
+                return False, -value if mode == "date_desc" else value
 
             ordered.sort(key=date_key)
         ordered.sort(key=lambda item: not item[1].loraSelectionCheck.isChecked())
@@ -271,6 +274,8 @@ def edit_lora_selection(
             rows_layout.insertWidget(index, row)
 
     def sort_changed(index: int) -> None:
+        if index < 0:
+            return
         sort.setToolTip(SORT_CHOICES[index][2])
         sort.setAccessibleDescription(SORT_CHOICES[index][2])
         reorder_rows()
