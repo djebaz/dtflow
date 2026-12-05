@@ -164,6 +164,9 @@ def _niche_families() -> dict[str, str]:
 
 def _catalogue_derived(model_id: str) -> dict | None:
     family = _niche_families().get(model_id)
+    # Preserve existing fallback eligibility when CyberRealistic moves to Prime.
+    if model_id == "cyberrealistic_f16.ckpt":
+        family = "sd_1"
     if family not in ("sdxl", "sd_1", "flux_1") or _SKIP.search(model_id):
         return None
     specs = _community_specs()
