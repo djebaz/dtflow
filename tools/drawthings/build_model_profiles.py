@@ -70,6 +70,18 @@ def profile(preset: dict) -> dict:
 # not the generic FLUX Dev family default. An exact upstream preset wins.
 PROFILE_ALIASES = {"pixelwave_flux_1_schnell_04": "flux_1_schnell"}
 
+# Advisory checkpoint defaults; upstream presets take precedence.
+# Evidence: devdocs/guides/desktop.md, SD 1.x suggested defaults.
+SD1_SUGGESTIONS = {
+    "counterfeit_v3.0": ("Counterfeit V3.0", 24, 9, "dpmpp_2m_karras"),
+    "deliberate_v2": ("Deliberate V2", 20, 7, "dpmpp_2m_karras"),
+    "dreamshaper_v8": ("DreamShaper V8", 25, 5, "dpmpp_2m_ays"),
+    "juggernaut_reborn": ("Juggernaut Reborn", 35, 7, "dpmpp_2m_karras"),
+    "majicmix_realistic_v7": ("MajicMIX Realistic V7", 30, 5, "euler_a"),
+    "realistic_vision_v5.1": ("Realistic Vision V5.1", 16, 5, "dpmpp_2m_karras"),
+    "rev_animated_v1.22": ("Rev Animated V1.2.2", 30, 8.5, "dpmpp_2m_karras"),
+}
+
 
 def build(source: Path) -> dict:
     catalogue = catalogue_families()
@@ -92,10 +104,22 @@ def build(source: Path) -> dict:
     for alias, original in PROFILE_ALIASES.items():
         if original in models:
             models.setdefault(alias, models[original])
+    for key, (name, steps, guidance, sampler) in SD1_SUGGESTIONS.items():
+        models.setdefault(
+            key,
+            {
+                "name": name,
+                "sampler": sampler,
+                "steps": steps,
+                "guidance": guidance,
+                "extras": {},
+                "samplers": EPSILON_SAMPLERS,
+            },
+        )
     return {
         "schema": "dtflow.model-profiles",
         "version": 1,
-        "source": "Draw Things community configs.json",
+        "source": "Draw Things community configs.json plus documented DTFlow SD 1.x suggestions",
         "samplers_inferred": True,
         "families": dict(sorted(families.items())),
         "models": dict(sorted(models.items())),

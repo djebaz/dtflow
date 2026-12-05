@@ -563,6 +563,23 @@ The read-only inline inspector combines independently maintained sources:
   checkpoint filename has a published entry; other variants are not substituted.
 - **DTFlow model profiles** (`model_profiles.json`): suggested steps, guidance and sampler, clearly marked
   as exact checkpoint suggestions or family defaults.
+
+#### SD 1.x suggested defaults
+
+The original Draw Things SD 1.5 family profile remains 16 steps, guidance 5 and DPM++ 2M AYS. DTFlow adds advisory per-checkpoint suggestions, shared across quantizations. A future upstream checkpoint-specific preset takes precedence when rebuilding the dataset. These are starting points, not mandatory settings or validated quality optima. No new UI messages or sampler restrictions are introduced.
+
+| Checkpoint | Steps | Guidance | Sampler | Evidence and DTFlow choices |
+| --- | ---: | ---: | --- | --- |
+| Counterfeit V3.0 | 24 | 9 | DPM++ 2M Karras | [SeaArt guide](https://docs.seaart.ai/guide-1/permanent-events/high-quality-models-recommendation/counterfeit-v3.0.md): choose within the suggested 20–25 steps and CFG 8–10. |
+| Deliberate V2 | 20 | 7 | DPM++ 2M Karras | [Archived example metadata](https://huggingface.co/TaiouIV/Model/blob/main/deliberate_v2.civitai.info); example settings inform the DTFlow choice, not a formal creator recommendation. |
+| DreamShaper V8 | 25 | 5 | DPM++ 2M AYS | [Creator model card](https://huggingface.co/Lykon/dreamshaper-8) shows a 25-step DEIS example; retain family sampler and guidance, not an asserted DEIS equivalent. |
+| Juggernaut Reborn | 35 | 7 | DPM++ 2M Karras | [Archived release](https://civitaiarchive.com/models/46422?modelVersionId=274039): base-generation example, excluding hires. |
+| MajicMIX Realistic V7 | 30 | 5 | Euler A | [Version-specific model page](https://www.diffus.me/fr/models/majicmix-realistic-%E9%BA%A6%E6%A9%98%E5%86%99%E5%AE%9E-v7): Euler A and 20–40 steps; DTFlow uses midpoint steps and retains family guidance. |
+| Realistic Vision V5.1 | 16 | 5 | DPM++ 2M Karras | [Creator model card](https://huggingface.co/SG161222/Realistic_Vision_V5.1_noVAE/blob/136d1d595ea03cbc93bd360675f4e84d9b17b94a/README.md); use recommended sampler and retain family steps and guidance. |
+| Rev Animated V1.2.2 | 30 | 8.5 | DPM++ 2M Karras | [Diffus model page](https://www.diffus.me/models/rev-animated-v1-2-2-eol): platform recommendations, not independently verified creator defaults. |
+
+CyberRealistic has no version suffix in the bundled identifier; retain the family recommendation rather than importing another release's settings. Its existing derived technical-description fallback is preserved after promotion, without claiming live provider compatibility. Original SD 1.5 variants retain their existing defaults. No additional CLIP skip, hires, VAE, resolution, dynamic thresholding or other execution extras are set. No live inference or quality benchmarks were performed.
+
 - **Provider inventory**: last observed listing status and timestamp, not a guarantee of availability or generation.
 
 A filename suffix, when shown, is a filename observation and does not prove weight format/runtime compatibility.
