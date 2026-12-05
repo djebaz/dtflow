@@ -1,7 +1,7 @@
 {
  "schema": "dtflow.model-profiles",
  "version": 1,
- "source": "Draw Things community configs.json",
+ "source": "Draw Things community configs.json plus documented DTFlow SD 1.x suggestions",
  "samplers_inferred": true,
  "families": {
   "cosmos2.5_2b": {
@@ -603,6 +603,75 @@
     "tcd_trailing"
    ]
   },
+  "counterfeit_v3.0": {
+   "name": "Counterfeit V3.0",
+   "sampler": "dpmpp_2m_karras",
+   "steps": 24,
+   "guidance": 9,
+   "extras": {},
+   "samplers": [
+    "dpmpp_2m_karras",
+    "euler_a",
+    "ddim",
+    "plms",
+    "dpmpp_sde_karras",
+    "unipc",
+    "lcm",
+    "euler_a_substep",
+    "dpmpp_sde_substep",
+    "tcd",
+    "dpmpp_2m_ays",
+    "euler_a_ays",
+    "dpmpp_sde_ays",
+    "unipc_ays"
+   ]
+  },
+  "deliberate_v2": {
+   "name": "Deliberate V2",
+   "sampler": "dpmpp_2m_karras",
+   "steps": 20,
+   "guidance": 7,
+   "extras": {},
+   "samplers": [
+    "dpmpp_2m_karras",
+    "euler_a",
+    "ddim",
+    "plms",
+    "dpmpp_sde_karras",
+    "unipc",
+    "lcm",
+    "euler_a_substep",
+    "dpmpp_sde_substep",
+    "tcd",
+    "dpmpp_2m_ays",
+    "euler_a_ays",
+    "dpmpp_sde_ays",
+    "unipc_ays"
+   ]
+  },
+  "dreamshaper_v8": {
+   "name": "DreamShaper V8",
+   "sampler": "dpmpp_2m_ays",
+   "steps": 25,
+   "guidance": 5,
+   "extras": {},
+   "samplers": [
+    "dpmpp_2m_karras",
+    "euler_a",
+    "ddim",
+    "plms",
+    "dpmpp_sde_karras",
+    "unipc",
+    "lcm",
+    "euler_a_substep",
+    "dpmpp_sde_substep",
+    "tcd",
+    "dpmpp_2m_ays",
+    "euler_a_ays",
+    "dpmpp_sde_ays",
+    "unipc_ays"
+   ]
+  },
   "ernie_image": {
    "name": "ERNIE Image Base 1.0",
    "sampler": "unipc_trailing",
@@ -1021,6 +1090,29 @@
     "tcd_trailing"
    ]
   },
+  "juggernaut_reborn": {
+   "name": "Juggernaut Reborn",
+   "sampler": "dpmpp_2m_karras",
+   "steps": 35,
+   "guidance": 7,
+   "extras": {},
+   "samplers": [
+    "dpmpp_2m_karras",
+    "euler_a",
+    "ddim",
+    "plms",
+    "dpmpp_sde_karras",
+    "unipc",
+    "lcm",
+    "euler_a_substep",
+    "dpmpp_sde_substep",
+    "tcd",
+    "dpmpp_2m_ays",
+    "euler_a_ays",
+    "dpmpp_sde_ays",
+    "unipc_ays"
+   ]
+  },
   "krea_2_raw": {
    "name": "Krea 2 Raw",
    "sampler": "euler_a_trailing",
@@ -1136,6 +1228,29 @@
     "ddim_trailing",
     "unipc_trailing",
     "tcd_trailing"
+   ]
+  },
+  "majicmix_realistic_v7": {
+   "name": "MajicMIX Realistic V7",
+   "sampler": "euler_a",
+   "steps": 30,
+   "guidance": 5,
+   "extras": {},
+   "samplers": [
+    "dpmpp_2m_karras",
+    "euler_a",
+    "ddim",
+    "plms",
+    "dpmpp_sde_karras",
+    "unipc",
+    "lcm",
+    "euler_a_substep",
+    "dpmpp_sde_substep",
+    "tcd",
+    "dpmpp_2m_ays",
+    "euler_a_ays",
+    "dpmpp_sde_ays",
+    "unipc_ays"
    ]
   },
   "minimax_h3_fl2va": {
@@ -1352,6 +1467,52 @@
     "ddim_trailing",
     "unipc_trailing",
     "tcd_trailing"
+   ]
+  },
+  "realistic_vision_v5.1": {
+   "name": "Realistic Vision V5.1",
+   "sampler": "dpmpp_2m_karras",
+   "steps": 16,
+   "guidance": 5,
+   "extras": {},
+   "samplers": [
+    "dpmpp_2m_karras",
+    "euler_a",
+    "ddim",
+    "plms",
+    "dpmpp_sde_karras",
+    "unipc",
+    "lcm",
+    "euler_a_substep",
+    "dpmpp_sde_substep",
+    "tcd",
+    "dpmpp_2m_ays",
+    "euler_a_ays",
+    "dpmpp_sde_ays",
+    "unipc_ays"
+   ]
+  },
+  "rev_animated_v1.22": {
+   "name": "Rev Animated V1.2.2",
+   "sampler": "dpmpp_2m_karras",
+   "steps": 30,
+   "guidance": 8.5,
+   "extras": {},
+   "samplers": [
+    "dpmpp_2m_karras",
+    "euler_a",
+    "ddim",
+    "plms",
+    "dpmpp_sde_karras",
+    "unipc",
+    "lcm",
+    "euler_a_substep",
+    "dpmpp_sde_substep",
+    "tcd",
+    "dpmpp_2m_ays",
+    "euler_a_ays",
+    "dpmpp_sde_ays",
+    "unipc_ays"
    ]
   },
   "sd_v1.5": {
