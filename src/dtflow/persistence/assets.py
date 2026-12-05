@@ -1005,6 +1005,12 @@ class AssetRegistry:
 
         def action(db):
             now = _now()
+            existing = _sources.select_one(db, record.sha256) if download_only else None
+            if existing and existing.get("converted_sha256"):
+                # The same bytes can be advertised under a different Civitai family.
+                # Preserve the established conversion and its original provenance.
+                _sources.set_state(db, record.sha256, now, file_state="present")
+                return
             _sources.upsert(db, record, now)
             if download_only:
                 # Raw-download completion and provenance must survive restart together, without a schema change.
