@@ -558,6 +558,26 @@ class LoraAssetPanel:
                 known.add(name)
         return listed
 
+    def added_dates(self) -> dict[str, str]:
+        """Earliest known successful local library confirmation per exact logical name.
+
+        Cloud receipts share the local library across keys; these are not claims of key storage age.
+        Local/Echo-only entries and secondary aliases without historical evidence have no date.
+        """
+        if self._backend()[0] != "cloud":
+            return {}
+        dates: dict[str, str] = {}
+        for record in self._records.values():
+            if record.get("backend_id") != "drawthings-cloud" or record.get("kind") != "lora":
+                continue
+            if record.get("state") not in ("confirmed", "missing"):
+                continue
+            value = record.get("first_added_at_utc")
+            name = record["identifier"]
+            if isinstance(value, str) and value and (name not in dates or value < dates[name]):
+                dates[name] = value
+        return dates
+
     def confirmed_receipts(self) -> dict[str, str]:
         """Identifier -> confirmed local receipt id of the custom LoRAs that can be bound (cloud only)."""
         return {
@@ -606,6 +626,8 @@ class LoraAssetPanel:
             suggestions=dict(candidates),
             families=self.family_labels(),
             marks=marks,
+            added_dates=self.added_dates(),
+            sort_state=self._state,
             notice=(
                 None  # a chosen family without a checkpoint filters too
                 if not self._checkpoint_name and self._checkpoint_versions
