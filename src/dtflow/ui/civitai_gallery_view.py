@@ -537,21 +537,21 @@ class GalleryTab(QObject):
         self._family_choices = gallery.family_choices()
         self._family_mode = preferences.get("family_mode", "supported")
         supported_keys = {key for key, _ in self._family_choices}
-        # A previously browse-only label may now belong to a supported converter group.
+        # A previously exact label may now belong to a converter or browse-only group.
         self._selected_families = tuple(
             dict.fromkeys(
                 gallery.provider_family_key("civitai", key.removeprefix("civitai:"))
                 if key.startswith("civitai:")
                 else key
                 for key in preferences.get("families", ())
-                if key in supported_keys or key.startswith("civitai:")
+                if key in supported_keys
+                or key.startswith("civitai:")
+                or (group := gallery.provider_browse_group("civitai", key)) is not None and key == group.key
             )
         )
         if self._family_mode == "selected" and not self._selected_families:
             self._family_mode = "supported"
-        self._catalogue_labels = tuple(
-            key.removeprefix("civitai:") for key in self._selected_families if key.startswith("civitai:")
-        )
+        self._catalogue_labels = gallery.filter_labels(self._selected_families) if self._selected_families else ()
         self._family_choices = gallery.family_choices(self._catalogue_labels)
         self._family_popup: QMenu | None = None
         self._selected_tags: tuple[str, ...] = tuple(preferences.get("tags", ()))
@@ -976,7 +976,11 @@ class GalleryTab(QObject):
             checkbox.setProperty("conversionUnsupported", not supported)
             status = "DTFlow conversion supported" if supported else gallery.UNSUPPORTED_CONVERSION_TEXT
             checkbox.setAccessibleName(f"Include {label} models. {status}")
-            checkbox.setToolTip(f"{label}: {status}")
+            members = gallery.filter_labels((key,))
+            detail = f"{label}: {status}"
+            if len(members) > 1:
+                detail += "\nCivitai: " + ", ".join(members)
+            checkbox.setToolTip(detail)
             checkbox.toggled.connect(lambda checked, family_key=key: individual(family_key, checked))
             boxes[key] = checkbox
             host.layout().addWidget(checkbox)
@@ -1072,7 +1076,7 @@ class GalleryTab(QObject):
             self._catalogue_labels = labels
         else:
             self._observed_family_labels = tuple(dict.fromkeys((*self._observed_family_labels, *labels)))
-        selected = tuple(key.removeprefix("civitai:") for key in self._selected_families if key.startswith("civitai:"))
+        selected = gallery.filter_labels(self._selected_families) if self._selected_families else ()
         choices = gallery.family_choices((*self._catalogue_labels, *self._observed_family_labels, *selected))
         if choices == self._family_choices:
             return
@@ -1239,12 +1243,7 @@ class GalleryTab(QObject):
                 for option in card.options
                 if option.version.base_model
             )
-            + tuple(
-                label
-                for card in result.cards
-                for label, supported in card.family_badges
-                if not supported and label != "Unknown base"
-            )
+            + tuple(label for card in result.cards for label in card.base_model_labels)
         )
         added = 0
         for card in result.cards:
