@@ -719,6 +719,32 @@ class LoraStore:
             result[(item["sha256"], item.get("size"))] = tuple(sorted(names))
         return result
 
+    def prepared_dates(self) -> dict[tuple[str, int, str], str]:
+        """Successful preparation/update stamps by exact content and logical name; no source-file reads."""
+        try:
+            files = self._read()
+        except ValidationError:
+            return {}
+        dates = {}
+        for item in files:
+            sha, size, origins = item.get("sha256"), item.get("size"), item.get("origins")
+            if not isinstance(sha, str) or type(size) is not int or not isinstance(origins, dict):
+                continue
+            for name, stamp in origins.items():
+                if not isinstance(stamp, dict):
+                    continue
+                try:
+                    moment = datetime.fromisoformat(stamp.get("prepared_at", ""))
+                    if moment.tzinfo is None:
+                        continue
+                    value = moment.astimezone(UTC).isoformat(timespec="microseconds")
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                key = (sha, size, name)
+                if key not in dates or value > dates[key]:
+                    dates[key] = value
+        return dates
+
     def current_by_name(self) -> dict[str, tuple[str, int]]:
         """Per LoRA name, the bytes most recently prepared on purpose (explicit Prepare or a refresh)."""
         latest: dict[str, tuple[str, str, int]] = {}
