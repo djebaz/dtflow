@@ -559,10 +559,10 @@ class LoraAssetPanel:
         return listed
 
     def added_dates(self) -> dict[str, str]:
-        """Earliest known successful local library confirmation per exact logical name.
+        """Latest known successful preparation/update per exact logical name.
 
         Cloud receipts share the local library across keys; these are not claims of key storage age.
-        Local/Echo-only entries and secondary aliases without historical evidence have no date.
+        Entries without matching retained preparation evidence have no date.
         """
         if self._backend()[0] != "cloud":
             return {}
@@ -572,9 +572,9 @@ class LoraAssetPanel:
                 continue
             if record.get("state") not in ("confirmed", "missing"):
                 continue
-            value = record.get("first_added_at_utc")
+            value = record.get("last_prepared_at_utc")
             name = record["identifier"]
-            if isinstance(value, str) and value and (name not in dates or value < dates[name]):
+            if isinstance(value, str) and value and (name not in dates or value > dates[name]):
                 dates[name] = value
         return dates
 
