@@ -13,6 +13,13 @@
     <layout class="QHBoxLayout" name="loraSelectionHeaderLayout">
      <property name="spacing"><number>8</number></property>
      <item>
+      <widget class="QComboBox" name="loraSelectionSort">
+       <property name="sizePolicy"><sizepolicy hsizetype="Fixed" vsizetype="Fixed"/></property>
+       <property name="accessibleName"><string>LoRA sort order</string></property>
+       <property name="toolTip"><string>Sort LoRAs without changing their execution order.</string></property>
+      </widget>
+     </item>
+     <item>
       <widget class="QLineEdit" name="loraSelectionSearch">
        <property name="placeholderText"><string>Search anywhere in the name…</string></property>
        <property name="clearButtonEnabled"><bool>true</bool></property>
