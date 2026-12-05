@@ -339,7 +339,9 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         label = (
             candidate_spec.label + (" (experimental)" if candidate_spec.experimental else "")
             if candidate_spec
-            else group.label if group else raw_label or "Unknown base"
+            else group.label
+            if group
+            else raw_label or "Unknown base"
         )
         badge = (label, candidate_spec is not None)
         if badge not in badges:
