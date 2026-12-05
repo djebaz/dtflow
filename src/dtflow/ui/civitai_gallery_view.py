@@ -522,6 +522,7 @@ class GalleryTab(QObject):
         self._no_cache = no_cache
         self._catalogue_loaded = False
         self._catalogue_labels: tuple[str, ...] = ()
+        self._observed_family_labels: tuple[str, ...] = ()
         try:
             preferences = (
                 load_civitai_browse_preferences(self._preferences_state) if self._preferences_state is not None else {}
@@ -1039,7 +1040,7 @@ class GalleryTab(QObject):
 
             def loaded(labels, failure):
                 if labels is not None and failure is None:
-                    self._add_catalogue_labels(labels)
+                    self._add_catalogue_labels(labels, replace=True)
 
                 async def refresh():
                     return await asyncio.to_thread(
@@ -1048,7 +1049,7 @@ class GalleryTab(QObject):
 
                 def refreshed(values, error):
                     if error is None and values is not None:
-                        self._add_catalogue_labels(values)
+                        self._add_catalogue_labels(values, replace=True)
                     else:
                         self.form.galleryFamilyCombo.setToolTip(
                             self.form.galleryFamilyCombo.toolTip()
@@ -1060,12 +1061,18 @@ class GalleryTab(QObject):
 
             self._runner.submit(cached(), loaded)
 
-    def _add_catalogue_labels(self, labels: tuple[str, ...]) -> None:
-        updated = tuple(dict.fromkeys((*self._catalogue_labels, *labels)))
-        if updated == self._catalogue_labels:
+    def _add_catalogue_labels(self, labels: tuple[str, ...], *, replace: bool = False) -> None:
+        if replace:
+            self._catalogue_labels = labels
+        else:
+            self._observed_family_labels = tuple(dict.fromkeys((*self._observed_family_labels, *labels)))
+        selected = tuple(
+            key.removeprefix("civitai:") for key in self._selected_families if key.startswith("civitai:")
+        )
+        choices = gallery.family_choices((*self._catalogue_labels, *self._observed_family_labels, *selected))
+        if choices == self._family_choices:
             return
-        self._catalogue_labels = updated
-        self._family_choices = gallery.family_choices(self._catalogue_labels)
+        self._family_choices = choices
         self._update_family_summary()
         self._layout_filter_row()
 
