@@ -262,7 +262,18 @@ async def load_items(state: Path) -> list[DownloadItem]:
         rows = await list_sources(state)
     except (ValidationError, OSError):
         return []
-    return [_from_source(row) for row in reversed(rows) if row.get("provider") == "civitai"]
+    def restore() -> list[DownloadItem]:
+        items = []
+        for row in reversed(rows):
+            if row.get("provider") != "civitai":
+                continue
+            item = _from_source(row)
+            if item.state == DOWNLOADED and _source_file(state, row) is None:
+                item.state, item.detail = FAILED, "Retained source file missing; download again."
+            items.append(item)
+        return items
+
+    return await asyncio.to_thread(restore)
 
 
 def reresolve(item: DownloadItem, token: str | None) -> ResolvedEntry:
@@ -295,10 +306,17 @@ async def source_path(state: Path, item: DownloadItem) -> Path | None:
     if not item.source_sha or re.fullmatch(r"[0-9a-f]{64}", item.source_sha) is None:
         return None
     row = await get_source(state, item.source_sha)
+    return await asyncio.to_thread(_source_file, state, row)
+
+
+def _source_file(state: Path, row: dict | None) -> Path | None:
     if row is None or row.get("file_state") != "present":
         return None
+    sha = row.get("sha256", "")
+    if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{64}", sha) is None:
+        return None
     folder = civitai.sources_dir(state)
-    path = folder / f"{item.source_sha}.safetensors"
+    path = folder / f"{sha}.safetensors"
     try:
         for candidate in (folder, path):
             info = candidate.lstat()
