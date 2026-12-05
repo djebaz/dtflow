@@ -1013,6 +1013,7 @@ class AssetRegistry:
             removed += db.execute("DELETE FROM asset_key_receipts WHERE asset_id=?", (asset_id,)).rowcount
             removed += db.execute("DELETE FROM assets WHERE asset_id=?", (asset_id,)).rowcount
         removed += db.execute("DELETE FROM lora_records WHERE sha256=? AND size=?", (sha256, size)).rowcount
+        removed += _descriptive.remove_output(db, sha256, size)
         return removed > 0
 
     # -- downloaded LoRA sources (additive table; readers treat a missing table as "no sources") ----------------------

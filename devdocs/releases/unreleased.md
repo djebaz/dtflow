@@ -6,6 +6,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
+- Retain LoRA source descriptions, file-declared metadata and Civitai model/version descriptions locally, separately from your saved trigger words. Existing training metadata moves safely into the asset database; original source files are not needed to read migrated information (#668).
+
 - Sort the shared LoRA picker by name ascending/descending or latest successful preparation/update newest/oldest first; remember the choice application-wide without changing effective LoRA execution order (#672).
 
 - Downloads can browse all Civitai LoRA families, not only those with DTFlow converters. Related model variants share browsing groups where appropriate; exact version/file choices remain available. Unsupported CKPT conversion no longer prevents downloading and retaining the original safetensors file (#670).
@@ -30,5 +32,5 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Release audit
 
-- PRs: #664, #666.
-- Scope: Changes since 6.6.1: faster manual rating shortcuts and responsive, bounded F6 New playback with focused opt-in diagnostics.
+- PRs: #664, #666, #671, #673, #674, #675.
+- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, and centralized descriptive LoRA metadata with legacy migration.

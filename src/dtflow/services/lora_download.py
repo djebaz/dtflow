@@ -216,11 +216,16 @@ async def convert_downloaded(
         # Removal and rename share this lease. Keep the verified checkpoint in place until source cleanup finishes.
         async with resource_lease(state, f"content:{retained.sha256}:{retained.size}"):
             await settle(asyncio.to_thread(LoraStore(state).verify, retained))
-            if prepared.metadata_warning or source_warning:
-                # Optional metadata failure must not discard the only recoverable source description.
-                deleted = False
-            else:
-                deleted = await settle(finish_conversion(state, downloaded.sha256, retained.sha256, retained.path))
+            # Optional metadata failure preserves the source, not a misleading "not converted" lifecycle state.
+            deleted = await settle(
+                finish_conversion(
+                    state,
+                    downloaded.sha256,
+                    retained.sha256,
+                    retained.path,
+                    keep_source=bool(prepared.metadata_warning or source_warning),
+                )
+            )
     except (AssetsBusyError, ValidationError, OSError) as exc:
         deleted = False
         warnings.append(f"The downloaded .safetensors was kept: {exc}")

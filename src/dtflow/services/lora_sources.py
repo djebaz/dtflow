@@ -161,12 +161,15 @@ def _delete_file(path: Path) -> bool:
     return True
 
 
-async def finish_conversion(state: Path, sha256: str, converted_sha256: str, retained: Path) -> bool:
+async def finish_conversion(
+    state: Path, sha256: str, converted_sha256: str, retained: Path, *, keep_source: bool = False
+) -> bool:
     """Record a successful conversion and then permanently delete the ``.safetensors``.
 
     Call only after the converted ``.ckpt`` is retained and verified: ``retained`` must be that file and is checked to
     exist before anything is deleted. The row stays as provenance, marked "source file deleted". Returns True when a
-    source file was deleted."""
+    source file was deleted. ``keep_source`` preserves it after an optional descriptive-retention warning while still
+    recording the completed conversion."""
     try:
         info = Path(retained).lstat()
     except OSError as exc:
@@ -180,6 +183,8 @@ async def finish_conversion(state: Path, sha256: str, converted_sha256: str, ret
             sha256, state="converted", detail="", converted=(converted_sha256, info.st_size)
         ):
             raise ValidationError("No source row exists for this file; it was kept.")
+        if keep_source:
+            return False
         deleted = _delete_file(path)
         await registry.update_source(sha256, file_state=FILE_DELETED)
         return deleted

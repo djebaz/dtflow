@@ -103,6 +103,24 @@ def inherit(db, sha256, size, parent_sha256, parent_size) -> None:
     )
 
 
+def remove_output(db, sha256: str, size: int) -> int:
+    """Existing explicit local-record removal drops only this output's links; shared observations survive."""
+    if not available(db):
+        return 0
+    keys = [
+        row["record_id"]
+        for row in db.execute("SELECT record_id FROM lora_descriptive_links WHERE sha256=? AND size=?", (sha256, size))
+    ]
+    removed = db.execute("DELETE FROM lora_descriptive_links WHERE sha256=? AND size=?", (sha256, size)).rowcount
+    for key in keys:
+        db.execute(
+            "DELETE FROM lora_descriptive_records WHERE record_id=? AND NOT EXISTS "
+            "(SELECT 1 FROM lora_descriptive_links WHERE record_id=?)",
+            (key, key),
+        )
+    return removed
+
+
 def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fill_only: bool = False) -> None:
     if not identity(source_sha256, source_size):
         raise ValueError("Invalid descriptive source identity.")
