@@ -3113,7 +3113,8 @@ QLabel[role="metadataCardTitle"] {
 }
 QLabel[role="metadataHeaderCaption"] { color: ${color.text}; font-size: ${type.small}; }
 QPushButton[role="metadataAccordionHeader"]:checked QLabel { color: ${color.selectionText}; }
-QLabel[role="metadataChevron"] { color: ${color.text}; font-size: 15pt; font-weight: ${type.weightEmphasis}; }
+QLabel[role="metadataChevron"] { background: transparent; border: 0; image: url(../images/gallery/chevron-right.svg); }
+QLabel[role="metadataChevron"][direction="down"] { image: url(../images/gallery/chevron-down.svg); }
 QWidget[role="metadataContents"] { background: transparent; border: 0; }
 QLabel[role="metadataHeading"] { color: ${color.title}; font-weight: ${type.weightEmphasis}; font-size: ${type.body}; }
 QLabel[role="metadataValue"] { color: ${color.text}; font-size: ${type.small}; }

@@ -522,6 +522,7 @@ class MainWindow:
             self.generation_page.promptHintsButton,
             lambda: tuple(self.generation.lora.loras),
             title="Applied LoRAs",
+            action_for=self.generation.example_value_action,
         )
         self._prompt_hints.bind(
             self.queue_page.composerPromptHintsButton,

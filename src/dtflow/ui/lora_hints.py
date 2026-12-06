@@ -194,6 +194,7 @@ class PromptHintOverlay(QObject):
         self._button: QToolButton | None = None
         self._selected: Callable[[], Sequence[LoRASelection]] | None = None
         self._title = ""
+        self._action_for = None
         self._on_toggle = on_toggle
         self._active = None
         self._details = {}
@@ -252,7 +253,8 @@ class PromptHintOverlay(QObject):
         return self._button is not None
 
     def bind(
-        self, button: QToolButton, selected: Callable[[], Sequence[LoRASelection]], *, title: str = "Applied LoRAs"
+        self, button: QToolButton, selected: Callable[[], Sequence[LoRASelection]], *,
+        title: str = "Applied LoRAs", action_for=None,
     ) -> None:
         """Attach a fresh or persistent icon control; switching controls closes the old one."""
         button.setText("")
@@ -271,6 +273,7 @@ class PromptHintOverlay(QObject):
                 return
             self.close()
             self._button, self._selected, self._title = button, selected, title
+            self._action_for = action_for
             self._context.setText(title)
             self._context.setVisible(title != "Applied LoRAs")
             button.setToolTip("Hide LoRA prompt hints")
@@ -374,7 +377,7 @@ class PromptHintOverlay(QObject):
                 card.deleteLater()
         for index, (key, selection, content) in enumerate(rows):
             if key not in self._cards:
-                card = MetadataAccordion(self._container)
+                card = MetadataAccordion(self._container, action_for=self._action_for)
                 card.header.toggled.connect(lambda checked, row=key: self._toggle_card(row, checked))
                 self._cards[key] = card
             card = self._cards[key]
@@ -394,6 +397,7 @@ class PromptHintOverlay(QObject):
         button = self._button
         self._button = None
         self._selected = None
+        self._action_for = None
         self._active = None
         self._details.clear()
         self._pending.clear()

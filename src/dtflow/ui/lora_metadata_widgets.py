@@ -1,4 +1,4 @@
-"""Native, read-only LoRA metadata cards using the shared Qt design system."""
+"""Native LoRA metadata cards with optional explicit draft actions."""
 
 from pathlib import Path
 
@@ -86,7 +86,22 @@ def _chips(values: tuple[str, ...]) -> QWidget:
     return host
 
 
-def _prompt_card(label: str, text: str) -> QFrame:
+def _apply_button(label: str, value: str, action_for) -> QToolButton | None:
+    if action_for is None or (action := action_for(label, value)) is None:
+        return None
+    button = QToolButton()
+    button.setProperty("role", "metadataAction")
+    button.setIcon(QIcon(str(_ICONS / "arrow-left.svg")))
+    button.setIconSize(QSize(16, 16))
+    button.setFixedSize(24, 24)
+    wording = f"Replace Generate {label.lower()}" if label.endswith("prompt") else f"Use {label.lower()} in Generate"
+    button.setToolTip(wording)
+    button.setAccessibleName(wording)
+    button.clicked.connect(action)
+    return button
+
+
+def _prompt_card(label: str, text: str, action_for) -> QFrame:
     card = QFrame()
     card.setProperty("role", "metadataPrompt")
     column = _column(card, (7, 5, 7, 6), 3)
@@ -103,12 +118,14 @@ def _prompt_card(label: str, text: str) -> QFrame:
     copy.setAccessibleName(f"Copy {label.lower()}")
     copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
     header.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
+    if apply := _apply_button(label, text, action_for):
+        header.addWidget(apply, 0, Qt.AlignmentFlag.AlignTop)
     column.addLayout(header)
     column.addWidget(_label(text))
     return card
 
 
-def _settings(rows: tuple[tuple[str, str], ...]) -> QWidget:
+def _settings(rows: tuple[tuple[str, str], ...], action_for) -> QWidget:
     host = QWidget()
     host.setProperty("role", "metadataContents")
     column = _column(host)
@@ -122,11 +139,13 @@ def _settings(rows: tuple[tuple[str, str], ...]) -> QWidget:
     for index, (label, value) in enumerate(rows):
         grid.addWidget(_label(label, "metadataCaption"), index, 0, Qt.AlignmentFlag.AlignTop)
         grid.addWidget(_label(value), index, 1)
+        if apply := _apply_button(label, value, action_for):
+            grid.addWidget(apply, index, 2, Qt.AlignmentFlag.AlignTop)
     column.addLayout(grid)
     return host
 
 
-def _section_widget(section: MetadataSection) -> QWidget:
+def _section_widget(section: MetadataSection, action_for) -> QWidget:
     host = QWidget()
     host.setProperty("role", "metadataContents")
     column = _column(host, spacing=5)
@@ -135,11 +154,11 @@ def _section_widget(section: MetadataSection) -> QWidget:
         settings = []
         for label, value in section.rows:
             if label in ("Positive prompt", "Negative prompt"):
-                column.addWidget(_prompt_card(label, value))
+                column.addWidget(_prompt_card(label, value, action_for))
             else:
                 settings.append((label, value))
         if settings:
-            column.addWidget(_settings(tuple(settings)))
+            column.addWidget(_settings(tuple(settings), action_for))
         return host
     chips = dict(section.chips)
     for index, (label, value) in enumerate(section.rows):
@@ -174,9 +193,10 @@ class _AccordionHeader(QPushButton):
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 6, 8, 6)
         row.setSpacing(8)
-        self.arrow = QLabel("›", self)
+        self.arrow = QLabel(self)
         self.arrow.setProperty("role", "metadataChevron")
-        self.arrow.setFixedWidth(16)
+        self.arrow.setProperty("direction", "right")
+        self.arrow.setFixedSize(16, 16)
         self.arrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self.arrow)
         labels = QVBoxLayout()
@@ -207,8 +227,9 @@ class _AccordionHeader(QPushButton):
 class MetadataAccordion(QFrame):
     """One native disclosure. The overlay decides which card may be open."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, action_for=None):
         super().__init__(parent)
+        self._action_for = action_for
         self.setProperty("role", "metadataAccordion")
         self.setProperty("expanded", False)
         self._column = _column(self, (1, 1, 1, 1), 0)
@@ -255,7 +276,8 @@ class MetadataAccordion(QFrame):
         self.header.setChecked(expanded)
         self.header.blockSignals(blocked)
         self.setProperty("expanded", expanded)
-        self.header.arrow.setText("⌄" if expanded else "›")
+        self.header.arrow.setProperty("direction", "down" if expanded else "right")
+        _repolish(self.header.arrow)
         _repolish(self)
         self.body.setVisible(expanded)
 
@@ -281,4 +303,4 @@ class MetadataAccordion(QFrame):
                 if section.kind == "example" and not examples:
                     self._body.addWidget(_heading("Examples (text only)", "layers"))
                     examples = True
-                self._body.addWidget(_section_widget(section))
+                self._body.addWidget(_section_widget(section, self._action_for))
