@@ -90,7 +90,7 @@ from dtflow.ui.current_page_stack import CurrentPageStack
 from dtflow.ui.cloud_usage_panel import CloudUsagePanel
 from dtflow.services.lora_convert.source_metadata import DetailModel, detail_model
 from dtflow.core.lora_metadata import display_record
-from dtflow.services.lora_descriptions import descriptive_entries
+from dtflow.services.lora_descriptions import descriptive_entries, migrate_descriptions_at_startup
 from dtflow.ui.dt_storage_overlay import DtStorageOverlay, SegmentMeter, gigabytes
 from dtflow.ui.lora_metadata_overlay import LoraMetadataOverlay
 from dtflow.ui.lora_hints import HintLibrary, PromptHintOverlay
@@ -2395,6 +2395,15 @@ class MainWindow:
             if error is not None or result is None:
                 return  # keep what the other reads already filled; never wipe it on a failed refresh
             hints.entries, hints.records = result
+            descriptions = {
+                (entry.get("sha256"), entry.get("size")): entry.get("descriptive_metadata") for entry in hints.entries
+            }
+            for entry in self._lora_entries:
+                identity = (entry.get("sha256"), entry.get("size"))
+                if identity in descriptions:
+                    entry["descriptive_metadata"] = descriptions[identity]
+            self._prompt_hints.refresh()
+            self.workflows.prompt_hints.refresh()
 
         self._read_summary("lora_hints", read, delivered)
         self._read_summary("lora_records", self._read_lora_records, self._lora_library_read)
@@ -2434,7 +2443,6 @@ class MainWindow:
         self._update_retained_status()
         self._lora_entries = entries
         self.form._lora_hint_library.entries = entries
-        self._update_retained_status()
         self._prompt_hints.refresh()
         self.workflows.prompt_hints.refresh()
         self._render_lora_table()  # the retained files show at once; metadata columns follow from a separate read
@@ -2454,8 +2462,6 @@ class MainWindow:
         missing = len(self._lora_unretained)
         if missing:
             text += f" {missing} with no local copy."
-        if any(entry.get("metadata_warning") for entry in self._lora_entries):
-            text += " Descriptive metadata unavailable or incomplete; legacy index preserved."
         self.form.retainedLorasStatusLabel.setText(text)
 
     def _read_unretained_loras(self):
@@ -2504,6 +2510,10 @@ class MainWindow:
             self._lora_families_enabled = True
             if self._lora_families_again:
                 self._schedule_lora_families()
+            self.runner.submit(
+                migrate_descriptions_at_startup(self.state_dir),
+                lambda imported, _error: self._refresh_lora_hint_data() if imported else None,
+            )
 
     @staticmethod
     def _lora_inspection_stamp(retained):
@@ -2527,7 +2537,7 @@ class MainWindow:
             asyncio.run(normalize_previous_retained(self.state_dir))
         named = time.monotonic()
         store = LoraStore(self.state_dir)
-        entries = asyncio.run(descriptive_entries(self.state_dir, store.entries()))
+        entries = store.entries()
         identities = [
             (entry["sha256"], entry["size"])
             for entry in entries
@@ -2588,6 +2598,11 @@ class MainWindow:
     def _lora_families_read(self, entries, error) -> None:
         if error is not None or entries is None or self._removing_retained_lora:
             return
+        descriptions = {
+            (entry.get("sha256"), entry.get("size")): entry.get("descriptive_metadata") for entry in self._lora_entries
+        }
+        for entry in entries:
+            entry["descriptive_metadata"] = descriptions.get((entry.get("sha256"), entry.get("size")))
         self._lora_entries = entries
         self._lora_formats = {(e.get("sha256"), e.get("size")): e.get("observed_format") for e in entries}
         self._lora_quantized = frozenset((e.get("sha256"), e.get("size")) for e in entries if e.get("has_q8p"))

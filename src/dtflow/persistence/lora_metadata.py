@@ -17,6 +17,36 @@ SCHEMA = (
     "REFERENCES lora_descriptive_records(record_id), PRIMARY KEY(sha256,size,record_id))",
     "CREATE INDEX IF NOT EXISTS lora_descriptive_sources ON lora_descriptive_records(source_sha256,source_size)",
 )
+MIGRATION_VERSION = 1
+PROVIDER_ID = ("provider", "model_id", "version_id", "file_id")
+SOURCE_FIELDS = (
+    *PROVIDER_ID,
+    "model_name",
+    "version_name",
+    "creator",
+    "original_filename",
+    "license",
+    "tags",
+    "trigger_words",
+    "trigger_words_state",
+    "base_model_label",
+)
+EMPTY = (None, "", [], {})
+
+
+def migration_complete(db: sqlite3.Connection) -> bool:
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='lora_metadata_migrations'").fetchone():
+        return False
+    return (
+        db.execute("SELECT 1 FROM lora_metadata_migrations WHERE version=?", (MIGRATION_VERSION,)).fetchone()
+        is not None
+    )
+
+
+def ensure_tables(db: sqlite3.Connection) -> None:
+    if not available(db):
+        for statement in SCHEMA:
+            db.execute(statement)
 
 
 def available(db: sqlite3.Connection) -> bool:
@@ -45,6 +75,7 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
     payload = embedded(metadata)
     if payload is None:
         return False
+    ensure_tables(db)
     key = f"embedded:{source_sha256}:{source_size}"
     row = db.execute("SELECT payload FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
     if row:
@@ -66,7 +97,10 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
 
 
 def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
-    """One caller-owned transaction. Immutable legacy rows double as idempotent committed migration receipts."""
+    """Import once per version, with the completion marker in the caller's data transaction."""
+    if migration_complete(db):
+        return 0, 0
+    ensure_tables(db)
     migrated = skipped = 0
     for entry in entries:
         if entry.get("source_metadata") is None:
@@ -92,6 +126,8 @@ def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
             for parent in parents:
                 if isinstance(parent, dict) and identity(parent.get("sha256"), parent.get("size")):
                     inherit(db, sha, size, parent["sha256"], parent["size"])
+    db.execute("CREATE TABLE IF NOT EXISTS lora_metadata_migrations (version INTEGER PRIMARY KEY)")
+    db.execute("INSERT INTO lora_metadata_migrations VALUES (?)", (MIGRATION_VERSION,))
     return migrated, skipped
 
 
@@ -125,7 +161,8 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
     if not identity(source_sha256, source_size):
         raise ValueError("Invalid descriptive source identity.")
     payload = provider(value)
-    identity_fields = [payload.get(key) for key in ("provider", "model_id", "version_id", "file_id")]
+    ensure_tables(db)
+    identity_fields = [payload.get(key) for key in PROVIDER_ID]
     key = (
         f"provider:{source_sha256}:{source_size}:"
         + hashlib.sha256(json.dumps(identity_fields, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -137,11 +174,7 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
             payload.pop("trigger_words_state", None)
         # Missing/empty observations never erase useful retained values. IDs scope the provider observation.
         previous.update(
-            {
-                k: v
-                for k, v in payload.items()
-                if v not in (None, "", [], {}) and (not fill_only or previous.get(k) in (None, "", [], {}))
-            }
+            {k: v for k, v in payload.items() if v not in EMPTY and (not fill_only or previous.get(k) in EMPTY)}
         )
         payload = previous
     payload.update(source_sha256=source_sha256, source_size=source_size)
@@ -161,7 +194,31 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
             link(db, output["converted_sha256"], output["converted_size"], key)
 
 
+def retain_provider_details(db, record) -> None:
+    """Keep normal provenance in lora_sources; retain supplemental fields and displaced provenance only."""
+    from dtflow.persistence.lora_sources import select_one
+
+    current = select_one(db, record.sha256)
+    incoming = {key: getattr(record, key) for key in SOURCE_FIELDS}
+    details = {key: value for key, value in record.descriptive.items() if key not in SOURCE_FIELDS}
+    identifier = {key: incoming[key] for key in PROVIDER_ID}
+    if current and current["size"] == record.size:
+        old = provider(current)
+        if any(current[key] != identifier[key] for key in PROVIDER_ID):
+            retain_provider(db, record.sha256, record.size, old, fill_only=True)
+            # Keep the new provenance too if the operational row stays pinned to its established conversion.
+            details.update(incoming)
+        else:
+            normal = provider(incoming)
+            details.update({key: old[key] for key in SOURCE_FIELDS if key in old and normal.get(key) in EMPTY})
+            if not normal.get("trigger_words") and old.get("trigger_words"):
+                details["trigger_words_state"] = old["trigger_words_state"]
+    retain_provider(db, record.sha256, record.size, details | identifier)
+
+
 def link_source(db, source_sha256, source_size, output_sha256, output_size) -> None:
+    if not available(db):
+        return
     for row in db.execute(
         "SELECT record_id FROM lora_descriptive_records WHERE source_sha256=? AND source_size=?",
         (source_sha256, source_size),
@@ -169,7 +226,7 @@ def link_source(db, source_sha256, source_size, output_sha256, output_size) -> N
         link(db, output_sha256, output_size, row["record_id"])
 
 
-def select(db, sha256: str, size: int) -> dict:
+def select(db, sha256: str, size: int, *, training_only: bool = False) -> dict:
     result = {"embedded_sources": [], "legacy_outputs": [], "providers": [], "saved_trigger_words": ""}
     row = db.execute("SELECT trigger_words FROM lora_records WHERE sha256=? AND size=?", (sha256, size)).fetchone()
     if row:
@@ -177,8 +234,8 @@ def select(db, sha256: str, size: int) -> dict:
     if available(db):
         rows = db.execute(
             "SELECT r.* FROM lora_descriptive_links l JOIN lora_descriptive_records r USING(record_id) "
-            "WHERE l.sha256=? AND l.size=? ORDER BY r.record_id",
-            (sha256, size),
+            "WHERE l.sha256=? AND l.size=? AND (?=0 OR r.kind!='provider') ORDER BY r.record_id",
+            (sha256, size, training_only),
         ).fetchall()
         for row in rows:
             payload = decode(row["payload"])
@@ -190,45 +247,41 @@ def select(db, sha256: str, size: int) -> dict:
                         "source_size": row["source_size"],
                     }
                 )
-            elif row["kind"] in ("embedded", "legacy") and embedded(payload):
+            elif row["kind"] in ("embedded", "legacy") and (metadata := embedded(payload)):
                 result["embedded_sources" if row["kind"] == "embedded" else "legacy_outputs"].append(
                     {
                         "record_id": row["record_id"],
                         "source_sha256": row["source_sha256"],
                         "source_size": row["source_size"],
-                        "metadata": embedded(payload),
+                        "metadata": metadata,
                     }
                 )
-    # Existing provider provenance remains available before any new download. Never join by a display name.
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='lora_sources'").fetchone():
-        from dtflow.persistence.lora_sources import select_for_output
+    if training_only:
+        return result
+    from dtflow.persistence.lora_sources import select_for_output, select_one
 
-        for source in select_for_output(db, sha256, size):
-            if (source.get("converted_sha256"), source.get("converted_size")) == (sha256, size):
-                key = (source["sha256"], source.get("model_id"), source.get("version_id"), source.get("file_id"))
-                if not any(
-                    (p.get("source_sha256"), p.get("model_id"), p.get("version_id"), p.get("file_id")) == key
-                    for p in result["providers"]
-                ):
-                    result["providers"].append(
-                        {
-                            k: source[k]
-                            for k in (
-                                "provider",
-                                "model_id",
-                                "version_id",
-                                "file_id",
-                                "model_name",
-                                "version_name",
-                                "creator",
-                                "original_filename",
-                                "license",
-                                "tags",
-                                "trigger_words",
-                                "trigger_words_state",
-                                "base_model_label",
-                            )
-                        }
-                        | {"source_sha256": source["sha256"], "source_size": source["size"]}
-                    )
+    sources = list(select_for_output(db, sha256, size))
+    raw = select_one(db, sha256)
+    if raw is not None and raw["size"] == size:
+        sources.append(raw)
+    # Earlier outputs may still link this exact source even after a later conversion updated the source row.
+    present = {source["sha256"] for source in sources}
+    for observation in result["providers"][:]:
+        source_hash = observation["source_sha256"]
+        if source_hash not in present:
+            source = select_one(db, source_hash)
+            if source and source["size"] == observation["source_size"]:
+                sources.append(source)
+                present.add(source_hash)
+    observations = {
+        (p["source_sha256"], p["source_size"], *(p.get(k) for k in PROVIDER_ID)): p for p in result["providers"]
+    }
+    for source in sources:
+        values = provider(source)
+        key = (source["sha256"], source["size"], *(values.get(k) for k in PROVIDER_ID))
+        target = observations.setdefault(key, {"source_sha256": source["sha256"], "source_size": source["size"]})
+        if target.get("trigger_words") and not values.get("trigger_words"):
+            values.pop("trigger_words_state", None)
+        target.update({k: v for k, v in values.items() if v not in EMPTY})
+    result["providers"] = list(observations.values())
     return result

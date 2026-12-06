@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 STORE_DIR = "lora_files"
 INDEX_FILE = "index.json"
 INDEX_VERSION = 1
+MAX_MIGRATION_INDEX_BYTES = 32 * 1024 * 1024
 CHUNK = 1024 * 1024
 EDGE = 64 * 1024
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -109,9 +110,16 @@ class LoraStore:
     def _index_path(self) -> Path:
         return self.directory / INDEX_FILE
 
-    def _read(self) -> list[dict]:
+    def _read(self, *, migration: bool = False) -> list[dict]:
         try:
-            document = json.loads(self._index_path.read_text(encoding="utf-8"))
+            if migration:
+                with self._index_path.open("rb") as source:
+                    payload = source.read(MAX_MIGRATION_INDEX_BYTES + 1)
+                if len(payload) > MAX_MIGRATION_INDEX_BYTES:
+                    raise ValidationError("The retained LoRA index exceeds the migration size limit.")
+                document = json.loads(payload.decode("utf-8"))
+            else:
+                document = json.loads(self._index_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return []
         except (OSError, ValueError) as exc:
@@ -171,7 +179,7 @@ class LoraStore:
         with self._locked():
             return [
                 {key: entry[key] for key in ("sha256", "size", "source_metadata", "quantized_from") if key in entry}
-                for entry in self._read()
+                for entry in self._read(migration=True)
             ]
 
     # -- operations (blocking; callers run them in a worker thread) -------------------------------------------------

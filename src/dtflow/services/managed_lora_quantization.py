@@ -1,5 +1,6 @@
 """Local managed-library adapter around the standalone experimental q8p writer."""
 
+import asyncio
 import re
 import sqlite3
 import tempfile
@@ -7,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from dtflow.core.models import ValidationError
+from dtflow.services.lora_descriptions import inherit_descriptions
 from dtflow.services.lora_store import LoraStore
 from dtflow.services.lora_naming import architecture_shortcode, managed_filename
 
@@ -140,4 +142,5 @@ def quantize_managed(state: Path, identity: tuple[str, int], metadata: dict, pro
         copied["format_code"] = "Q8P"
         copied.update(family=family, short_name=short)
         store.record_quantization(retained, source, copied)
+        asyncio.run(inherit_descriptions(state, (retained.sha256, retained.size), identity))
         return report, retained

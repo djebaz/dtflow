@@ -141,7 +141,7 @@ async def convert_downloaded(
     family = family_for_label(version.provider, version.base_model)
     words = default_trigger_words(version)
     # The row exists before conversion, so a kept source always has a durable record.
-    source_warning = await register_source(
+    provider_metadata_retained = await register_source(
         state,
         civitai_record(
             version,
@@ -163,7 +163,6 @@ async def convert_downloaded(
             downloaded,
             "Conversion unsupported",
             trigger_words=words,
-            warnings=(source_warning,) if source_warning else (),
         )
     await mark_downloaded(state, downloaded.sha256)
     if cancel is not None and cancel.is_set():
@@ -188,7 +187,6 @@ async def convert_downloaded(
             False,
             note,
             words,
-            (source_warning,) if source_warning else (),
         )
 
     try:
@@ -211,7 +209,7 @@ async def convert_downloaded(
         return await kept(str(exc) or "The converted LoRA could not be retained.", refused=False)
 
     retained = prepared.retained
-    warnings: list[str] = [warning for warning in (source_warning, prepared.metadata_warning) if warning]
+    warnings: list[str] = []
     try:
         # Removal and rename share this lease. Keep the verified checkpoint in place until source cleanup finishes.
         async with resource_lease(state, f"content:{retained.sha256}:{retained.size}"):
@@ -223,7 +221,7 @@ async def convert_downloaded(
                     downloaded.sha256,
                     retained.sha256,
                     retained.path,
-                    keep_source=bool(prepared.metadata_warning or source_warning),
+                    keep_source=not (prepared.source_metadata_retained and provider_metadata_retained),
                 )
             )
     except (AssetsBusyError, ValidationError, OSError) as exc:

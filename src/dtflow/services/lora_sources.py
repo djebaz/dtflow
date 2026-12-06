@@ -90,29 +90,27 @@ def civitai_record(
     )
 
 
-async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> str | None:
+async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> bool:
     """Persist provenance for a verified download (refreshes an existing row without losing a user correction)."""
 
     async def action(registry):
-        warning = None
+        retained = True
         try:
             await registry.record_source_descriptions(record)
         except (OSError, ValueError, TypeError, RecursionError, ValidationError, PersistenceError):
-            warning = (
-                "Civitai descriptive metadata could not be saved. Existing metadata and the source were preserved."
-            )
+            retained = False
             diagnostic_event(
                 log,
                 "lora_metadata.provider_retention_failed",
                 level=logging.WARNING,
                 data={"reason": "persistence_unavailable"},
             )
-        await registry.record_source(record, download_only=download_only, preserve_existing=warning is not None)
-        return warning
+        await registry.record_source(record, download_only=download_only)
+        return retained
 
-    warning = await _scoped(Path(state), action)
+    retained = await _scoped(Path(state), action)
     diagnostic_event(log, "lora_source.registered", data={"provider": record.provider})
-    return warning
+    return retained
 
 
 async def mark_downloaded(state: Path, sha256: str) -> None:
@@ -168,7 +166,7 @@ async def finish_conversion(
 
     Call only after the converted ``.ckpt`` is retained and verified: ``retained`` must be that file and is checked to
     exist before anything is deleted. The row stays as provenance, marked "source file deleted". Returns True when a
-    source file was deleted. ``keep_source`` preserves it after an optional descriptive-retention warning while still
+    source file was deleted. ``keep_source`` preserves it after a failure to retain this source's descriptions while still
     recording the completed conversion."""
     try:
         info = Path(retained).lstat()
@@ -183,6 +181,13 @@ async def finish_conversion(
             sha256, state="converted", detail="", converted=(converted_sha256, info.st_size)
         ):
             raise ValidationError("No source row exists for this file; it was kept.")
+        try:
+            await registry.link_source_descriptions(sha256, (converted_sha256, info.st_size))
+        except (OSError, ValueError, TypeError, RecursionError, ValidationError, PersistenceError):
+            diagnostic_event(
+                log, "lora_metadata.link_failed", level=logging.WARNING, data={"reason": "persistence_unavailable"}
+            )
+            return False
         if keep_source:
             return False
         deleted = _delete_file(path)
