@@ -231,3 +231,100 @@ def usage_sections(metadata: dict) -> tuple[MetadataSection, ...]:
             if section := _section(title, rows):
                 sections.append(section)
     return tuple(sections + examples)
+
+def _field_label(key: str) -> str:
+    """Readable labels for supplementary fields already allowlisted by the metadata service."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key.replace("_", " "))
+    return words[:1].upper() + words[1:]
+
+
+def _fact_rows(fields: dict, *, prefix: str = ""):
+    """Flatten retained structured facts into selectable key/value rows, not raw JSON."""
+    for key, value in fields.items():
+        label = prefix + _field_label(key)
+        if isinstance(value, dict):
+            yield from _fact_rows(value, prefix=label + " · ")
+        elif isinstance(value, list) and value and isinstance(value[0], dict):
+            for index, item in enumerate(value, 1):
+                yield from _fact_rows(item, prefix=f"{label} {index} · ")
+        elif shown := _value(value):
+            yield label, description_text(shown) if "description" in key.lower() else shown
+
+
+def details_sections(metadata: dict) -> tuple[MetadataSection, ...]:
+    """Full read-only projection; reuse the usage and example sections verbatim."""
+    sections = list(usage_sections(metadata))
+    if section := _section("Saved metadata", (("Saved trigger words", metadata.get("saved_trigger_words")),)):
+        sections.insert(0, section)
+
+    def append(title, rows):
+        if section := _section(title, rows, kind="facts"):
+            sections.append(section)
+
+    for observation in metadata.get("providers", ()):
+        title = _provider_title(observation)
+        details = observation.get("details", {})
+        append(
+            f"Identity and provenance · {title}",
+            (
+                ("Creator", observation.get("creator")),
+                ("Model ID", observation.get("model_id")),
+                ("Version ID", observation.get("version_id")),
+                ("File ID", observation.get("file_id")),
+                ("Base model", observation.get("base_model_label")),
+                ("Original filename", observation.get("original_filename")),
+                ("Source SHA-256", observation.get("source_sha256")),
+                ("Source size (bytes)", observation.get("source_size")),
+                ("Availability", observation.get("availability")),
+                ("File format", observation.get("file_format")),
+                ("File precision", observation.get("file_precision")),
+            ),
+        )
+        for group, label in (("model", "Model"), ("version", "Version"), ("file", "File")):
+            fields = details.get(group, {})
+            excluded = {"description", "tags", "trainedWords", "trainingDetails"}
+            append(f"{label} information · {title}", _fact_rows({k: v for k, v in fields.items() if k not in excluded}))
+        append(f"Training · {title}", _fact_rows(details.get("version", {}).get("trainingDetails", {})))
+        for key, label in (("files", "Related files"), ("versions", "Related versions")):
+            rows = []
+            for index, item in enumerate(details.get(key, ()), 1):
+                name = _value(item.get("name")) or f"{label} {index}"
+                fields = {k: v for k, v in item.items() if k not in {"name", "description", "trainedWords", "tags"}}
+                rows.extend(_fact_rows(fields, prefix=name + " · "))
+            append(f"{label} · {title}", rows)
+        append(f"License · {title}", _fact_rows(observation.get("license", {})))
+        for scope, metrics in observation.get("statistics", {}).items():
+            append(
+                f"Statistics ({scope}) · {title}",
+                (
+                    (_field_label(key), f"{value['value']} · observed {value['observed_at']}")
+                    for key, value in metrics.items()
+                ),
+            )
+
+    for key, title in (("embedded_sources", "Embedded source"), ("legacy_outputs", "Legacy output")):
+        for index, observation in enumerate(metadata.get(key, ()), 1):
+            record = observation["metadata"]
+            fields = record.get("fields", {})
+            append(
+                f"Training and provenance · {title} {index}",
+                (
+                    ("Title", fields.get("modelspec.title")),
+                    ("Author", fields.get("modelspec.author")),
+                    ("Date", fields.get("modelspec.date")),
+                    ("License", fields.get("modelspec.license")),
+                    ("Architecture", fields.get("modelspec.architecture")),
+                    ("Trained as", fields.get("ss_output_name")),
+                    ("Base model", fields.get("ss_base_model_version")),
+                    ("Checkpoint", fields.get("ss_sd_model_name")),
+                    ("Network module", fields.get("ss_network_module")),
+                    ("Rank", fields.get("ss_network_dim")),
+                    ("Alpha", fields.get("ss_network_alpha")),
+                    ("Resolution", fields.get("ss_resolution")),
+                    ("ModelSpec resolution", fields.get("modelspec.resolution")),
+                    ("Epochs", fields.get("ss_num_epochs")),
+                    ("Source SHA-256", observation.get("source_sha256")),
+                    ("Source size (bytes)", observation.get("source_size")),
+                ),
+            )
+    return tuple(sections)

@@ -14,11 +14,18 @@ import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
-from dtflow.core.lora_metadata import civitai_model_page_url
+from dtflow.core.lora_metadata import (
+    capture_provider_details,
+    capture_provider_examples,
+    capture_provider_statistics,
+    civitai_model_page_url,
+    provider,
+)
 from dtflow.services import civitai
 from dtflow.services.lora_convert.registry import (
     MAX_PROVIDER_LABEL,
@@ -125,6 +132,7 @@ class GalleryCard:
     family_badges: tuple[tuple[str, bool], ...] = ()  # (display label, converter support), independent of card colour
     base_model_labels: tuple[str, ...] = ()  # Exact observed provider labels, including versions without files.
     family_versions: tuple[tuple[str, int], ...] = ()  # Includes versions that cannot be downloaded in DTFlow.
+    inspection_only: tuple[dict, ...] = ()  # Bounded listing projections for versions with no download option.
 
     def family_page(self, label: str) -> tuple[str | None, bool]:
         """Prefer a unique downloadable version, otherwise use the known family versions."""
@@ -188,6 +196,13 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
     return replace(
         primary,
         options=tuple(options.values()),
+        inspection_only=tuple(
+            observation
+            for observation in {
+                entry["version_id"]: entry for entry in (*existing.inspection_only, *incoming.inspection_only)
+            }.values()
+            if observation["version_id"] not in {option.version.version_id for option in options.values()}
+        ),
         families=tuple(dict.fromkeys((*existing.families, *incoming.families))),
         family_badges=tuple(dict.fromkeys((*existing.family_badges, *incoming.family_badges))),
         family_versions=tuple(dict.fromkeys((*existing.family_versions, *incoming.family_versions))),
@@ -312,6 +327,32 @@ def _resolve(model: dict, version: dict, model_id: int, version_id: int) -> civi
     return civitai.normalise(model, version, model_id, version_id, primary[0] if len(primary) == 1 else None)
 
 
+def _inspection_observation(model: dict, version: dict) -> dict:
+    """Preserve already-listed metadata even when no file can be downloaded."""
+    creator = model.get("creator")
+    observation = provider(
+        {
+            "provider": "civitai",
+            "model_id": model["id"],
+            "version_id": version["id"],
+            "model_name": model.get("name"),
+            "version_name": version.get("name"),
+            "creator": creator.get("username") if isinstance(creator, dict) else None,
+            "model_description": model.get("description"),
+            "version_description": version.get("description"),
+            "base_model_label": version.get("baseModel"),
+            "tags": model.get("tags"),
+            "trigger_words": version.get("trainedWords"),
+            "availability": version.get("availability"),
+            "license": civitai._permissions(model),
+            "details": capture_provider_details(model, version, {}),
+        }
+    )
+    observation["statistics"] = capture_provider_statistics(model, version, datetime.now(timezone.utc).isoformat())
+    observation["examples"] = capture_provider_examples(version)
+    return observation
+
+
 def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCard | None:
     """Keep unsupported versions in All or browse-only selections; supported-only retains its original projection."""
     versions = [v for v in model.get("modelVersions") or [] if isinstance(v, dict)]
@@ -320,6 +361,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         return None
     shown: tuple[dict, int] | None = None
     options: list[VersionOption] = []
+    inspection_only: list[dict] = []
     families: list[str] = []
     badges: list[tuple[str, bool]] = []
     family_versions: list[tuple[str, int]] = []
@@ -370,12 +412,15 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         ]
         if not safetensors:
             problem = problem or "No downloadable .safetensors file is listed."
+        previous_count = len(options)
         for file in safetensors:
             try:
                 resolved = civitai.normalise(model, candidate, model_id, candidate_id, file["id"])
                 options.append(VersionOption(resolved, label, candidate_spec is not None))
             except civitai.CivitaiError as exc:
                 problem = problem or str(exc)
+        if len(options) == previous_count:
+            inspection_only.append(_inspection_observation(model, candidate))
     if not selected:
         selected = {spec.key for spec in supported_families()}
     if shown is None or (family != ALL_FAMILIES and selected.isdisjoint(family_keys)):
@@ -420,6 +465,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         family_badges=tuple(badges),
         family_versions=tuple(dict.fromkeys(family_versions)),
         base_model_labels=tuple(raw_labels),
+        inspection_only=tuple(inspection_only),
     )
 
 

@@ -1,0 +1,275 @@
+"""Read-only LoRA Details popup and the Downloads Gallery's local metadata adapter."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QPoint, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
+
+from dtflow.core.lora_metadata import civitai_model_page_url, identity, merge_provider_observations
+from dtflow.persistence.assets import AssetRegistry
+from dtflow.services.civitai_gallery import GalleryCard, VersionOption
+from dtflow.services.lora_descriptions import OPTIONAL_FAILURES, descriptive_metadata
+from dtflow.ui.lora_metadata_widgets import _label, _separator, section_widget
+from dtflow.ui.lora_presentation import details_sections
+from dtflow.ui.runner import AsyncRunner
+
+
+def _listing_observation(option: VersionOption) -> dict:
+    version = option.version
+    return {
+        **version.descriptive,
+        "provider": version.provider,
+        "model_id": version.model_id,
+        "version_id": version.version_id,
+        "file_id": version.file.id,
+        "model_name": version.model_name,
+        "version_name": version.version_name,
+        "creator": version.creator,
+        "base_model_label": version.base_model,
+        "original_filename": version.file.name,
+        "trigger_words": version.trained_words,
+        "tags": version.tags,
+        "license": version.permissions,
+        "availability": version.availability,
+    }
+
+
+async def _local_metadata(state: Path, option: VersionOption, listing: dict) -> dict:
+    """Use only the exact provider file and a verified local content identity."""
+    version = option.version
+    if version.file.id is None:
+        return {"providers": [listing]}
+    registry = AssetRegistry(state)
+    try:
+        await registry.open()
+        if version.file.sha256:
+            source = await registry.source(version.file.sha256)
+            candidates = (source,) if source else ()
+        else:
+            candidates = await registry.sources()
+    finally:
+        await registry.aclose()
+    keys = ("provider", "model_id", "version_id", "file_id")
+    exact = [row for row in candidates if all(row.get(key) == listing[key] for key in keys)]
+    if len(exact) != 1:
+        return {"providers": [listing]}
+    source = exact[0]
+    content = (source["sha256"], source["size"])
+    output = (source.get("converted_sha256"), source.get("converted_size"))
+    if not identity(*content):
+        return {"providers": [listing]}
+    retained = await descriptive_metadata(state, *(output if identity(*output) else content), include_examples=True)
+    matching = [
+        observation
+        for observation in retained.get("providers", ())
+        if all(observation.get(key) == listing[key] for key in keys)
+        and (observation.get("source_sha256"), observation.get("source_size")) == content
+    ]
+    combined = listing
+    for observation in matching:
+        combined = merge_provider_observations(combined, observation, fill_only=True)
+    return {
+        "providers": [combined],
+        "saved_trigger_words": retained.get("saved_trigger_words", ""),
+        "embedded_sources": [
+            item
+            for item in retained.get("embedded_sources", ())
+            if (item.get("source_sha256"), item.get("source_size")) == content
+        ],
+        "legacy_outputs": retained.get("legacy_outputs", ()),
+    }
+
+
+class LoraDetailsPopup(QFrame):
+    """Reusable native light-dismiss inspector. Opening it does not select or download anything."""
+
+    def __init__(self, host: QWidget, runner: AsyncRunner, state: Path | None):
+        super().__init__(host, Qt.WindowType.Popup)
+        self._host, self._runner, self._state = host, runner, state
+        self.setProperty("role", "card")
+        self.setAccessibleName("LoRA details")
+        self._ticket = None
+        self._choices: list[tuple[dict, VersionOption | None]] = []
+        self._cache = {}
+        self._source_url = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+        header = QHBoxLayout()
+        self._title = _label("LoRA details", "metadataCardTitle")
+        header.addWidget(self._title, 1)
+        close = QPushButton("×", self)
+        close.setFixedSize(28, 28)
+        close.setAccessibleName("Close LoRA details")
+        close.clicked.connect(self.close)
+        header.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self._close_button = close
+        layout.addLayout(header)
+        self._creator = _label("", "metadataCaption")
+        layout.addWidget(self._creator)
+        self._versions = QComboBox(self)
+        self._versions.setAccessibleName("Version or file to inspect")
+        self._versions.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        layout.addWidget(self._versions)
+        row = QHBoxLayout()
+        self._support = _label("", "metadataCaption")
+        row.addWidget(self._support, 1)
+        self._link = QPushButton("Open on Civitai ↗", self)
+        self._link.clicked.connect(self._open_source)
+        row.addWidget(self._link)
+        layout.addLayout(row)
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setProperty("role", "metadataContents")
+        self._sections = QVBoxLayout(body)
+        self._sections.setContentsMargins(0, 0, 6, 0)
+        self._sections.setSpacing(10)
+        self._scroll.setWidget(body)
+        layout.addWidget(self._scroll, 1)
+        self._versions.currentIndexChanged.connect(self._select)
+        escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        escape.activated.connect(self.close)
+        host.installEventFilter(self)
+
+    def open_card(self, card: GalleryCard) -> None:
+        self.close()
+        self._title.setText(card.name)
+        self._creator.setText(f"@{card.creator} · Civitai" if card.creator else "Civitai")
+        self._choices = [(_listing_observation(option), option) for option in card.options]
+        self._choices.extend((observation, None) for observation in card.inspection_only)
+        if not self._choices:
+            # Older/synthetic cards may have only the representative identity.
+            self._choices.append(
+                (
+                    {
+                        "provider": "civitai",
+                        "model_id": card.model_id,
+                        "version_id": card.version_id,
+                        "model_name": card.name,
+                        "version_name": card.version_name,
+                        "base_model_label": card.base_model,
+                        "trigger_words": card.trained_words,
+                        "tags": card.tags,
+                        "creator": card.creator,
+                    },
+                    None,
+                )
+            )
+        self._versions.blockSignals(True)
+        self._versions.clear()
+        for observation, option in self._choices:
+            parts = (observation.get("version_name") or "Version", observation.get("base_model_label"))
+            label = " · ".join(part for part in parts if part)
+            if option is not None:
+                label += f" · {option.version.file.name}"
+            self._versions.addItem(label)
+        index = next(
+            (i for i, (observation, _) in enumerate(self._choices) if observation["version_id"] == card.version_id), 0
+        )
+        self._versions.setCurrentIndex(index)
+        self._versions.blockSignals(False)
+        self._versions.setVisible(len(self._choices) > 1)
+        self._nsfw = bool(card.nsfw_label)
+        self._position()
+        self.show()
+        self.raise_()
+        self._close_button.setFocus()
+        self._select(index)
+
+    def _position(self) -> None:
+        bounds = self._host.rect()
+        origin = self._host.mapToGlobal(QPoint(0, 0))
+        width = min(max(420, round(bounds.width() * 0.52)), max(1, bounds.width() - 16))
+        self.setGeometry(origin.x() + bounds.width() - width - 8, origin.y() + 8, width, max(1, bounds.height() - 16))
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self._host and self.isVisible():
+            if event.type() == QEvent.Type.Hide:
+                self.close()
+            elif event.type() in (QEvent.Type.Resize, QEvent.Type.Move):
+                self._position()
+        return False
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if not self.rect().contains(event.position().toPoint()):
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+            event.accept()
+            self.close()
+            return
+        super().mousePressEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        # A dismissal click must not be replayed to a card, link or Download underneath.
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+        self._ticket = None
+        self._cache.clear()
+        self._choices.clear()
+        self._clear_sections()
+        super().hideEvent(event)
+
+    def _clear_sections(self) -> None:
+        while self._sections.count():
+            item = self._sections.takeAt(0)
+            if widget := item.widget():
+                widget.hide()
+                widget.deleteLater()
+
+    def _render(self, sections) -> None:
+        self._clear_sections()
+        for index, section in enumerate(sections):
+            if index:
+                self._sections.addWidget(_separator())
+            self._sections.addWidget(section_widget(section))
+        if not sections:
+            self._sections.addWidget(_label("No additional metadata available.", "metadataCaption"))
+        self._sections.addStretch(1)
+
+    def _select(self, index: int) -> None:
+        if not self.isVisible() or not 0 <= index < len(self._choices):
+            return
+        listing, option = self._choices[index]
+        self._source_url = civitai_model_page_url(listing["model_id"], listing["version_id"], nsfw=self._nsfw)
+        self._link.setVisible(bool(self._source_url))
+        support = option.support_text if option else "No downloadable file listed"
+        version = listing.get("version_name") or "Version"
+        self._support.setText(" · ".join(part for part in (version, listing.get("base_model_label"), support) if part))
+        self._scroll.verticalScrollBar().setValue(0)
+        ticket = self._ticket = object()
+        if index in self._cache:
+            self._render(self._cache[index])
+            return
+        self._clear_sections()
+        self._sections.addWidget(_label("Loading metadata…", "metadataCaption"))
+        self._sections.addStretch(1)
+
+        async def work():
+            metadata = {"providers": [listing]}
+            if option is not None and self._state is not None:
+                try:
+                    metadata = await _local_metadata(self._state, option, listing)
+                except OPTIONAL_FAILURES:
+                    pass
+            return await asyncio.to_thread(details_sections, metadata)
+
+        def delivered(result, failure):
+            if not self.isVisible() or self._ticket is not ticket:
+                return
+            sections = result if failure is None and result is not None else ()
+            self._cache[index] = sections
+            self._render(sections)
+
+        if not self._runner.closed:
+            self._runner.submit(work(), delivered)
+        else:
+            self._render(())
+
+    def _open_source(self) -> None:
+        if self._source_url:
+            QDesktopServices.openUrl(QUrl(self._source_url))

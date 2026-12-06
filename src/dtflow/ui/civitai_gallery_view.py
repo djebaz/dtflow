@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QImage,
+    QIcon,
     QKeySequence,
     QLinearGradient,
     QPainter,
@@ -60,6 +61,7 @@ from dtflow.services import civitai_catalogue
 from dtflow.services import civitai_gallery as gallery
 from dtflow.services.downloads import DOWNLOAD_ONLY_TEXT
 from dtflow.ui.gallery_loading import _SpinningRing
+from dtflow.ui.lora_details import LoraDetailsPopup
 from dtflow.ui.queue_composer import ValueChips
 from dtflow.ui.runner import AsyncRunner
 from dtflow.ui.scroll_step import WHEEL_STEP_PX
@@ -110,6 +112,7 @@ class CardDelegate(QStyledItemDelegate):
         self._pixmaps, self._state_of = pixmaps, state_of
         self.hovered_tag: tuple[int, str] | None = None
         self.side = CARD
+        self._details_icon = QIcon(str(Path(__file__).parents[1] / "resources/images/gallery/info.svg"))
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return QSize(self.side, self.side)
@@ -117,6 +120,10 @@ class CardDelegate(QStyledItemDelegate):
     @staticmethod
     def check_rect(rect: QRect) -> QRect:
         return QRect(rect.left() + 6, rect.top() + 6, 16, 16)
+
+    @staticmethod
+    def details_rect(rect: QRect) -> QRect:
+        return QRect(rect.right() - 28, rect.top() + 5, 23, 23)
 
     @staticmethod
     def button_rect(rect: QRect) -> QRect:
@@ -156,8 +163,9 @@ class CardDelegate(QStyledItemDelegate):
             y = rect.top() + 6 + 21 * index
             if y + 18 > rect.bottom() - 98:  # Keep links clear of the card's lower controls.
                 break
-            width = max(1, min(metrics.horizontalAdvance(family) + 28, rect.width() - 40))
-            yield QRect(rect.right() - 6 - width, y, width, 18), family, supported
+            reserve = 26 if index == 0 else 0
+            width = max(1, min(metrics.horizontalAdvance(family) + 28, rect.width() - 40 - reserve))
+            yield QRect(rect.right() - 6 - reserve - width, y, width, 18), family, supported
 
     @classmethod
     def family_at(cls, card: gallery.GalleryCard, rect: QRect, font: QFont, pos: QPoint) -> str | None:
@@ -260,6 +268,12 @@ class CardDelegate(QStyledItemDelegate):
                 QFontMetrics(tiny).elidedText(family, Qt.TextElideMode.ElideRight, max(0, label.width())),
             )
             painter.drawText(pill.adjusted(pill.width() - 16, 0, -3, 0), Qt.AlignmentFlag.AlignCenter, "↗")
+        # Details is available even when a file cannot be downloaded.
+        info = self.details_rect(rect)
+        painter.setBrush(QColor(21, 21, 21, 217))
+        painter.setPen(QPen(SECTION_BORDER, 1))
+        painter.drawRoundedRect(info, 4, 4)
+        self._details_icon.paint(painter, info.adjusted(3, 3, -3, -3))
         # Top left: the checkbox, then the badges.
         box = self.check_rect(rect)
         painter.setPen(QPen(QColor("#909090"), 1))
@@ -430,10 +444,12 @@ class _CardActionFilter(QObject):
         delegate: CardDelegate,
         on_download: Callable[[gallery.GalleryCard], None],
         on_tag: Callable[[str], None],
+        on_details: Callable[[gallery.GalleryCard], None],
     ):
         super().__init__(view.viewport())
         self._view, self._delegate = view, delegate
-        self._on_download, self._on_tag = on_download, on_tag
+        self._on_download, self._on_tag, self._on_details = on_download, on_tag, on_details
+        self._pressed_details: int | None = None
         self._pointing = False
         self._pressed_link: str | None = None
 
@@ -466,18 +482,29 @@ class _CardActionFilter(QObject):
         item = self._view.itemAt(position)
         card = item.data(CARD_ROLE) if item is not None else None
         url, exact = None, False
+        details = False
         if isinstance(card, gallery.GalleryCard):
             rect = self._view.visualItemRect(item).adjusted(1, 1, -1, -1)
+            details = CardDelegate.details_rect(rect).contains(position)
             family = CardDelegate.family_at(card, rect, self._view.font(), position)
             if family is not None:
                 url, exact = card.family_page(family)
         if event.type() == QEvent.Type.MouseButtonRelease:
+            pressed_details, self._pressed_details = self._pressed_details, None
+            if pressed_details is not None:
+                if details and card.model_id == pressed_details:
+                    self._on_details(card)
+                return True
             pressed, self._pressed_link = self._pressed_link, None
             if pressed and url == pressed:
                 QDesktopServices.openUrl(QUrl(url))
             return pressed is not None
         if button_event:
             self._pressed_link = None
+            self._pressed_details = None
+            if details:
+                self._pressed_details = card.model_id
+                return True
             if url:
                 self._pressed_link = url if event.type() == QEvent.Type.MouseButtonPress else ""
                 return True
@@ -490,8 +517,13 @@ class _CardActionFilter(QObject):
         tag = CardDelegate.tag_at(card, rect, self._view.font(), position)
         download = card.downloadable and CardDelegate.button_rect(rect).contains(position)
         if moving:
-            self._set_hover((card.model_id, tag) if tag is not None else None, bool(url) or tag is not None or download)
+            self._set_hover(
+                (card.model_id, tag) if tag is not None else None, bool(url) or tag is not None or download or details
+            )
             return False
+        if tooltip and details:
+            QToolTip.showText(event.globalPos(), "LoRA details", self._view.viewport())
+            return True
         if tooltip and url:
             action = "Open this version on Civitai" if exact else "Open the model page on Civitai"
             QToolTip.showText(event.globalPos(), action, self._view.viewport())
@@ -653,11 +685,15 @@ class GalleryTab(QObject):
         self._delegate.download_requested.connect(self._download_card)
         self._delegate.tag_requested.connect(self._add_tag)
         view.setItemDelegate(self._delegate)
-        self._card_action_filter = _CardActionFilter(view, self._delegate, self._download_card, self._add_tag)
+        self._details = LoraDetailsPopup(form, runner, self._preferences_state)
+        self._card_action_filter = _CardActionFilter(
+            view, self._delegate, self._download_card, self._add_tag, self._details.open_card
+        )
         view.viewport().installEventFilter(self._card_action_filter)
         self._family_page_shortcut = QShortcut(QKeySequence("Shift+F10"), view)
         self._family_page_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._family_page_shortcut.activated.connect(self._show_family_pages)
+        form.downloadsTabs.currentChanged.connect(self._details.close)
         self._spinner = _SpinningRing(view.viewport())
         self._spinner.hide()
         self._resized = _Resized(self._fit, view)
@@ -1144,6 +1180,7 @@ class GalleryTab(QObject):
         self._layout_filter_row()
 
     def shutdown(self) -> None:
+        self._details.close()
         if self._preferences_timer.isActive():
             self._preferences_timer.stop()
             self._save_preferences()
@@ -1164,6 +1201,7 @@ class GalleryTab(QObject):
     # ---------------------------------------------------------------------------------------- continuous listing
     def search(self) -> None:
         """Start an explicit keyword and/or tag search; preserve existing downloads."""
+        self._details.close()
         if self._runner.closed:
             return
         if self._preferences_timer.isActive():
@@ -1325,7 +1363,7 @@ class GalleryTab(QObject):
             item.setData(CARD_ROLE, card)
             choice = "Download directly" if len(card.options) == 1 else "Choose download versions"
             item.setData(
-                Qt.ItemDataRole.AccessibleTextRole, f"{card.tooltip()}. {choice}. Shift+F10 for Civitai links."
+                Qt.ItemDataRole.AccessibleTextRole, f"{card.tooltip()}. {choice}. Shift+F10 for Details and Civitai links."
             )
             item.setToolTip(card.tooltip())
         self._fit()
@@ -1581,6 +1619,8 @@ class GalleryTab(QObject):
         if not isinstance(card, gallery.GalleryCard):
             return
         menu = QMenu(self._view)
+        menu.addAction("Details", lambda: self._details.open_card(card))
+        menu.addSeparator()
         for family in card.families:
             url, exact = card.family_page(family)
             if url:

@@ -125,11 +125,12 @@ def _prompt_card(label: str, text: str, action_for) -> QFrame:
     return card
 
 
-def _settings(rows: tuple[tuple[str, str], ...], action_for) -> QWidget:
+def _settings(rows: tuple[tuple[str, str], ...], action_for, *, title: str | None = "Example settings") -> QWidget:
     host = QWidget()
     host.setProperty("role", "metadataContents")
     column = _column(host)
-    column.addWidget(_heading("Example settings", "settings"))
+    if title:
+        column.addWidget(_heading(title, "settings"))
     grid = QGridLayout()
     grid.setContentsMargins(0, 0, 0, 0)
     grid.setHorizontalSpacing(8)
@@ -145,11 +146,14 @@ def _settings(rows: tuple[tuple[str, str], ...], action_for) -> QWidget:
     return host
 
 
-def _section_widget(section: MetadataSection, action_for) -> QWidget:
+def section_widget(section: MetadataSection, action_for=None) -> QWidget:
     host = QWidget()
     host.setProperty("role", "metadataContents")
     column = _column(host, spacing=5)
     column.addWidget(_heading(section.title, "document" if section.kind == "example" else "info"))
+    if section.kind == "facts":
+        column.addWidget(_settings(section.rows, None, title=None))
+        return host
     if section.kind == "example":
         settings = []
         for label, value in section.rows:
@@ -305,4 +309,4 @@ class MetadataAccordion(QFrame):
                 if section.kind == "example" and not examples:
                     self._body.addWidget(_heading("Examples (text only)", "layers"))
                     examples = True
-                self._body.addWidget(_section_widget(section, self._action_for))
+                self._body.addWidget(section_widget(section, self._action_for))

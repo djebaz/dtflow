@@ -40,3 +40,4 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 - PRs: #664, #666, #671, #673, #674, #675.
 - Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, and centralized descriptive LoRA metadata with legacy migration.
+- Browse Civitai cards offer a read-only LoRA Details popup before and after download, with independent version/file inspection, local metadata enrichment and outside-click dismissal without changing download selection (#677, iteration 2).
