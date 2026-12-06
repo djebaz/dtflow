@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+from urllib.parse import urlsplit
 
 
 def civitai_model_page_url(model_id: object, version_id: object = None, *, nsfw: bool = False) -> str | None:
@@ -188,16 +189,16 @@ def provider(value: object) -> dict:
 _MODEL_FIELDS = (
     "id name description type checkpointType nsfw nsfwLevel availability supportsGeneration "
     "allowNoCredit allowCommercialUse allowDerivatives allowDifferentLicense minor poi sfwOnly mode "
-    "createdAt updatedAt tags"
+    "createdAt updatedAt tags baseModels userId hasActivePaidAccess hasSfwFace coverImageId sfwCoverImageId"
 ).split()
 _VERSION_FIELDS = (
     "id modelId name description air nsfwLevel createdAt updatedAt publishedAt status trainedWords "
     "trainingStatus baseModel baseModelType uploadType usageControl supportsGeneration availability "
-    "clipSkip vaeId earlyAccessTimeFrame earlyAccessEndsAt licensingFee"
+    "clipSkip vaeId earlyAccessTimeFrame earlyAccessEndsAt licensingFee index flags covered coveredNext"
 ).split()
 _FILE_FIELDS = (
     "id modelVersionId name type sizeKB primary pickleScanResult virusScanResult scannedAt "
-    "isRequired required isLinkedComponent componentType"
+    "isRequired required isLinkedComponent componentType overrideName"
 ).split()
 _TRAINING_FIELDS = (
     "baseModel baseModelType baseModelId baseModelVersionId modelVersionId checkpoint checkpointId "
@@ -206,20 +207,39 @@ _TRAINING_FIELDS = (
     "unetLearningRate textEncoderLearningRate lrScheduler lrSchedulerNumCycles lrWarmupSteps "
     "batchSize trainBatchSize gradientAccumulationSteps seed clipSkip flipAug shuffleCaption "
     "keepTokens minSnrGamma noiseOffset networkModule mixedPrecision precision "
-    "enableBucket minBucketReso maxBucketReso bucketResoSteps"
+    "enableBucket minBucketReso maxBucketReso bucketResoSteps lr engine ecosystem shuffleTokens "
+    "flipAugmentation trainTextEncoder textEncoderLr highPriority mediaType staging type negativePrompt"
 ).split()
 _GENERATION_FIELDS = (
     "prompt negativePrompt negative_prompt seed steps sampler scheduler cfgScale guidance guidanceScale "
     "clipSkip Size size width height Model model ModelHash modelHash denoisingStrength "
-    "denoising_strength strength VAE vae vaeHash hiresUpscale hiresSteps hiresSampler hiresUpscaler"
-).split() + ["Hires upscale", "Hires steps", "Hires upscaler", "Denoising strength", "CFG scale", "Clip skip"]
+    "denoising_strength strength VAE vae vaeHash hiresUpscale hiresSteps hiresSampler hiresUpscaler "
+    "denoise RNG engine ecosystem models vaes quantity resolution outputFormat priority Version"
+).split() + [
+    "Hires upscale",
+    "Hires steps",
+    "Hires upscaler",
+    "Denoising strength",
+    "CFG scale",
+    "Clip skip",
+    "Model hash",
+    "Schedule type",
+    "Created Date",
+    "Module 1",
+    "Module 2",
+    "Module 3",
+    "Module 4",
+    "Template",
+    "Negative Template",
+]
 _RESOURCE_FIELDS = (
     "id modelId modelVersionId versionId resourceId name type modelType baseModel air hash weight "
-    "strength modelHash fileId"
+    "strength modelHash fileId unmatched"
 ).split()
 _IMAGE_FIELDS = (
     "id postId username type width height nsfw nsfwLevel browsingLevel createdAt "
-    "hash blurhash baseModel modelVersionIds hasMeta metadataAvailable"
+    "hash blurhash baseModel modelVersionIds hasMeta metadataAvailable onSite hasPositivePrompt "
+    "availability minor poi remixOfId"
 ).split()
 _IMAGE_STAT_FIELDS = "cryCount laughCount likeCount dislikeCount heartCount commentCount collectedCount".split()
 _MAX_RELATED = 256
@@ -266,8 +286,8 @@ def _file_details(value: object) -> dict:
     if not isinstance(value, dict):
         return result
     for key, names in (
-        ("metadata", "format fp size quantization quantizationType precision"),
-        ("hashes", "AutoV1 AutoV2 AutoV3 SHA256 BLAKE3 CRC32"),
+        ("metadata", "format fp size quantization quantizationType precision isRequired"),
+        ("hashes", "AutoV1 AutoV2 AutoV3 SHA256 SHA256_12 BLAKE3 CRC32"),
     ):
         if fields := _fields(value.get(key), names.split()):
             result[key] = fields
@@ -277,13 +297,18 @@ def _file_details(value: object) -> dict:
 def _training(value: object) -> dict:
     result = _fields(value, _TRAINING_FIELDS)
     if isinstance(value, dict):
+        samples = value.get("samplePrompts")
+        if isinstance(samples, list):
+            prompts = [item for raw in samples[:_MAX_EXAMPLES] if (item := text(raw, MAX_DESCRIPTION_CHARS))]
+            if prompts:
+                result["samplePrompts"] = prompts
         for key in ("params", "trainingParams", "parameters", "settings"):
             if fields := _fields(value.get(key), _TRAINING_FIELDS):
                 result[key] = fields
     return result
 
 
-def _version_details(value: object) -> dict:
+def _version_details(value: object, *, include_files: bool = False) -> dict:
     result = _fields(value, _VERSION_FIELDS)
     if not isinstance(value, dict):
         return result
@@ -291,9 +316,11 @@ def _version_details(value: object) -> dict:
         result["trainingDetails"] = training
     if paid := _fields(
         value.get("paidAccess"),
-        "type price currency amount startsAt endsAt earlyAccessEndsAt availability".split(),
+        "type price currency amount startsAt endsAt earlyAccessEndsAt availability permanent".split(),
     ):
         result["paidAccess"] = paid
+    if include_files and (files := _related(value.get("files"), _file_details)):
+        result["files"] = files
     return result
 
 
@@ -323,7 +350,7 @@ def provider_details(value: object, *, budget: int = MAX_RECORD_BYTES - 256) -> 
             if len(encode(candidate).encode("utf-8")) <= budget:
                 result = candidate
     # Keep whole related records; one very large catalogue must not discard every sibling.
-    for key, project in (("files", _file_details), ("versions", _version_details)):
+    for key, project in (("files", _file_details), ("versions", lambda v: _version_details(v, include_files=True))):
         raw = value.get(key)
         if not isinstance(raw, list):
             continue
@@ -380,20 +407,40 @@ def merge_provider_observations(previous: dict, incoming: dict, *, fill_only: bo
     return result
 
 
+def _named_strings(value: object, limit: int = MAX_TEXT_CHARS) -> dict:
+    """Retain bounded public named hashes or prompt templates, not arbitrary nested objects."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: item
+        for key, raw in list(value.items())[:_MAX_RELATED]
+        if text(key, MAX_TAG_CHARS) is not None and (item := text(raw, limit)) is not None
+    }
+
+
 def _example(value: object) -> dict:
     result = _fields(value, _IMAGE_FIELDS)
     if not isinstance(value, dict):
         return result
     if stats := _fields(value.get("stats"), _IMAGE_STAT_FIELDS):
         result["stats"] = stats
+    if metadata := _fields(value.get("metadata"), "hash size width height nsfwLevelReason".split()):
+        result["metadata"] = metadata
     raw = value.get("meta")
     meta = _fields(raw, _GENERATION_FIELDS)
     if isinstance(raw, dict):
-        for key in ("resources", "civitaiResources"):
+        for key in ("resources", "civitaiResources", "additionalResources"):
             if resources := _related(raw.get(key), lambda item: _fields(item, _RESOURCE_FIELDS)):
                 meta[key] = resources
-        if hashes := _fields(raw.get("hashes"), ["Model", "VAE", "model", "vae"]):
+        if hashes := _named_strings(raw.get("hashes")):
             meta["hashes"] = hashes
+        for key in ("Template", "Negative Template"):
+            if templates := _named_strings(raw.get(key), MAX_DESCRIPTION_CHARS):
+                meta[key] = templates
+        if ratio := _fields(raw.get("aspectRatio"), ["width", "height", "value"]):
+            meta["aspectRatio"] = ratio
+        if extra := _fields(raw.get("extra"), ["sourceImageIds"]):
+            meta["extra"] = extra
     if meta:
         result["meta"] = meta
     return result if len(encode(result).encode("utf-8")) <= _MAX_EXAMPLE_BYTES else {}
@@ -415,7 +462,7 @@ def provider_examples(value: object) -> dict:
 
 
 def capture_provider_examples(version: dict) -> dict:
-    """Use explicit image IDs or an exact observation digest; never identify images by names."""
+    """Use image IDs or public media URL identity without storing URLs; fall back to an observation digest."""
     images = version.get("images")
     if not isinstance(images, list):
         return {}
@@ -427,8 +474,19 @@ def capture_provider_examples(version: dict) -> dict:
         if type(identifier) is int and identifier > 0:
             key = f"id:{identifier}"
         else:
-            key = "media:" + hashlib.sha256(encode(item).encode("utf-8")).hexdigest()
-        result[key] = item
+            media = raw.get("url")
+            # Listing and exact-version responses describe the same preview with the same media URL.
+            # Exclude query/fragment (which can carry authorization) and never persist the URL itself.
+            if isinstance(media, str):
+                try:
+                    parts = urlsplit(media)
+                    media = parts._replace(query="", fragment="").geturl() if parts.scheme == "https" else None
+                except ValueError:
+                    media = None
+            else:
+                media = None
+            key = "media:" + hashlib.sha256((media or encode(item)).encode("utf-8")).hexdigest()
+        result[key] = merge_provider_observations(result.get(key, {}), item)
     return provider_examples(result)
 
 
@@ -452,7 +510,10 @@ def provider_statistics(value: object) -> dict:
     if not isinstance(value, dict):
         return {}
     result = {}
-    for scope in ("model", "version"):
+    scopes = ["model", "version"] + [
+        scope for scope in value if isinstance(scope, str) and re.fullmatch(r"version:[0-9]{1,12}", scope)
+    ][:_MAX_RELATED]
+    for scope in scopes:
         metrics = value.get(scope)
         if not isinstance(metrics, dict):
             continue
@@ -473,7 +534,18 @@ def provider_statistics(value: object) -> dict:
 def capture_provider_statistics(model: dict, version: dict, observed_at: str) -> dict:
     """Project public statistics from existing responses; never initiate a refresh."""
     result = {}
-    for scope, source in (("model", model), ("version", version)):
+    sources = [("model", model), ("version", version)]
+    siblings = model.get("modelVersions")
+    if isinstance(siblings, list):
+        sources.extend(
+            (f"version:{item['id']}", item)
+            for item in siblings[:_MAX_RELATED]
+            if isinstance(item, dict)
+            and type(item.get("id")) is int
+            and 0 < item["id"] < 10**12
+            and item["id"] != version.get("id")
+        )
+    for scope, source in sources:
         metrics = source.get("stats")
         if isinstance(metrics, dict):
             result[scope] = {

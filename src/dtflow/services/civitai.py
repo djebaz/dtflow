@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -148,6 +148,7 @@ class CivitaiVersion:
     availability: str | None
     file: CivitaiFile
     descriptive: dict = field(default_factory=dict, repr=False)
+    exact_version: bool = field(default=False, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +159,7 @@ class DownloadedFile:
     display_name: str  # sanitised server filename, a display value only
     reused: bool  # an existing stored file with the same published hash was used; nothing was transferred
     hash_verified: bool  # False only when Civitai published no SHA-256
+    descriptive: dict = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,9 +315,9 @@ def _transient(exc: BaseException) -> CivitaiError:
     )
 
 
-def _fetch_json(client: httpx.Client, url: str, token: str | None) -> dict:
+def _fetch_json(client: httpx.Client, url: str, token: str | None, *, attempts: int = 2) -> dict:
     """Bounded metadata GET with one retry for definite connectivity/timeout failures; returns the JSON object."""
-    for attempt in (0, 1):
+    for attempt in range(attempts):
         try:
             with ExitStack() as stack:
                 response = _open(stack, client, url, token, same_host_only=True)
@@ -332,7 +334,7 @@ def _fetch_json(client: httpx.Client, url: str, token: str | None) -> dict:
                         )
             break
         except TRANSIENT as exc:
-            if attempt:
+            if attempt + 1 == attempts:
                 raise _transient(exc) from exc
         except httpx.HTTPError as exc:
             raise _transient(exc) from exc
@@ -425,7 +427,9 @@ def first_still_image(version: dict) -> dict:
     return next((image for image in images if isinstance(image, dict) and image.get("type") == "image"), {})
 
 
-def normalise(model: dict, version: dict, model_id: int, version_id: int, file_id: int | None) -> CivitaiVersion:
+def normalise(
+    model: dict, version: dict, model_id: int, version_id: int, file_id: int | None, *, exact_version: bool = False
+) -> CivitaiVersion:
     model_type = _text(model.get("type"), 40)
     if model_type != LORA_TYPE:
         raise CivitaiError(f"This Civitai item is a {model_type or 'unknown type'}, not a LoRA; it was not used.")
@@ -530,6 +534,7 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
         availability=_text(version.get("availability"), 40),
         file=candidates[0],
         descriptive=descriptive,
+        exact_version=exact_version,
     )
 
 
@@ -553,7 +558,7 @@ def resolve(
             listed = [v.get("id") for v in model.get("modelVersions") or [] if isinstance(v, dict)]
             if ref.version_id not in listed:
                 raise CivitaiError("Civitai's model does not list the requested version; it was not used.")
-            return normalise(model, version, model_id, ref.version_id, file_id)
+            return normalise(model, version, model_id, ref.version_id, file_id, exact_version=True)
         model = _get_json(client, f"/models/{ref.model_id}", token, ref.model_id)
         versions = [
             v for v in model.get("modelVersions") or [] if isinstance(v, dict) and _int(v.get("id")) is not None
@@ -784,6 +789,65 @@ def validate_download(version: CivitaiVersion) -> None:
         raise CivitaiError("The download address does not match this Civitai version.")
 
 
+def _enrich_download(
+    version: CivitaiVersion,
+    downloaded: DownloadedFile,
+    token: str | None,
+    cancel: threading.Event | None,
+) -> DownloadedFile:
+    """Capture exact-version public metadata after verified acquisition, without changing its outcome."""
+    if version.exact_version or (cancel is not None and cancel.is_set()):
+        return downloaded
+    try:
+        # Keep the optional request's timeout independent of file transfer.
+        with new_client() as client:
+            client.timeout = httpx.Timeout(5.0)
+            detail = _fetch_json(client, f"{API_ROOT}/model-versions/{version.version_id}", token, attempts=1)
+        if detail.get("id") != version.version_id or detail.get("modelId") != version.model_id:
+            raise CivitaiError("The version metadata does not match the selected model and version.")
+        files = detail.get("files")
+        chosen = {}
+        if isinstance(files, list):
+            chosen = next(
+                (
+                    item
+                    for item in files
+                    if isinstance(item, dict)
+                    and (
+                        (version.file.id is not None and _int(item.get("id")) == version.file.id)
+                        or (version.file.id is None and _sha256(item.get("hashes")) == downloaded.sha256)
+                    )
+                    and _sha256(item.get("hashes")) in (None, downloaded.sha256)
+                ),
+                {},
+            )
+        model = detail.get("model")
+        model = model if isinstance(model, dict) else {}
+        observation = descriptive_projection(
+            {
+                "version_description": detail.get("description"),
+                "version_created_at": detail.get("createdAt"),
+                "version_updated_at": detail.get("updatedAt"),
+                "version_published_at": detail.get("publishedAt"),
+                "base_model_type": detail.get("baseModelType"),
+                "availability": detail.get("availability"),
+                "clip_skip": detail.get("clipSkip"),
+            }
+        )
+        observation["details"] = capture_provider_details(model, detail, chosen)
+        observation["statistics"] = capture_provider_statistics({}, detail, datetime.now(timezone.utc).isoformat())
+        observation["examples"] = capture_provider_examples(detail)
+        return replace(downloaded, descriptive=observation)
+    except Exception:  # noqa: BLE001 - supplementary metadata cannot fail an acquired download
+        diagnostic_event(
+            log,
+            "lora_metadata.version_enrichment_failed",
+            level=logging.WARNING,
+            data={"reason": "metadata_unavailable"},
+        )
+        return downloaded
+
+
 def download(
     version: CivitaiVersion,
     state: Path,
@@ -807,7 +871,9 @@ def download(
         existing = _stored(directory, file.sha256, file.size_bytes)
         if existing is not None:
             diagnostic_event(log, "civitai.download.reused", data={"version_id": version.version_id})
-            return DownloadedFile(existing, file.sha256, existing.stat().st_size, name, True, True)
+            return _enrich_download(
+                version, DownloadedFile(existing, file.sha256, existing.stat().st_size, name, True, True), token, cancel
+            )
     staging_dir = directory / STAGING_DIR
     _ensure_plain_dir(staging_dir)
     staging = staging_dir / f"dl-{uuid.uuid4().hex}.part"
@@ -834,10 +900,14 @@ def download(
         target = directory / f"{digest}.safetensors"
         if _stored(directory, digest, size) is not None:
             staging.unlink(missing_ok=True)  # same bytes already stored: deduplicate
-            return DownloadedFile(target, digest, size, name, True, bool(file.sha256))
+            return _enrich_download(
+                version, DownloadedFile(target, digest, size, name, True, bool(file.sha256)), token, cancel
+            )
         os.replace(staging, target)  # adopt the staged file in place: atomic, written once
         diagnostic_event(log, "civitai.download.finished", data={"version_id": version.version_id, "bytes": size})
-        return DownloadedFile(target, digest, size, name, False, bool(file.sha256))
+        return _enrich_download(
+            version, DownloadedFile(target, digest, size, name, False, bool(file.sha256)), token, cancel
+        )
     except OSError as exc:
         raise CivitaiError(
             "The download could not be written to DTFlow's data folder; check space and permissions."

@@ -18,6 +18,7 @@ import stat
 import time
 from pathlib import Path
 
+from dtflow.core.lora_metadata import merge_provider_observations
 from dtflow.core.models import ValidationError
 from dtflow.diagnostics import event as diagnostic_event
 from dtflow.persistence.assets import AssetRegistry, AssetsBusyError
@@ -86,7 +87,7 @@ def civitai_record(
         classification_source="provider" if family else "unknown",
         classification_evidence=family_evidence or (f"{version.provider} base model label" if family else ""),
         hash_verified=downloaded.hash_verified,
-        descriptive=version.descriptive,
+        descriptive=merge_provider_observations(version.descriptive, downloaded.descriptive),
     )
 
 
