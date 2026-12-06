@@ -492,7 +492,8 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
     # A detail response can be narrower than its matching nested model version.
     nested = next(
         (
-            item for item in model.get("modelVersions") or []
+            item
+            for item in model.get("modelVersions") or []
             if isinstance(item, dict) and _int(item.get("id")) == version_id
         ),
         {},

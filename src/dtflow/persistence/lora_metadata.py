@@ -131,7 +131,8 @@ def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
         key = f"legacy:{sha}:{size}:{digest}"
         inserted = db.execute(
             "INSERT OR IGNORE INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
-            "VALUES (?, 'legacy', NULL, NULL, ?)", (key, encoded)
+            "VALUES (?, 'legacy', NULL, NULL, ?)",
+            (key, encoded),
         ).rowcount
         link(db, sha, size, key)
         migrated += inserted
@@ -214,17 +215,13 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
                     not fill_only and observation["observed_at"] >= existing[metric]["observed_at"]
                 ):
                     existing[metric] = observation
-        db.execute(
-            "UPDATE lora_descriptive_records SET statistics_json=? WHERE record_id=?", (encode(previous), key)
-        )
+        db.execute("UPDATE lora_descriptive_records SET statistics_json=? WHERE record_id=?", (encode(previous), key))
     if examples:
         row = db.execute("SELECT examples_json FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
         previous = provider_examples(decode(row["examples_json"]))
         # Add or enrich complete examples within the existing budget; never evict older examples.
         for example_id, observation in examples.items():
-            merged = merge_provider_observations(
-                previous.get(example_id, {}), observation, fill_only=fill_only
-            )
+            merged = merge_provider_observations(previous.get(example_id, {}), observation, fill_only=fill_only)
             candidate = {**previous, example_id: merged}
             if provider_examples(candidate) == candidate:
                 previous = candidate

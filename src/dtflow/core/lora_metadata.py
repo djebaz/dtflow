@@ -184,7 +184,6 @@ def provider(value: object) -> dict:
     return out
 
 
-
 # Public provider declarations, separate from the operational projection.
 _MODEL_FIELDS = (
     "id name description type checkpointType nsfw nsfwLevel availability supportsGeneration "
@@ -330,13 +329,15 @@ def provider_details(value: object) -> dict:
 
 def capture_provider_details(model: dict, version: dict, file: dict) -> dict:
     """Capture metadata already present in the selected download response."""
-    return provider_details({
-        "model": model,
-        "version": version,
-        "file": file,
-        "versions": model.get("modelVersions"),
-        "files": version.get("files"),
-    })
+    return provider_details(
+        {
+            "model": model,
+            "version": version,
+            "file": file,
+            "versions": model.get("modelVersions"),
+            "files": version.get("files"),
+        }
+    )
 
 
 def merge_provider_observations(previous: dict, incoming: dict, *, fill_only: bool = False) -> dict:
@@ -353,10 +354,7 @@ def merge_provider_observations(previous: dict, incoming: dict, *, fill_only: bo
             for item in value:
                 identifier = item.get("id")
                 index = next(
-                    (
-                        i for i, entry in enumerate(combined)
-                        if identifier is not None and entry.get("id") == identifier
-                    ),
+                    (i for i, entry in enumerate(combined) if identifier is not None and entry.get("id") == identifier),
                     None,
                 )
                 if index is not None:
@@ -452,12 +450,7 @@ def provider_statistics(value: object) -> dict:
                 continue
             number = observation.get("value")
             timestamp = text(observation.get("observed_at"), 40)
-            if (
-                type(number) in (int, float)
-                and 0 <= number <= MAX_COUNT
-                and math.isfinite(number)
-                and timestamp
-            ):
+            if type(number) in (int, float) and 0 <= number <= MAX_COUNT and math.isfinite(number) and timestamp:
                 retained[key] = {"value": number, "observed_at": timestamp}
         if retained:
             result[scope] = retained
@@ -471,9 +464,7 @@ def capture_provider_statistics(model: dict, version: dict, observed_at: str) ->
         metrics = source.get("stats")
         if isinstance(metrics, dict):
             result[scope] = {
-                key: {"value": metrics[key], "observed_at": observed_at}
-                for key in STATISTIC_FIELDS
-                if key in metrics
+                key: {"value": metrics[key], "observed_at": observed_at} for key in STATISTIC_FIELDS if key in metrics
             }
     return provider_statistics(result)
 
