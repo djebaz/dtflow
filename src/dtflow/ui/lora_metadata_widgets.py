@@ -192,13 +192,16 @@ class _AccordionHeader(QPushButton):
         row.addLayout(labels, 1)
 
     def sizeHint(self):
-        return self.layout().sizeHint()
+        layout = self.layout()
+        return layout.sizeHint() if layout is not None else super().sizeHint()
 
     def minimumSizeHint(self):
-        return QSize(0, self.layout().minimumSize().height())
+        layout = self.layout()
+        return QSize(0, layout.minimumSize().height()) if layout is not None else super().minimumSizeHint()
 
     def heightForWidth(self, width):
-        return self.layout().heightForWidth(width)
+        layout = self.layout()
+        return layout.heightForWidth(width) if layout is not None else super().heightForWidth(width)
 
 
 class MetadataAccordion(QFrame):
@@ -213,7 +216,20 @@ class MetadataAccordion(QFrame):
         self._column.addWidget(self.header)
         self.body = QWidget(self)
         self.body.setProperty("role", "metadataContents")
-        self._body = _column(self.body, (9, 8, 9, 9), 8)
+        body_layout = _column(self.body, (9, 8, 9, 9), 8)
+        self._saved = QWidget(self.body)
+        self._saved.setProperty("role", "metadataContents")
+        saved_layout = _column(self._saved)
+        saved_layout.addWidget(_heading("Saved trigger words", "list-checks"))
+        self._saved_value = _label("")
+        saved_layout.addWidget(self._saved_value)
+        saved_layout.addWidget(_separator())
+        self._saved.hide()
+        body_layout.addWidget(self._saved)
+        details = QWidget(self.body)
+        details.setProperty("role", "metadataContents")
+        self._body = _column(details, spacing=8)
+        body_layout.addWidget(details)
         self._column.addWidget(self.body)
         self.body.hide()
         self._rendered = None
@@ -229,6 +245,8 @@ class MetadataAccordion(QFrame):
         self.header.title.setText(title)
         self.header.trigger.setText(caption)
         self.header.trigger.setVisible(bool(caption))
+        self._saved_value.setText(triggers or "")
+        self._saved.setVisible(bool(triggers))
         self.header.setAccessibleName(f"{title}. {caption}" if caption else title)
         self.header.updateGeometry()
 

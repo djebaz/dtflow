@@ -6,7 +6,6 @@ persistence, compatibility or generation authority belongs in this module.
 
 from __future__ import annotations
 
-import html
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -77,9 +76,11 @@ def _section(title: str, rows, *, kind: str = "usage") -> MetadataSection | None
     rows = tuple(rows)
     fields = tuple((label, shown) for label, value in rows if (shown := _value(value)))
     chips = tuple(
-        (label, tuple(part for item in value if (part := _value(item))))
+        (label, tuple(part for item in values if (part := _value(item))))
         for label, value in rows
-        if label in ("Provider trigger words", "Provider tags") and isinstance(value, (tuple, list))
+        if label in ("Provider trigger words", "Provider tags", "File-declared trigger words")
+        for values in (value if isinstance(value, (tuple, list)) else (value,),)
+        if _value(value)
     )
     return MetadataSection(title, fields, kind, chips) if fields else None
 
@@ -224,8 +225,3 @@ def usage_sections(metadata: dict) -> tuple[MetadataSection, ...]:
             if section := _section(title, rows):
                 sections.append(section)
     return tuple(sections + examples)
-
-
-def escaped_text(value: str) -> str:
-    """Only our own layout markup enters Qt; external text stays inert and copyable."""
-    return html.escape(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")

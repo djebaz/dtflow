@@ -3,6 +3,7 @@
 Prompt panels and picker hover cards only display saved data; neither reads providers nor changes prompts.
 """
 
+import asyncio
 import html
 import re
 from pathlib import Path
@@ -76,7 +77,8 @@ class HintLibrary:
                 metadata = await descriptive_metadata(self._state_dir, *content, include_examples=True)
             except OPTIONAL_FAILURES:
                 metadata = fallback
-            return usage_sections(metadata), metadata.get("saved_trigger_words", "")
+            sections = await asyncio.to_thread(usage_sections, metadata)
+            return sections, metadata.get("saved_trigger_words", "")
 
         self._runner.submit(read(), callback)
         return True
@@ -218,6 +220,12 @@ class PromptHintOverlay(QObject):
         close.clicked.connect(self.close)
         top.addWidget(close)
         column.addLayout(top)
+        self._context = QLabel(self.frame)
+        self._context.setProperty("role", "secondary")
+        self._context.setTextFormat(Qt.TextFormat.PlainText)
+        self._context.setWordWrap(True)
+        self._context.hide()
+        column.addWidget(self._context)
         self.content = QScrollArea(self.frame)
         self.content.setObjectName("promptHintsContent")
         self.content.setProperty("role", "pageScroll")
@@ -263,6 +271,8 @@ class PromptHintOverlay(QObject):
                 return
             self.close()
             self._button, self._selected, self._title = button, selected, title
+            self._context.setText(title)
+            self._context.setVisible(title != "Applied LoRAs")
             button.setToolTip("Hide LoRA prompt hints")
             button.setAccessibleName("Hide LoRA prompt hints")
             self.refresh()
@@ -273,6 +283,22 @@ class PromptHintOverlay(QObject):
                 self._on_toggle()
 
         button.toggled.connect(toggled)
+        # Workflows can rebuild the same node's editor without closing its pinned hints.
+        if (
+            self._button is not None
+            and self._button is not button
+            and isValid(self._button)
+            and title == self._title
+            and button.objectName()
+            and self._button.objectName() == button.objectName()
+        ):
+            previous = button.blockSignals(True)
+            button.setChecked(True)
+            button.blockSignals(previous)
+            button.setToolTip("Hide LoRA prompt hints")
+            button.setAccessibleName("Hide LoRA prompt hints")
+            self._button, self._selected = button, selected
+            self.refresh()
 
     def _selected_rows(self, source):
         selected = tuple(self._selected()) if self._selected is not None else ()
@@ -298,6 +324,7 @@ class PromptHintOverlay(QObject):
         card.set_expanded(checked)
         if checked:
             self._show_active(library(self.host))
+            self._layout.activate()
             self.content.ensureWidgetVisible(card.header, 0, 8)
 
     def _load_details(self, source, content) -> None:
