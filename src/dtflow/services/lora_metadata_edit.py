@@ -8,10 +8,13 @@ an accepted managed identifier, or alters a receipt. The asset writer lock is he
 from __future__ import annotations
 
 import re
+import logging
 from pathlib import Path
 from typing import Any
 
 from dtflow.core.models import ValidationError
+from dtflow.core.lora_metadata import identity
+from dtflow.diagnostics import event as diagnostic_event
 import asyncio
 
 from dtflow.persistence.assets import AssetRegistry, AssetsBusyError
@@ -19,25 +22,28 @@ from dtflow.services.lora_store import LoraStore
 from dtflow.services.lora_descriptions import OPTIONAL_FAILURES
 
 _ARCHITECTURE = re.compile(r"[a-z0-9_.-]+")
+log = logging.getLogger(__name__)
 
 
-async def read_lora_rows(state: Path) -> dict[tuple[str, int], dict[str, Any]]:
-    """Canonical metadata plus a detached descriptive projection; read-only and local."""
+async def read_lora_rows(state: Path, entries: list[dict]) -> tuple[dict, dict | None]:
+    """Read canonical rows and one descriptive projection for retained and no-copy identities."""
     registry = AssetRegistry(Path(state))
     await registry.open()
     try:
         records = await registry.lora_records()
+        contents = dict.fromkeys(
+            (row["sha256"], row["size"]) for row in (*entries, *records) if identity(row.get("sha256"), row.get("size"))
+        )
         try:
-            descriptions = await registry.descriptive_lora_metadata_many(
-                tuple((r["sha256"], r["size"]) for r in records)
-            )
+            descriptions = await registry.descriptive_lora_metadata_many(tuple(contents))
         except OPTIONAL_FAILURES:
-            descriptions = {}
-        for record in records:
-            record["descriptive_metadata"] = descriptions.get((record["sha256"], record["size"]))
+            diagnostic_event(
+                log, "lora_metadata.read_failed", level=logging.WARNING, data={"reason": "persistence_unavailable"}
+            )
+            descriptions = None  # keep the prior display projection; canonical rows are still usable
     finally:
         await registry.aclose()
-    return {(record["sha256"], record["size"]): record for record in records}
+    return {(record["sha256"], record["size"]): record for record in records}, descriptions
 
 
 def _indexed_identities(state: Path) -> frozenset[tuple[str, int]]:

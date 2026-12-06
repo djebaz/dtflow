@@ -28,6 +28,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Upgrade and compatibility
 
+- LoRA descriptive metadata is imported once from the legacy index into SQLite. If you run an older DTFlow build afterward, new descriptive metadata that it writes only to the index will not be imported automatically. Use the upgraded build for further LoRA preparation.
+
 ## Validations checklist
 
 ## Release audit

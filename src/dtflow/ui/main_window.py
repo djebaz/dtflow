@@ -90,7 +90,7 @@ from dtflow.ui.current_page_stack import CurrentPageStack
 from dtflow.ui.cloud_usage_panel import CloudUsagePanel
 from dtflow.services.lora_convert.source_metadata import DetailModel, detail_model
 from dtflow.core.lora_metadata import display_record
-from dtflow.services.lora_descriptions import descriptive_entries, migrate_descriptions_at_startup
+from dtflow.services.lora_descriptions import migrate_descriptions_at_startup
 from dtflow.ui.dt_storage_overlay import DtStorageOverlay, SegmentMeter, gigabytes
 from dtflow.ui.lora_metadata_overlay import LoraMetadataOverlay
 from dtflow.ui.lora_hints import HintLibrary, PromptHintOverlay
@@ -2378,34 +2378,13 @@ class MainWindow:
         def read():
             # Only the index and a stat per file: the table must paint at once. Hashing and naming follow separately.
             store = LoraStore(self.state_dir)
-            entries = asyncio.run(descriptive_entries(self.state_dir, store.entries()))
-            return len(Catalogue(self.state_dir).user_loras()), entries, store.usage()
+            return len(Catalogue(self.state_dir).user_loras()), store.entries(), store.usage()
 
         self._read_summary("loras", read, lambda result, error: self._custom_loras_read(result, error, rescan=rescan))
 
     def _refresh_lora_hint_data(self) -> None:
         """Refresh presentation metadata off Qt after Prepare or metadata edits; never hash or call a provider."""
 
-        def read():
-            entries = asyncio.run(descriptive_entries(self.state_dir, LoraStore(self.state_dir).entries()))
-            return entries, self._read_lora_records_sync(self.state_dir)
-
-        def delivered(result, error):
-            hints = self.form._lora_hint_library
-            if error is not None or result is None:
-                return  # keep what the other reads already filled; never wipe it on a failed refresh
-            hints.entries, hints.records = result
-            descriptions = {
-                (entry.get("sha256"), entry.get("size")): entry.get("descriptive_metadata") for entry in hints.entries
-            }
-            for entry in self._lora_entries:
-                identity = (entry.get("sha256"), entry.get("size"))
-                if identity in descriptions:
-                    entry["descriptive_metadata"] = descriptions[identity]
-            self._prompt_hints.refresh()
-            self.workflows.prompt_hints.refresh()
-
-        self._read_summary("lora_hints", read, delivered)
         self._read_summary("lora_records", self._read_lora_records, self._lora_library_read)
 
     def _custom_loras_read(self, result, error, *, rescan: bool = True) -> None:
@@ -2446,7 +2425,7 @@ class MainWindow:
         self._prompt_hints.refresh()
         self.workflows.prompt_hints.refresh()
         self._render_lora_table()  # the retained files show at once; metadata columns follow from a separate read
-        self._read_summary("lora_records", self._read_lora_records, self._lora_library_read)
+        self._read_summary("lora_records", lambda: self._read_lora_records(entries), self._lora_library_read)
         if rescan or self._lora_families_again:
             self._schedule_lora_families()
         self._read_summary("lora_unretained", self._read_unretained_loras, self._lora_unretained_read)
@@ -2598,31 +2577,24 @@ class MainWindow:
     def _lora_families_read(self, entries, error) -> None:
         if error is not None or entries is None or self._removing_retained_lora:
             return
-        descriptions = {
-            (entry.get("sha256"), entry.get("size")): entry.get("descriptive_metadata") for entry in self._lora_entries
-        }
-        for entry in entries:
-            entry["descriptive_metadata"] = descriptions.get((entry.get("sha256"), entry.get("size")))
         self._lora_entries = entries
         self._lora_formats = {(e.get("sha256"), e.get("size")): e.get("observed_format") for e in entries}
         self._lora_quantized = frozenset((e.get("sha256"), e.get("size")) for e in entries if e.get("has_q8p"))
         self._render_lora_table()
 
-    @staticmethod
-    def _read_lora_records_sync(state_dir):
-        async def read():
-            return await asyncio.wait_for(read_lora_rows(state_dir), 20)
-
-        return asyncio.run(read())
-
-    def _read_lora_records(self):
+    def _read_lora_records(self, entries=None):
         revision = self._lora_key_revision
+        if entries is None:
+            try:
+                entries = LoraStore(self.state_dir).entries()
+            except ValidationError:
+                pass  # independent SQLite metadata and key holdings remain readable
 
         async def read():
-            records = await read_lora_rows(self.state_dir)
+            records, descriptions = await read_lora_rows(self.state_dir, entries or [])
             owner = await self._active_credential_id() if self._lora_cloud else None
             prepared = await confirmed_contents(self.state_dir, owner[0]) if owner else frozenset()
-            return records, prepared, owner, revision
+            return records, descriptions, entries, prepared, owner, revision
 
         return asyncio.run(read())
 
@@ -2632,12 +2604,17 @@ class MainWindow:
             self._lora_prepare_owner = None
             self._render_lora_table()
             return  # the table keeps showing the retained files without local metadata
-        records, prepared, owner, revision = records
+        records, descriptions, entries, prepared, owner, revision = records
         if revision != self._lora_key_revision:
             return
         changed = prepared != self._lora_prepared or owner != self._lora_prepare_owner
         self._lora_prepared = prepared
         self._lora_prepare_owner = owner
+        hints = self.form._lora_hint_library
+        if entries is not None:
+            hints.entries = entries
+        if descriptions is not None:
+            hints.descriptions = descriptions
         self._lora_records_read(records, None, force_render=changed)
 
     def _lora_records_read(self, records, error, *, force_render: bool = False) -> None:
@@ -3090,9 +3067,7 @@ class MainWindow:
 
     def _retained_source_details(self, identity: tuple[str, int]) -> DetailModel:
         """Detached SQLite projection of one declared source (or legacy output observation), never merged sources."""
-        entry = next((e for e in self._lora_entries if (e.get("sha256"), e.get("size")) == identity), None)
-        metadata = (entry or self._lora_records.get(identity) or {}).get("descriptive_metadata")
-        descriptive = display_record(metadata)
+        descriptive = display_record(self.form._lora_hint_library.descriptions.get(identity))
         if not isinstance(descriptive, dict):
             return DetailModel()
         return detail_model(descriptive)

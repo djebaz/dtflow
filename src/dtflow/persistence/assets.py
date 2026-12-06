@@ -931,7 +931,7 @@ class AssetRegistry:
                 return {}
             with closing(self._connect()) as db:
                 db.execute("BEGIN")
-                return {identity: _descriptive.select(db, *identity, training_only=True) for identity in contents}
+                return _descriptive.select_training(db, contents)
 
         return await self._run(read)
 

@@ -7,7 +7,6 @@ import logging
 import time
 from pathlib import Path
 
-from dtflow.core.lora_metadata import identity
 from dtflow.core.models import ValidationError
 from dtflow.diagnostics import event as diagnostic_event
 from dtflow.persistence.assets import AssetRegistry
@@ -97,20 +96,3 @@ async def inherit_descriptions(state: Path, output: tuple[str, int], parent: tup
         )
     finally:
         await registry.aclose()
-
-
-async def descriptive_entries(state: Path, entries: list[dict]) -> list[dict]:
-    """Existing desktop projection, sourced only from SQLite, never the JSON values."""
-    registry = AssetRegistry(state)
-    try:
-        await registry.open()
-        contents = tuple((e["sha256"], e["size"]) for e in entries if identity(e.get("sha256"), e.get("size")))
-        descriptions = await registry.descriptive_lora_metadata_many(contents)
-    except OPTIONAL_FAILURES:
-        diagnostic_event(
-            log, "lora_metadata.read_failed", level=logging.WARNING, data={"reason": "persistence_unavailable"}
-        )
-        descriptions = {}
-    finally:
-        await registry.aclose()
-    return [dict(e, descriptive_metadata=descriptions.get((e.get("sha256"), e.get("size")))) for e in entries]

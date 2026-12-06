@@ -226,7 +226,31 @@ def link_source(db, source_sha256, source_size, output_sha256, output_size) -> N
         link(db, output_sha256, output_size, row["record_id"])
 
 
-def select(db, sha256: str, size: int, *, training_only: bool = False) -> dict:
+def select_training(db, contents: tuple[tuple[str, int], ...]) -> dict:
+    """Bounded batched desktop lookup; do not read provider payloads or canonical trigger words."""
+    result = {}
+    if not contents or not available(db):
+        return result
+    for offset in range(0, len(contents), 128):
+        batch = contents[offset : offset + 128]
+        placeholders = ",".join("(?,?)" for _ in batch)
+        rows = db.execute(
+            "SELECT l.sha256,l.size,r.kind,r.payload FROM lora_descriptive_links l "
+            "JOIN lora_descriptive_records r USING(record_id) "
+            f"WHERE (l.sha256,l.size) IN (VALUES {placeholders}) AND r.kind IN ('embedded','legacy') "
+            "ORDER BY l.sha256,l.size,r.record_id",
+            tuple(value for pair in batch for value in pair),
+        )
+        for row in rows:
+            if metadata := embedded(decode(row["payload"])):
+                entry = result.setdefault((row["sha256"], row["size"]), {"embedded_sources": [], "legacy_outputs": []})
+                entry["embedded_sources" if row["kind"] == "embedded" else "legacy_outputs"].append(
+                    {"metadata": metadata}
+                )
+    return result
+
+
+def select(db, sha256: str, size: int) -> dict:
     result = {"embedded_sources": [], "legacy_outputs": [], "providers": [], "saved_trigger_words": ""}
     row = db.execute("SELECT trigger_words FROM lora_records WHERE sha256=? AND size=?", (sha256, size)).fetchone()
     if row:
@@ -234,8 +258,8 @@ def select(db, sha256: str, size: int, *, training_only: bool = False) -> dict:
     if available(db):
         rows = db.execute(
             "SELECT r.* FROM lora_descriptive_links l JOIN lora_descriptive_records r USING(record_id) "
-            "WHERE l.sha256=? AND l.size=? AND (?=0 OR r.kind!='provider') ORDER BY r.record_id",
-            (sha256, size, training_only),
+            "WHERE l.sha256=? AND l.size=? ORDER BY r.record_id",
+            (sha256, size),
         ).fetchall()
         for row in rows:
             payload = decode(row["payload"])
@@ -256,8 +280,6 @@ def select(db, sha256: str, size: int, *, training_only: bool = False) -> dict:
                         "metadata": metadata,
                     }
                 )
-    if training_only:
-        return result
     from dtflow.persistence.lora_sources import select_for_output, select_one
 
     sources = list(select_for_output(db, sha256, size))
