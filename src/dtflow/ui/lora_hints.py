@@ -370,9 +370,7 @@ class PromptHintOverlay(QObject):
         old_keys = [key for key, _, _ in self._rows]
         if self._active not in keys:
             self._active = None
-        contents = {content for _, _, content in rows if content is not None}
-        self._details = {content: data for content, data in self._details.items() if content in contents}
-        self._pending = {content: ticket for content, ticket in self._pending.items() if content in contents}
+        # Keep completed and pending reads by content identity until close(), even if deselected.
         for key in tuple(self._cards):
             if key not in keys:
                 card = self._cards.pop(key)

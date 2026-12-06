@@ -154,7 +154,13 @@ def example_section(title: str, example: dict) -> MetadataSection | None:
     """One retained example, keeping its prompts, parameters and resources together."""
     meta = example.get("meta") or {}
     rows = list(_aliases(meta, "Positive prompt", "prompt"))
-    rows.extend(_aliases(meta, "Negative prompt", "negativePrompt", "negative_prompt"))
+    negative = _value(meta.get("negativePrompt"))
+    alternate = _value(meta.get("negative_prompt"))
+    if negative and alternate and negative != alternate:
+        # Preserve conflicting originals separately; neither is an unambiguous draft value.
+        rows.extend((("Negative prompt (negativePrompt)", negative), ("Negative prompt (negative_prompt)", alternate)))
+    elif negative or alternate:
+        rows.append(("Negative prompt", negative or alternate))
     for label, *keys in _SETTINGS:
         rows.extend(_aliases(meta, label, *keys))
     for label, key in (

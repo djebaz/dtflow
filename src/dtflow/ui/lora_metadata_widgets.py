@@ -155,6 +155,8 @@ def _section_widget(section: MetadataSection, action_for) -> QWidget:
         for label, value in section.rows:
             if label in ("Positive prompt", "Negative prompt"):
                 column.addWidget(_prompt_card(label, value, action_for))
+            elif label.startswith("Negative prompt ("):
+                column.addWidget(_prompt_card(label, value, None))
             else:
                 settings.append((label, value))
         if settings:
