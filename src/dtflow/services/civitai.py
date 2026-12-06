@@ -506,9 +506,7 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
     observed_at = datetime.now(timezone.utc).isoformat()
     statistics = capture_provider_statistics(model, version, observed_at)
     if nested and nested is not version:
-        statistics = merge_provider_observations(
-            capture_provider_statistics(model, nested, observed_at), statistics
-        )
+        statistics = merge_provider_observations(capture_provider_statistics(model, nested, observed_at), statistics)
     if statistics:
         descriptive["statistics"] = statistics
     examples = capture_provider_examples(version)

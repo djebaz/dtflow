@@ -72,9 +72,7 @@ def ensure_tables(db: sqlite3.Connection) -> int:
     migrated = 0
     if not {"descriptions_json", "tags_json"} <= columns:
         # This is a one-time transactional repartition, not a re-import of legacy JSON.
-        for row in db.execute(
-            "SELECT record_id,payload,descriptions_json,tags_json FROM lora_descriptive_records"
-        ):
+        for row in db.execute("SELECT record_id,payload,descriptions_json,tags_json FROM lora_descriptive_records"):
             payload = read_payload(row)
             if not payload:
                 continue
@@ -140,7 +138,7 @@ def join_fields(main: dict, extra: dict) -> dict:
             and len(item) == len(current)
             and all(isinstance(v, dict) for v in (*item, *current))
         ):
-            result[key] = [join_fields(left, right) for left, right in zip(current, item)]
+            result[key] = [join_fields(left, right) for left, right in zip(current, item, strict=False)]
         else:
             result[key] = item
     return result
