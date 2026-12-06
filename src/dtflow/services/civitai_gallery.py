@@ -57,6 +57,7 @@ MAX_QUERY = 100
 MAX_TAG_LENGTH = 200
 MAX_TAGS = 8  # Bound the number of independent Civitai tag listing cursors (#479).
 THUMB_WIDTH = 320
+MAX_EXAMPLE_THUMBNAILS = 64  # Same per-version limit as generation example retention.
 MAX_THUMB_BYTES = 1024 * 1024
 MAX_THUMB_ENTRIES = 300
 MAX_THUMB_TOTAL = 48 * 1024 * 1024
@@ -194,6 +195,12 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
     for option in incoming.options:
         options.setdefault(option.key, option)
 
+    thumbnails: dict[int, dict[str, str]] = {}
+    for version_id, key, url in (*existing.example_thumbnails, *incoming.example_thumbnails):
+        version_thumbnails = thumbnails.setdefault(version_id, {})
+        if len(version_thumbnails) < MAX_EXAMPLE_THUMBNAILS:
+            version_thumbnails.setdefault(key, url)
+
     # Keep the displayed representative stable unless the first response had no usable file.
     primary, secondary = (existing, incoming) if existing.options or not incoming.options else (incoming, existing)
     cover = primary if primary.cover_url else secondary
@@ -201,11 +208,9 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
         primary,
         options=tuple(options.values()),
         example_thumbnails=tuple(
-            (version, key, url)
-            for (version, key), url in {
-                (version, key): url
-                for version, key, url in (*incoming.example_thumbnails, *existing.example_thumbnails)
-            }.items()
+            (version_id, key, url)
+            for version_id, version_thumbnails in thumbnails.items()
+            for key, url in version_thumbnails.items()
         ),
         inspection_only=tuple(
             observation
@@ -330,7 +335,7 @@ def _example_thumbnails(version: dict, observations: dict) -> tuple[tuple[int, s
     if not isinstance(images, list):
         return ()
     result: dict[str, str] = {}
-    for raw in images[:64]:  # Match the existing per-version example retention bound.
+    for raw in images[:MAX_EXAMPLE_THUMBNAILS]:
         if not isinstance(raw, dict) or raw.get("type") != "image":
             continue
         address = raw.get("url")
@@ -340,7 +345,12 @@ def _example_thumbnails(version: dict, observations: dict) -> tuple[tuple[int, s
             url = thumbnail_url(urlsplit(address)._replace(query="", fragment="").geturl())
         except ValueError:
             continue
-        if not url or not (captured := capture_provider_example(raw)):
+        if not url:
+            continue
+        captured = capture_provider_example(raw) or capture_provider_example(
+            {"id": raw.get("id"), "type": "image", "url": address}
+        )
+        if captured is None:
             continue
         key, item = captured
         key = matching_provider_example_key(key, item, observations) or key
