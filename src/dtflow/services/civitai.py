@@ -30,7 +30,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -226,7 +226,13 @@ def _checked_url(url: str) -> str:
 
 
 def _open(
-    stack: ExitStack, client: httpx.Client, url: str, token: str | None, *, same_host_only: bool
+    stack: ExitStack,
+    client: httpx.Client,
+    url: str,
+    token: str | None,
+    *,
+    same_host_only: bool,
+    timeout: httpx.Timeout | None = None,
 ) -> httpx.Response:
     """GET with manual https-only redirects. ``Authorization`` goes only to civitai.com, and once any hop has left
     that host it is never sent again for this request."""
@@ -239,7 +245,8 @@ def _open(
         if host != HOST:
             send_token = False
         headers = {"Authorization": f"Bearer {token}"} if send_token else {}
-        response = stack.enter_context(client.stream("GET", current, headers=headers))
+        options = {"timeout": timeout} if timeout is not None else {}
+        response = stack.enter_context(client.stream("GET", current, headers=headers, **options))
         if response.status_code not in (301, 302, 303, 307, 308):
             return response
         location = response.headers.get("location")
@@ -315,12 +322,19 @@ def _transient(exc: BaseException) -> CivitaiError:
     )
 
 
-def _fetch_json(client: httpx.Client, url: str, token: str | None, *, attempts: int = 2) -> dict:
+def _fetch_json(
+    client: httpx.Client,
+    url: str,
+    token: str | None,
+    *,
+    attempts: int = 2,
+    timeout: httpx.Timeout | None = None,
+) -> dict:
     """Bounded metadata GET with one retry for definite connectivity/timeout failures; returns the JSON object."""
     for attempt in range(attempts):
         try:
             with ExitStack() as stack:
-                response = _open(stack, client, url, token, same_host_only=True)
+                response = _open(stack, client, url, token, same_host_only=True, timeout=timeout)
                 if response.status_code != 200:
                     raise _failure(response, token)
                 raw = b""
@@ -794,15 +808,21 @@ def _enrich_download(
     downloaded: DownloadedFile,
     token: str | None,
     cancel: threading.Event | None,
+    client: httpx.Client | None,
 ) -> DownloadedFile:
     """Capture exact-version public metadata after verified acquisition, without changing its outcome."""
     if version.exact_version or (cancel is not None and cancel.is_set()):
         return downloaded
     try:
-        # Keep the optional request's timeout independent of file transfer.
-        with new_client() as client:
-            client.timeout = httpx.Timeout(5.0)
-            detail = _fetch_json(client, f"{API_ROOT}/model-versions/{version.version_id}", token, attempts=1)
+        # Reuse the transfer client, including injected transports. Reused files may need a temporary client.
+        with (nullcontext(client) if client is not None else new_client()) as metadata_client:
+            detail = _fetch_json(
+                metadata_client,
+                f"{API_ROOT}/model-versions/{version.version_id}",
+                token,
+                attempts=1,
+                timeout=httpx.Timeout(5.0),
+            )
         if detail.get("id") != version.version_id or detail.get("modelId") != version.model_id:
             raise CivitaiError("The version metadata does not match the selected model and version.")
         files = detail.get("files")
@@ -872,7 +892,11 @@ def download(
         if existing is not None:
             diagnostic_event(log, "civitai.download.reused", data={"version_id": version.version_id})
             return _enrich_download(
-                version, DownloadedFile(existing, file.sha256, existing.stat().st_size, name, True, True), token, cancel
+                version,
+                DownloadedFile(existing, file.sha256, existing.stat().st_size, name, True, True),
+                token,
+                cancel,
+                client,
             )
     staging_dir = directory / STAGING_DIR
     _ensure_plain_dir(staging_dir)
@@ -901,12 +925,12 @@ def download(
         if _stored(directory, digest, size) is not None:
             staging.unlink(missing_ok=True)  # same bytes already stored: deduplicate
             return _enrich_download(
-                version, DownloadedFile(target, digest, size, name, True, bool(file.sha256)), token, cancel
+                version, DownloadedFile(target, digest, size, name, True, bool(file.sha256)), token, cancel, client
             )
         os.replace(staging, target)  # adopt the staged file in place: atomic, written once
         diagnostic_event(log, "civitai.download.finished", data={"version_id": version.version_id, "bytes": size})
         return _enrich_download(
-            version, DownloadedFile(target, digest, size, name, False, bool(file.sha256)), token, cancel
+            version, DownloadedFile(target, digest, size, name, False, bool(file.sha256)), token, cancel, client
         )
     except OSError as exc:
         raise CivitaiError(
