@@ -387,7 +387,9 @@ def merge_provider_observations(previous: dict, incoming: dict, *, fill_only: bo
         if value in (None, "", [], {}):
             continue
         old = result.get(key)
-        if isinstance(old, dict) and isinstance(value, dict):
+        if key == "examples" and isinstance(value, dict):
+            result[key] = merge_provider_examples(old, value, fill_only=fill_only)
+        elif isinstance(old, dict) and isinstance(value, dict):
             result[key] = merge_provider_observations(old, value, fill_only=fill_only)
         elif isinstance(old, list) and isinstance(value, list) and key in ("versions", "files"):
             combined = list(old)
@@ -446,19 +448,60 @@ def _example(value: object) -> dict:
     return result if len(encode(result).encode("utf-8")) <= _MAX_EXAMPLE_BYTES else {}
 
 
-def provider_examples(value: object) -> dict:
-    """Bound examples independently; exclude opaque graphs, hidden data and unknown fields."""
-    if not isinstance(value, dict):
-        return {}
+def _example_identity(value: dict) -> tuple | None:
+    """Match complementary observations of one preview, not visually similar images."""
+    preview_hash = value.get("hash") or value.get("blurhash")
+    width, height = value.get("width"), value.get("height")
+    if not preview_hash or not width or not height:
+        return None
+    return preview_hash, width, height, value.get("type")
+
+
+def _merge_example(examples: dict, key: str, item: dict, *, fill_only: bool = False) -> dict:
+    """Prefer a numeric image ID; join an anonymous observation only to one unambiguous counterpart."""
+    if key in examples:
+        merged = merge_provider_observations(examples[key], item, fill_only=fill_only)
+        return {**examples, key: merged}
+    identity = _example_identity(item)
+    matches = [
+        other
+        for other, value in examples.items()
+        if identity is not None
+        and _example_identity(value) == identity
+        and other.startswith("id:") != key.startswith("id:")
+        and not (value.get("meta") and item.get("meta") and value["meta"] != item["meta"])
+    ]
+    if len(matches) == 1:
+        other = matches[0]
+        target = key if key.startswith("id:") else other
+        merged = merge_provider_observations(examples[other], item, fill_only=fill_only)
+        return {k: v for k, v in examples.items() if k != other} | {target: merged}
+    return {**examples, key: item}
+
+
+def merge_provider_examples(previous: object, incoming: object, *, fill_only: bool = False) -> dict:
+    """Merge bounded observations without evicting valid retained examples."""
     examples = {}
-    for key, raw in list(value.items())[:_MAX_EXAMPLES]:
-        if not isinstance(key, str) or not re.fullmatch(r"(?:id:[0-9]+|media:[0-9a-f]{64})", key):
+    for value in (previous, incoming):
+        if not isinstance(value, dict):
             continue
-        if item := _example(raw):
-            candidate = {**examples, key: item}
-            if len(encode(candidate).encode("utf-8")) <= MAX_RECORD_BYTES:
-                examples = candidate
+        for key, raw in list(value.items())[:_MAX_EXAMPLES]:
+            if not isinstance(key, str) or not re.fullmatch(r"(?:id:[0-9]+|media:[0-9a-f]{64})", key):
+                continue
+            if item := _example(raw):
+                candidate = _merge_example(examples, key, item, fill_only=fill_only)
+                if (
+                    len(candidate) <= _MAX_EXAMPLES
+                    and all(len(encode(v).encode("utf-8")) <= _MAX_EXAMPLE_BYTES for v in candidate.values())
+                    and len(encode(candidate).encode("utf-8")) <= MAX_RECORD_BYTES
+                ):
+                    examples = candidate
     return examples
+
+
+def provider_examples(value: object) -> dict:
+    """Project bounded examples and consolidate complementary listing/version observations."""
+    return merge_provider_examples({}, value)
 
 
 def capture_provider_examples(version: dict) -> dict:

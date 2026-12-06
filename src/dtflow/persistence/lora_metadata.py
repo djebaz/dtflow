@@ -12,6 +12,7 @@ from dtflow.core.lora_metadata import (
     embedded,
     encode,
     identity,
+    merge_provider_examples,
     merge_provider_observations,
     provider,
     provider_examples,
@@ -319,14 +320,8 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
         db.execute("UPDATE lora_descriptive_records SET statistics_json=? WHERE record_id=?", (encode(previous), key))
     if examples:
         row = db.execute("SELECT examples_json FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
-        previous = provider_examples(decode(row["examples_json"]))
-        # Add or enrich complete examples within the existing budget; never evict older examples.
-        for example_id, observation in examples.items():
-            merged = merge_provider_observations(previous.get(example_id, {}), observation, fill_only=fill_only)
-            candidate = {**previous, example_id: merged}
-            if provider_examples(candidate) == candidate:
-                previous = candidate
-        db.execute("UPDATE lora_descriptive_records SET examples_json=? WHERE record_id=?", (encode(previous), key))
+        merged = merge_provider_examples(decode(row["examples_json"]), examples, fill_only=fill_only)
+        db.execute("UPDATE lora_descriptive_records SET examples_json=? WHERE record_id=?", (encode(merged), key))
     # A provider record is also locally readable by the raw source's exact content identity.
     link(db, source_sha256, source_size, key)
     outputs = db.execute(
