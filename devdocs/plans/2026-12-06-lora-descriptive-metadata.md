@@ -37,6 +37,7 @@ The existing model/version resolution requests and chosen-file response supply t
 | Response field | Local descriptive field | Treatment |
 | --- | --- | --- |
 | Model/version/file IDs; downloaded source hash/size | `model_id`, `version_id`, `file_id`, `source_sha256`, `source_size` | Separate provider identity and measured content identity |
+| Retained Civitai model/version IDs | `model_page_url` | Read-only derived public model link, version-specific when the version ID is known. Available for existing records with a valid model ID; not stored, and requires no migration, request, or URL scraping. |
 | Model/version `name`; creator `username` | `model_name`, `version_name`, `creator` | Existing bounded names, never join keys |
 | Selected filename; model permissions | `original_filename`, `license` | Existing sanitized filename and explicit permission keys, not a verified license |
 | Model `tags`; version `trainedWords` and `baseModel` | `tags`, `trigger_words`, `trigger_words_state`, `base_model_label` | Existing provider declarations, independent of user-saved words and structural family evidence |

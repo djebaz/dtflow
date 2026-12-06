@@ -305,5 +305,13 @@ def select(db, sha256: str, size: int) -> dict:
         if target.get("trigger_words") and not values.get("trigger_words"):
             values.pop("trigger_words_state", None)
         target.update({k: v for k, v in values.items() if v not in EMPTY})
+    # Derive a public link from the normalized IDs, never from a saved download URL or description.
+    for observation in observations.values():
+        if observation.get("provider") != "civitai" or not observation.get("model_id"):
+            continue
+        url = f"https://civitai.com/models/{observation['model_id']}"
+        if version_id := observation.get("version_id"):
+            url += f"?modelVersionId={version_id}"
+        observation["model_page_url"] = url
     result["providers"] = list(observations.values())
     return result
