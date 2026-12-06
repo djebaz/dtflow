@@ -14,9 +14,10 @@ from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QFrame, QMenu, QVBoxLayout, QWidget
 
+from dtflow.core.lora_metadata import display_record
 from dtflow.core.models import ValidationError
 from dtflow.services.catalogue import FAMILY_LABELS
-from dtflow.services.lora_convert.source_metadata import DetailModel
+from dtflow.services.lora_convert.source_metadata import DetailModel, detail_model
 from dtflow.services.lora_descriptions import descriptive_metadata
 from dtflow.services.lora_metadata_edit import save_lora_metadata
 from dtflow.services.lora_naming import architecture_shortcode
@@ -101,16 +102,7 @@ class LoraMetadataOverlay(QObject):
         ``source_details`` is read-only content from the retained source metadata (#414); they are never editable.
         """
         form = self.form
-        self._details_model = source_details or DetailModel()
-        model = self._details_model
-        tip = metadata_tooltip(model)
-        self._region_tip.set_text(tip)
-        self._summary.set_runs(model.runs)
-        self._summary.setVisible(bool(model))
-        self._tags_line.set_runs(model.tag_runs)
-        self._tags_line.setVisible(bool(model.tags))
-        self._summary.setToolTip(tip)
-        self._tags_line.setToolTip(tip)
+        self._set_source_details(source_details or DetailModel())
         self._identity = (record["sha256"], record["size"])
         self._clear_civitai_links()
         form.loraMetadataFile.setText(name)
@@ -149,9 +141,20 @@ class LoraMetadataOverlay(QObject):
         if not self.runner.closed:
             ticket = self._source_read = object()
             self.runner.submit(
-                descriptive_metadata(self.state_dir, *self._identity, include_descriptions=False, include_tags=False),
+                descriptive_metadata(self.state_dir, *self._identity),
                 lambda result, failure: self._show_civitai_links(ticket, result, failure),
             )
+
+    def _set_source_details(self, model: DetailModel) -> None:
+        self._details_model = model
+        tip = metadata_tooltip(model)
+        self._region_tip.set_text(tip)
+        self._summary.set_runs(model.runs)
+        self._summary.setVisible(bool(model))
+        self._tags_line.set_runs(model.tag_runs)
+        self._tags_line.setVisible(bool(model.tags))
+        self._summary.setToolTip(tip)
+        self._tags_line.setToolTip(tip)
 
     def _clear_civitai_links(self) -> None:
         self._source_read = self._civitai_url = None
@@ -164,6 +167,8 @@ class LoraMetadataOverlay(QObject):
     def _show_civitai_links(self, ticket, result, failure) -> None:
         if ticket is not self._source_read or not self.is_open() or failure is not None or not result:
             return
+        if metadata := display_record(result):
+            self._set_source_details(detail_model(metadata))
         links = {}
         for source in result["providers"]:
             if not (url := source.get("model_page_url")):

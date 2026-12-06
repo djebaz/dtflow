@@ -53,16 +53,23 @@ def migration_complete(db: sqlite3.Connection) -> bool:
     )
 
 
-def ensure_tables(db: sqlite3.Connection) -> None:
+def split_storage_ready(db: sqlite3.Connection) -> bool:
+    """The columns and repartition commit together, so no additional migration marker is needed."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(lora_descriptive_records)")}
+    return {"descriptions_json", "tags_json"} <= columns
+
+
+def ensure_tables(db: sqlite3.Connection) -> int:
     if not available(db):
         for statement in SCHEMA:
             db.execute(statement)
-        return
-    # Upgrade intermediate draft databases only on an optional metadata writer.
+        return 0
+    # Upgrade intermediate draft databases at startup, or on an optional writer outside the desktop.
     columns = {row[1] for row in db.execute("PRAGMA table_info(lora_descriptive_records)")}
     for column in ("statistics_json", "examples_json", "descriptions_json", "tags_json"):
         if column not in columns:
             db.execute(f"ALTER TABLE lora_descriptive_records ADD COLUMN {column} TEXT")
+    migrated = 0
     if not {"descriptions_json", "tags_json"} <= columns:
         # This is a one-time transactional repartition, not a re-import of legacy JSON.
         for row in db.execute(
@@ -75,6 +82,8 @@ def ensure_tables(db: sqlite3.Connection) -> None:
                 "UPDATE lora_descriptive_records SET payload=?,descriptions_json=?,tags_json=? WHERE record_id=?",
                 (*encode_parts(payload), row["record_id"]),
             )
+            migrated += 1
+    return migrated
 
 
 def available(db: sqlite3.Connection) -> bool:
@@ -198,10 +207,10 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
 
 def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
     """Import once per version, with the completion marker in the caller's data transaction."""
+    upgraded = ensure_tables(db)
     if migration_complete(db):
-        return 0, 0
-    ensure_tables(db)
-    migrated = skipped = 0
+        return upgraded, 0
+    migrated, skipped = upgraded, 0
     for entry in entries:
         if entry.get("source_metadata") is None:
             continue

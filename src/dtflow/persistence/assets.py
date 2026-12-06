@@ -897,6 +897,15 @@ class AssetRegistry:
 
         return await self._run(read)
 
+    async def lora_description_storage_ready(self) -> bool:
+        def read():
+            if not self.path.exists():
+                return False
+            with closing(self._connect()) as db:
+                return _descriptive.split_storage_ready(db)
+
+        return await self._run(read)
+
     async def retain_lora_description(
         self, sha256: str, size: int, source_sha256: str, source_size: int, metadata: dict | None
     ) -> bool:

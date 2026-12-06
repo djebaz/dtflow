@@ -18,15 +18,16 @@ OPTIONAL_FAILURES = (OSError, ValueError, TypeError, RecursionError, ValidationE
 
 
 async def migrate_descriptions_at_startup(state: Path) -> bool:
-    """One startup attempt. A committed marker bypasses the index and migration writer entirely."""
+    """One startup attempt. Completed imports and storage upgrades bypass the migration writer."""
     started = time.monotonic()
     reader = AssetRegistry(state)
     registry = AssetRegistry(state, writer=True, recover=False)
     try:
         await reader.open()
-        if await reader.lora_description_migration_complete():
+        legacy_complete = await reader.lora_description_migration_complete()
+        if legacy_complete and await reader.lora_description_storage_ready():
             return False
-        entries = await asyncio.to_thread(LoraStore(state).descriptive_snapshot)
+        entries = [] if legacy_complete else await asyncio.to_thread(LoraStore(state).descriptive_snapshot)
         await registry.open()
         migrated, skipped = await registry.migrate_lora_descriptions(entries)
         if migrated or skipped:
