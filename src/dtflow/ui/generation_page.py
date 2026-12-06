@@ -36,6 +36,7 @@ from dtflow.core.models import (
     CredentialProvider,
     Designation,
     InventorySnapshot,
+    SEED_LIMIT,
     TimeoutPolicy,
     ValidationError,
     eligible_model_ids,
@@ -661,6 +662,84 @@ class GenerationPage:
             self._updating_catalogue = False
         self._filter_loras()
         self._write_inventory_stats()
+
+    def _example_value_targets(self, label: str, value: str) -> tuple:
+        """Map one explicit example value to existing draft controls without guessing provider aliases."""
+        page = self.page
+        if label == "Positive prompt":
+            return ((page.promptEdit, value),)
+        if label == "Negative prompt":
+            if "\n" not in value and "\r" not in value and len(value) <= page.negativePromptEdit.maxLength():
+                return ((page.negativePromptEdit, value),)
+            return ()
+        if label == "Sampler":
+            matches = [item for item in SAMPLERS if item.casefold() == value.strip().casefold()]
+            return ((page.samplerCombo, matches[0]),) if len(matches) == 1 else ()
+        if label == "Seed":
+            if re.fullmatch(r"[0-9]{1,10}", value.strip()) and 0 < int(value) <= SEED_LIMIT:
+                return ((page.seedEdit, str(int(value))),)
+            return ()
+        if label == "Size":
+            match = re.fullmatch(r"\s*([0-9]{1,5})\s*[xX×]\s*([0-9]{1,5})\s*", value)
+            if match:
+                width, height = map(int, match.groups())
+                if snap_dimension(width) == width and snap_dimension(height) == height:
+                    return ((page.widthSpinBox, width), (page.heightSpinBox, height))
+            return ()
+        controls = {
+            "Steps": page.stepsSpinBox,
+            "Guidance / CFG": page.guidanceSpinBox,
+            "Width": page.widthSpinBox,
+            "Height": page.heightSpinBox,
+        }
+        control = controls.get(label)
+        if control is None:
+            return ()
+        try:
+            number = float(value)
+        except (ValueError, OverflowError):
+            return ()
+        if not math.isfinite(number) or not control.minimum() <= number <= control.maximum():
+            return ()
+        if label == "Guidance / CFG":
+            if round(number, control.decimals()) != number:
+                return ()
+        else:
+            if not number.is_integer():
+                return ()
+            number = int(number)
+            if label in ("Width", "Height") and snap_dimension(number) != number:
+                return ()
+        return ((control, number),)
+
+    def example_value_action(self, label: str, value: str) -> Callable[[], None] | None:
+        """Offer a local draft edit only for an exactly representable example value."""
+        if not self._example_value_targets(label, value):
+            return None
+
+        def apply() -> None:
+            targets = self._example_value_targets(label, value)
+            if not targets or not all(control.isEnabled() for control, _ in targets):
+                return
+            for control, selected in targets:
+                if label == "Positive prompt":
+                    control.selectAll()
+                    control.insertPlainText(selected)
+                elif label == "Negative prompt":
+                    control.selectAll()
+                    control.insert(selected)
+                elif label == "Seed":
+                    control.setText(selected)
+                elif label == "Sampler":
+                    if control.findText(selected) >= 0:
+                        control.setCurrentText(selected)
+                    else:
+                        return
+                else:
+                    control.setValue(selected)
+            self._status(Presentation("ok", "Example value applied", f"{label} updated in the Generate draft."))
+
+        return apply
 
     def _values(self) -> FormValues:
         page = self.page

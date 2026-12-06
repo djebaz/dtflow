@@ -897,7 +897,7 @@ class WorkflowsPage(QObject):
         )
 
     # --- inspector --------------------------------------------------------------------------------------------
-    def _show_node(self, node_id: int | None, count: int = 1) -> None:
+    def _show_node(self, node_id: int | None, count: int = 1, *, rebuild: bool = False) -> None:
         i, w = self.inspector, self.workspace
         params = self.canvas.node_params(node_id) if (self.canvas is not None and node_id is not None) else None
         self._sync_lock()
@@ -920,7 +920,7 @@ class WorkflowsPage(QObject):
         spec = node.SPEC
         w.workflowSelectionCount.setText(f"{spec.title} #{node_id} selected")
         self._show_node_run(node_id)
-        if self._inspected == node_id:
+        if self._inspected == node_id and not rebuild:
             return
         self._inspected = node_id
         ports = " + ".join(p.type for p in spec.inputs) or "source"
@@ -1489,15 +1489,9 @@ class WorkflowsPage(QObject):
         except wf.WorkflowError as exc:
             InlineNotice.error(self.workspace, "LoRAs not changed", str(exc))
             return
-        pinned_control = self.prompt_hints._button.objectName() if self.prompt_hints.open else None
         self._set(node_id, param.name, value)
-        self._inspected = None
-        self._show_node(node_id)
-        if pinned_control:
-            # The LoRA picker rebuilds this node's parameter widgets. Keep a pinned hint panel open.
-            replacement = self.inspector.workflowParamsHost.findChild(QToolButton, pinned_control)
-            if replacement is not None:
-                replacement.setChecked(True)
+        # Rebuild the same node's controls without discarding the pinned metadata accordion.
+        self._show_node(node_id, rebuild=True)
 
     @staticmethod
     def _step_text(step: dict) -> str:

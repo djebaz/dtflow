@@ -14,6 +14,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- LoRA prompt hints in Generate, Queues and Workflows use native full-width, collapsed-by-default accordion headers (only one open at a time), with locally retained descriptions, distinct trigger/tag declarations and text-only generation examples loaded on expansion. In Generate, explicit per-field actions apply representable example prompts and generation settings without submitting; other fields, selections and weights remain unchanged (#677, iteration 1).
+
 - Add advisory model-specific SD 1.x suggestions for seven established checkpoints, shared across quantizations. Retain existing family defaults and CyberRealistic's prior derived-description eligibility. No new UI messages.
 
 - Downloads family filters distinguish Supported only, All and individual OR-combined choices. Blue and grey tags identify converter support, not Draw Things model compatibility. Auto-prepare applies only to eligible conversions and shows the eligible selection count.
