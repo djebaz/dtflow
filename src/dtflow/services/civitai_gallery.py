@@ -293,11 +293,9 @@ def _civitai_host(host: str | None) -> bool:
 
 def _cover(version: dict) -> tuple[str | None, int]:
     """First still image (a video cover falls back to the next still image): its address and level."""
-    for image in version.get("images") or []:
-        if isinstance(image, dict) and image.get("type") == "image":
-            level = image.get("nsfwLevel")
-            return thumbnail_url(image.get("url")), level if isinstance(level, int) and level > 0 else 1
-    return None, 1
+    image = civitai.first_still_image(version)
+    level = image.get("nsfwLevel")
+    return thumbnail_url(image.get("url")), level if type(level) is int and level > 0 else 1
 
 
 def _stat(stats, key: str) -> int | None:
