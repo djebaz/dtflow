@@ -7,7 +7,7 @@ persistence, compatibility or generation authority belongs in this module.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 
 from dtflow.services.lora_convert.source_metadata import detail_model
@@ -22,6 +22,7 @@ class MetadataSection:
     kind: str = "usage"
     chips: tuple[tuple[str, tuple[str, ...]], ...] = ()
     icon: str = ""
+    thumbnail_url: str | None = field(default=None, repr=False)
 
 
 class _DescriptionText(HTMLParser):
@@ -192,7 +193,7 @@ def _provider_title(provider: dict) -> str:
     )
 
 
-def usage_sections(metadata: dict) -> tuple[MetadataSection, ...]:
+def usage_sections(metadata: dict, *, include_examples: bool = True) -> tuple[MetadataSection, ...]:
     """Generation-relevant local declarations and examples, with no training settings or media."""
     sections = []
     examples = []
@@ -206,11 +207,12 @@ def usage_sections(metadata: dict) -> tuple[MetadataSection, ...]:
         )
         if section := _section(title, rows):
             sections.append(section)
-        for index, example in enumerate(provider.get("examples", {}).values(), 1):
-            identifier = _value(example.get("id"))
-            heading = f"Example {index} · {title}" + (f" · image {identifier}" if identifier else "")
-            if section := example_section(heading, example):
-                examples.append(section)
+        if include_examples:
+            for index, example in enumerate(provider.get("examples", {}).values(), 1):
+                identifier = _value(example.get("id"))
+                heading = f"Example {index} · {title}" + (f" · image {identifier}" if identifier else "")
+                if section := example_section(heading, example):
+                    examples.append(section)
 
     for key, origin in (("embedded_sources", "Embedded source"), ("legacy_outputs", "Legacy output")):
         observations = metadata.get(key, ())
@@ -313,10 +315,40 @@ def _fact_rows(fields: dict, *, prefix: str = ""):
             yield label, description_text(shown) if "description" in key.lower() else shown
 
 
-def details_sections(metadata: dict) -> tuple[MetadataSection, ...]:
+def _details_examples(providers, thumbnails: dict[str, str]) -> tuple[MetadataSection, ...]:
+    """Keep the original photo and its own creation data together, including photo-only examples."""
+    examples = []
+    for provider in providers:
+        observed = provider.get("examples", {})
+        media = thumbnails if len(providers) == 1 else {}
+        origin = "Civitai" if len(providers) == 1 and provider.get("provider") == "civitai" else _provider_title(provider)
+        for key in dict.fromkeys((*media, *observed)):
+            item = observed.get(key, {})
+            url = media.get(key)
+            number = len(examples) + 1
+            identifier = _value(item.get("id"))
+            title = f"Example {number} · {origin}" + (f" · image {identifier}" if identifier else "")
+            section = example_section(title, item)
+            if section is None and url is None:
+                continue
+            if section is None:
+                section = MetadataSection(title, (), kind="example")
+            examples.append(replace(section, icon="image", thumbnail_url=url))
+    note = (
+        "Example photos and the creation settings supplied for each image. Photos load as you scroll."
+        if examples
+        else "No example photos or creation settings were provided for this version or retained locally."
+    )
+    heading = MetadataSection("Generation examples", (("", note),), kind="note", icon="image")
+    return (heading, *examples)
+
+
+def details_sections(
+    metadata: dict, *, example_thumbnails: dict[str, str] | None = None
+) -> tuple[MetadataSection, ...]:
     """Full read-only projection; prioritize usage and keep technical provenance lower down."""
     providers = metadata.get("providers", ())
-    sections = list(usage_sections(metadata))
+    sections = list(usage_sections(metadata, include_examples=False))
     # The hero already identifies the model and exact version; avoid repeating them in every heading.
     if len(providers) == 1:
         observation = providers[0]
@@ -325,14 +357,8 @@ def details_sections(metadata: dict) -> tuple[MetadataSection, ...]:
         sections = [
             replace(
                 section,
-                title=(
-                    f"Description and usage · {origin}"
-                    if section.title == full_title and section.kind == "usage"
-                    else section.title.replace(full_title, origin, 1)
-                    if section.kind == "example"
-                    else section.title
-                ),
-                icon="document" if section.kind == "usage" else "image",
+                title=f"Description and usage · {origin}" if section.title == full_title else section.title,
+                icon="document",
             )
             for section in sections
         ]
@@ -340,6 +366,7 @@ def details_sections(metadata: dict) -> tuple[MetadataSection, ...]:
         "Saved metadata", (("Saved trigger words", metadata.get("saved_trigger_words")),), icon="list-checks"
     ):
         sections.insert(0, section)
+    sections.extend(_details_examples(providers, example_thumbnails or {}))
 
     def append(title, rows, *, icon="info", kind="facts"):
         if section := _section(title, rows, kind=kind, icon=icon):

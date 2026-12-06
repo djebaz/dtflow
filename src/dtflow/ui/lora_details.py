@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QUrl
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -14,12 +15,18 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from dtflow.core.lora_metadata import civitai_model_page_url, identity, merge_provider_observations
+from dtflow.core.lora_metadata import (
+    civitai_model_page_url,
+    identity,
+    matching_provider_example_key,
+    merge_provider_observations,
+)
 from dtflow.persistence.assets import AssetRegistry
 from dtflow.services.civitai_gallery import GalleryCard, VersionOption
 from dtflow.services.lora_descriptions import OPTIONAL_FAILURES, descriptive_metadata
@@ -97,7 +104,14 @@ async def _local_metadata(state: Path, option: VersionOption, listing: dict) -> 
 class LoraDetailsPopup(QFrame):
     """Reusable native light-dismiss inspector. Opening it does not select or download anything."""
 
-    def __init__(self, host: QWidget, runner: AsyncRunner, state: Path | None):
+    def __init__(
+        self,
+        host: QWidget,
+        runner: AsyncRunner,
+        state: Path | None,
+        *,
+        load_thumbnail: Callable[[str, Callable[[QPixmap | None], None]], None] | None = None,
+    ):
         super().__init__(host, Qt.WindowType.Popup)
         self._host, self._runner, self._state = host, runner, state
         self.setObjectName("loraDetailsPopup")
@@ -110,6 +124,14 @@ class LoraDetailsPopup(QFrame):
         self._source_url = None
         self._cover_url = None
         self._cover_pixmap: QPixmap | None = None
+        self._load_thumbnail = load_thumbnail
+        self._example_thumbnails: tuple[tuple[int, str, str], ...] = ()
+        self._waiting_photos: list[tuple[str, QLabel]] = []
+        self._photo_pending = False
+        self._failed_photos: set[str] = set()
+        self._photo_timer = QTimer(self)
+        self._photo_timer.setSingleShot(True)
+        self._photo_timer.timeout.connect(self._load_visible_photo)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
@@ -133,6 +155,8 @@ class LoraDetailsPopup(QFrame):
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._schedule_photos)
+        self._scroll.viewport().installEventFilter(self)
         body = QWidget()
         body.setProperty("role", "pageScrollContents")
         content = QVBoxLayout(body)
@@ -212,6 +236,7 @@ class LoraDetailsPopup(QFrame):
         self.close()
         self._cover_url = card.cover_url
         self._cover_pixmap = cover
+        self._example_thumbnails = card.example_thumbnails
         self._title.setText(card.name)
         self._creator.setText(f"@{card.creator} · Civitai" if card.creator else "Civitai")
         self._choices = [(_listing_observation(option), option) for option in card.options]
@@ -294,6 +319,8 @@ class LoraDetailsPopup(QFrame):
                 self.close()
             elif event.type() in (QEvent.Type.Resize, QEvent.Type.Move):
                 self._position()
+        elif watched is self._scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._schedule_photos()
         return False
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -315,10 +342,14 @@ class LoraDetailsPopup(QFrame):
         self._cover_url = None
         self._cover_pixmap = None
         self._cover.clear()
+        self._example_thumbnails = ()
+        self._failed_photos.clear()
+        self._photo_timer.stop()
         self._clear_sections()
         super().hideEvent(event)
 
     def _clear_sections(self) -> None:
+        self._waiting_photos.clear()
         while self._sections.count():
             item = self._sections.takeAt(0)
             if widget := item.widget():
@@ -328,10 +359,69 @@ class LoraDetailsPopup(QFrame):
     def _render(self, sections) -> None:
         self._clear_sections()
         for section in sections:
-            self._sections.addWidget(section_widget(section, framed=True))
+            photo = None
+            if section.thumbnail_url and self._load_thumbnail is not None:
+                url = section.thumbnail_url
+                photo = QLabel()
+                photo.setProperty("role", "metadataDetailsCover")
+                photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                photo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                photo.setFixedHeight(224)
+                photo.setWordWrap(True)
+                photo.setAccessibleName(f"Photo for {section.title}")
+                if url in self._failed_photos:
+                    photo.setText("Example photo unavailable")
+                else:
+                    photo.setText("Example photo loads when visible")
+                    self._waiting_photos.append((url, photo))
+            self._sections.addWidget(section_widget(section, framed=True, photo=photo))
         if not sections:
             self._sections.addWidget(metadata_label("No additional metadata available.", "metadataCaption"))
         self._sections.addStretch(1)
+        self._schedule_photos()
+
+    def _schedule_photos(self, *_args) -> None:
+        if self.isVisible() and self._waiting_photos and not self._photo_pending:
+            self._photo_timer.start(0)
+
+    def _load_visible_photo(self) -> None:
+        """One thumbnail at a time; closing or changing versions discards queued widgets."""
+        if not self.isVisible() or self._photo_pending or self._load_thumbnail is None:
+            return
+        viewport = self._scroll.viewport()
+        for url, label in self._waiting_photos:
+            top = label.mapTo(viewport, QPoint(0, 0)).y()
+            if top < viewport.height() and top + label.height() > 0:
+                break
+        else:
+            return
+        self._photo_pending = True
+        session = self._session
+        label.setText("Loading example photo…")
+
+        def delivered(pixmap: QPixmap | None) -> None:
+            self._photo_pending = False
+            if self.isVisible() and self._session is session:
+                if pixmap is None or pixmap.isNull():
+                    self._failed_photos.add(url)
+                for address, target in self._waiting_photos:
+                    if address != url:
+                        continue
+                    if url in self._failed_photos:
+                        target.setText("Example photo unavailable")
+                    else:
+                        target.setPixmap(
+                            pixmap.scaled(
+                                min(320, max(1, target.width() - 4)),
+                                target.height() - 4,
+                                Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation,
+                            )
+                        )
+                self._waiting_photos = [(address, target) for address, target in self._waiting_photos if address != url]
+            self._schedule_photos()
+
+        self._load_thumbnail(url, delivered)
 
     def _select(self, index: int) -> None:
         if not self.isVisible() or not 0 <= index < len(self._choices):
@@ -349,6 +439,9 @@ class LoraDetailsPopup(QFrame):
         self._versions.setToolTip(option.version.file.name if option else "")
         self._scroll.verticalScrollBar().setValue(0)
         session = self._session
+        thumbnails = {
+            key: url for version_id, key, url in self._example_thumbnails if version_id == listing["version_id"]
+        }
         if index in self._cache:
             self._render(self._cache[index])
             return
@@ -365,7 +458,15 @@ class LoraDetailsPopup(QFrame):
                     metadata = await _local_metadata(self._state, option, listing)
                 except OPTIONAL_FAILURES:
                     pass
-            return await asyncio.to_thread(details_sections, metadata)
+            # Local retention may have upgraded an anonymous observation to an exact image ID.
+            # Resolve only the same unambiguous identities used by the metadata merge.
+            observed = metadata["providers"][0].get("examples", {})
+            listed = listing.get("examples", {})
+            matched = {}
+            for key, url in thumbnails.items():
+                target = matching_provider_example_key(key, listed.get(key, {}), observed) or key
+                matched.setdefault(target, url)
+            return await asyncio.to_thread(details_sections, metadata, example_thumbnails=matched)
 
         def delivered(result, failure):
             if not self.isVisible() or self._session is not session:

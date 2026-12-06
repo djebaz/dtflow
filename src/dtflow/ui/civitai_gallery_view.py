@@ -685,7 +685,9 @@ class GalleryTab(QObject):
         self._delegate.download_requested.connect(self._download_card)
         self._delegate.tag_requested.connect(self._add_tag)
         view.setItemDelegate(self._delegate)
-        self._details = LoraDetailsPopup(form, runner, self._preferences_state)
+        self._details = LoraDetailsPopup(
+            form, runner, self._preferences_state, load_thumbnail=self._read_example_thumbnail
+        )
         self._card_action_filter = _CardActionFilter(
             view, self._delegate, self._download_card, self._add_tag, self._open_details
         )
@@ -1454,6 +1456,32 @@ class GalleryTab(QObject):
             card = view.item(row).data(CARD_ROLE)
             if isinstance(card, gallery.GalleryCard):
                 self._load_cover(card)
+
+    def _read_example_thumbnail(self, url: str, callback: Callable[[QPixmap | None], None]) -> None:
+        """Use the gallery's bounded credential-free thumbnail client and cache, without cropping."""
+        if self._runner.closed:
+            callback(None)
+            return
+        if self._thumb_client is None:
+            self._thumb_client = civitai.new_client()
+        client, cache = self._thumb_client, self._cache
+
+        async def work():
+            return await asyncio.to_thread(gallery.fetch_thumbnail, client, url, cache)
+
+        def done(data, failure) -> None:
+            image = QImage.fromData(data) if failure is None and data else QImage()
+            callback(
+                None
+                if image.isNull()
+                else QPixmap.fromImage(
+                    image.scaled(
+                        SOURCE, SOURCE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    )
+                )
+            )
+
+        self._runner.submit(work(), done)
 
     def _load_cover(self, card: gallery.GalleryCard) -> None:
         url = card.cover_url

@@ -21,9 +21,11 @@ import httpx
 
 from dtflow.core.lora_metadata import (
     capture_provider_details,
+    capture_provider_example,
     capture_provider_examples,
     capture_provider_statistics,
     civitai_model_page_url,
+    matching_provider_example_key,
     provider,
 )
 from dtflow.services import civitai
@@ -133,6 +135,8 @@ class GalleryCard:
     base_model_labels: tuple[str, ...] = ()  # Exact observed provider labels, including versions without files.
     family_versions: tuple[tuple[str, int], ...] = ()  # Includes versions that cannot be downloaded in DTFlow.
     inspection_only: tuple[dict, ...] = ()  # Bounded listing projections for versions with no download option.
+    # Session-only (version ID, example key, public thumbnail URL); never part of retained provenance.
+    example_thumbnails: tuple[tuple[int, str, str], ...] = field(default=(), repr=False)
 
     def family_page(self, label: str) -> tuple[str | None, bool]:
         """Prefer a unique downloadable version, otherwise use the known family versions."""
@@ -196,6 +200,13 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
     return replace(
         primary,
         options=tuple(options.values()),
+        example_thumbnails=tuple(
+            (version, key, url)
+            for (version, key), url in {
+                (version, key): url
+                for version, key, url in (*incoming.example_thumbnails, *existing.example_thumbnails)
+            }.items()
+        ),
         inspection_only=tuple(
             observation
             for observation in {
@@ -313,6 +324,30 @@ def _cover(version: dict) -> tuple[str | None, int]:
     return thumbnail_url(image.get("url")), level if type(level) is int and level > 0 else 1
 
 
+def _example_thumbnails(version: dict, observations: dict) -> tuple[tuple[int, str, str], ...]:
+    """Collect only public still thumbnails, using the same keys as retained generation examples."""
+    images = version.get("images")
+    if not isinstance(images, list):
+        return ()
+    result: dict[str, str] = {}
+    for raw in images[:64]:  # Match the existing per-version example retention bound.
+        if not isinstance(raw, dict) or raw.get("type") != "image":
+            continue
+        address = raw.get("url")
+        if not isinstance(address, str) or len(address) > 2048:
+            continue
+        try:
+            url = thumbnail_url(urlsplit(address)._replace(query="", fragment="").geturl())
+        except ValueError:
+            continue
+        if not url or not (captured := capture_provider_example(raw)):
+            continue
+        key, item = captured
+        key = matching_provider_example_key(key, item, observations) or key
+        result.setdefault(key, url)
+    return tuple((version["id"], key, url) for key, url in result.items())
+
+
 def _stat(stats, key: str) -> int | None:
     value = stats.get(key) if isinstance(stats, dict) else None
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
@@ -362,6 +397,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
     shown: tuple[dict, int] | None = None
     options: list[VersionOption] = []
     inspection_only: list[dict] = []
+    example_thumbnails: list[tuple[int, str, str]] = []
     families: list[str] = []
     badges: list[tuple[str, bool]] = []
     family_versions: list[tuple[str, int]] = []
@@ -423,6 +459,10 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
             observation = _inspection_observation(model, candidate)
             if "model_id" in observation and "version_id" in observation:
                 inspection_only.append(observation)
+            examples = observation.get("examples", {})
+        else:
+            examples = options[previous_count].version.descriptive.get("examples", {})
+        example_thumbnails.extend(_example_thumbnails(candidate, examples))
     if not selected:
         selected = {spec.key for spec in supported_families()}
     if shown is None or (family != ALL_FAMILIES and selected.isdisjoint(family_keys)):
@@ -468,6 +508,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         family_versions=tuple(dict.fromkeys(family_versions)),
         base_model_labels=tuple(raw_labels),
         inspection_only=tuple(inspection_only),
+        example_thumbnails=tuple(example_thumbnails),
     )
 
 

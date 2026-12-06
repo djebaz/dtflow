@@ -148,7 +148,9 @@ def _settings(
     return host
 
 
-def section_widget(section: MetadataSection, action_for=None, *, framed: bool = False) -> QWidget:
+def section_widget(
+    section: MetadataSection, action_for=None, *, framed: bool = False, photo: QWidget | None = None
+) -> QWidget:
     """The same section contents in hints or a permanently open Details card."""
     icon = "document" if section.kind == "example" else "info"
     if framed:
@@ -169,6 +171,10 @@ def section_widget(section: MetadataSection, action_for=None, *, framed: bool = 
         host.setProperty("role", "metadataContents")
         column = _column(host, spacing=5)
         column.addWidget(_heading(section.title, icon))
+    if section.kind == "note":
+        for _, value in section.rows:
+            column.addWidget(metadata_label(value, "metadataCaption"))
+        return host
     if section.kind == "facts":
         column.addWidget(_settings(section.rows, None, title=None, spacious=framed))
         return host
@@ -180,6 +186,12 @@ def section_widget(section: MetadataSection, action_for=None, *, framed: bool = 
             column.addWidget(metadata_label(value))
         return host
     if section.kind == "example":
+        if photo is not None:
+            column.addWidget(photo)
+        elif framed:
+            column.addWidget(metadata_label("Example photo not available in this listing.", "metadataCaption"))
+        if framed and not section.rows:
+            column.addWidget(metadata_label("No creation settings supplied for this image.", "metadataCaption"))
         settings = []
         for label, value in section.rows:
             if label in ("Positive prompt", "Negative prompt"):
