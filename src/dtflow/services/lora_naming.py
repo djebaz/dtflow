@@ -269,6 +269,8 @@ def _split(filename: str) -> tuple[list[list[str]], str | None, int]:
     stem = Path(_basename(filename)).stem
     stem = FORMAT_SUFFIX.sub("", stem)
     stem = _ARCHITECTURE_PATTERN.sub("", stem)
+    # A trailing IL is an Illustrious filename shorthand, not a subject or family declaration.
+    stem = re.sub(r"(?i)[_\s.-]+il[_\s.-]*$", "", stem)
     stem = re.sub(r"(?i)(?<![a-z0-9])v(\d+)\.\d+(?=[_\s.-]|$)", r"v\1", stem)
     stem = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", stem)
     # A double underscore in converted names often separates alternate descriptions.
@@ -373,8 +375,11 @@ def suggest_short_name(filename: str) -> NameSuggestion:
             reason="No usable descriptive tokens remain after removing technical naming noise.",
         )
 
-    primary = candidates[0][0]
-    alternatives = [name for name, _ in candidates[1:] if name != primary][:3]
+    # Keep the complete normalized name whenever it is a valid candidate.
+    # Only use the compression ranking when the full name cannot fit.
+    full_name = _label(words, version)
+    primary = full_name if any(name == full_name for name, _ in candidates) else candidates[0][0]
+    alternatives = [name for name, _ in candidates if name != primary][:3]
     low_signal = all(token.casefold() in WEAK for token in words) or (
         len(words) == 1 and bool(re.fullmatch(r"[a-z]{1,4}\d+", words[0], re.I))
     )

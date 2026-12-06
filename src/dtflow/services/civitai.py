@@ -33,6 +33,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from email.message import Message
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -48,6 +49,7 @@ from dtflow.core.lora_metadata import provider as descriptive_projection
 
 from dtflow.core.models import ValidationError
 from dtflow.diagnostics import event as diagnostic_event
+from dtflow.services.lora_naming import suggest_short_name
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +74,7 @@ LORA_TYPE = "LORA"
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
 _TOKEN = re.compile(r"[\x21-\x7e]{8,512}\Z")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._ \-()\[\]+]")
+_GENERIC_FILENAMES = frozenset({"lora", "model", "weights", "adapter_model"})
 _ACTIVE_STAGING: set[Path] = set()
 _ACTIVE_LOCK = threading.Lock()
 
@@ -656,6 +659,48 @@ def display_filename(name: str) -> str:
     return base if base.lower().endswith(".safetensors") and len(base) > len(".safetensors") else "lora.safetensors"
 
 
+def meaningful_display_filename(name: str) -> str | None:
+    """Return a safe, useful filename for naming, never a path or content identity."""
+    cleaned = display_filename(name)
+    if Path(cleaned).stem.casefold() in _GENERIC_FILENAMES or not suggest_short_name(cleaned).name:
+        return None
+    return cleaned
+
+
+def _response_filename(header: str, token: str | None) -> str | None:
+    """Prefer a usable RFC 5987 filename*, then filename, from the final response."""
+    if not header or len(header) > 4096 or "\r" in header or "\n" in header:
+        return None
+    message = Message()
+    message["Content-Disposition"] = header
+    try:
+        params = message.get_params(header="content-disposition", failobj=[])
+    except (ValueError, LookupError):
+        return None
+    candidates = [value for key, value in params[1:] if key.lower() == "filename"]
+    for value in sorted(candidates, key=lambda value: not isinstance(value, tuple)):
+        if isinstance(value, tuple):
+            charset, _, encoded = value
+            if not charset or charset.lower() not in ("utf-8", "iso-8859-1"):
+                continue
+            try:
+                value = encoded.encode("latin-1").decode(charset)
+            except UnicodeError:
+                continue
+        if (
+            not isinstance(value, str)
+            or not value.lower().endswith(".safetensors")
+            or any(character in value for character in "/\\:")
+            or not value.isprintable()
+            or (token and token in value)
+        ):
+            continue
+        if name := meaningful_display_filename(value):
+            if not token or token not in name:
+                return name
+    return None
+
+
 def cleanup_staging(state: Path) -> int:
     """Best-effort startup sweep of orphan ``.part`` files not written to for an hour; never follows links and never
     touches a file an in-process download owns. Returns the number removed."""
@@ -711,14 +756,15 @@ def _stream(
     limit: int,
     on_progress: Callable[[DownloadProgress], None] | None,
     cancel: threading.Event | None,
-) -> tuple[str, int]:
-    """One transfer attempt into ``staging``; returns (measured sha256, size)."""
+) -> tuple[str, int, str | None]:
+    """One transfer attempt; returns the measured SHA-256, size and advisory response filename."""
     with ExitStack() as stack:
         response = _open(stack, client, file.download_url, token, same_host_only=False)
         if response.status_code != 200:
             raise _failure(response, token)
         if "html" in response.headers.get("content-type", "").lower():
             raise CivitaiError("Civitai answered with a web page instead of a file; nothing was downloaded.")
+        name = _response_filename(response.headers.get("content-disposition", ""), token)
         length = response.headers.get("content-length")
         total = int(length) if length and length.isdigit() else None
         if total is not None and total > limit:
@@ -752,7 +798,7 @@ def _stream(
         raise CivitaiError("The downloaded file is too small to be a LoRA; it was rejected.")
     if total is not None and done != total:
         raise CivitaiError("The download ended early; the partial file was removed. Retry.")
-    return digest.hexdigest(), done
+    return digest.hexdigest(), done, name
 
 
 def _check_header(head: bytes) -> None:
@@ -909,7 +955,8 @@ def download(
     try:
         for attempt in (0, 1):
             try:
-                digest, size = _stream(client, file, token, staging, max_bytes, on_progress, cancel)
+                digest, size, response_name = _stream(client, file, token, staging, max_bytes, on_progress, cancel)
+                name = response_name or name
                 break
             except TRANSIENT as exc:
                 staging.unlink(missing_ok=True)

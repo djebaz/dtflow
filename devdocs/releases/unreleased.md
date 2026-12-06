@@ -22,6 +22,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Fixed
 
+- Use a meaningful final Civitai download filename for new LoRA short names, including Downloads Auto-prepare. Fall back to API or model/version metadata without additional download requests or renaming existing assets. Preserve all meaningful normalized name tokens when they fit within 20 characters instead of shortening to two words (#676).
+
 - Expand the default SD 1.x checkpoint catalogue with 16 existing representative entries, including SD 1.5, DreamShaper, Realistic Vision and Juggernaut Reborn. Correct eight misclassified niche checkpoints using exact published Draw Things architecture metadata (SkyReels Hunyuan Video, AnimateLCM SVD and Artsy Vibe FLUX.1). Catalogue tiers do not establish provider availability.
 
 - F6 New can advance available images while passive gallery refresh runs. During healthy live playback it reuses bounded head records instead of repeating full page/facet work, keeps arrival navigation identity-based and rebuilds hidden gallery views on exit. Pending arrivals are bounded, so some may be skipped during large bursts; saved outputs remain available. No generation or queue settings change.

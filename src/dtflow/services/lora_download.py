@@ -95,14 +95,34 @@ def _detector_note(path: Path, family: FamilySpec) -> str | None:
 
 async def _metadata(state: Path, version: civitai.CivitaiVersion, family: FamilySpec, display_name: str):
     """Default managed name from the existing filename helper and batch naming, F16."""
-    suggestion = suggest_short_name(display_name)
-    short = suggestion.name or suggest_short_name(version.model_name).name or f"Civitai{version.version_id}"
+    filename = civitai.meaningful_display_filename(display_name)
+    suggestion = suggest_short_name(filename or "")
+    variant = None
+    if not suggestion.name:
+        suggestion = suggest_short_name(f"{version.model_name}.safetensors")
+        variant = suggest_short_name(f"{version.model_name} {version.version_name}.safetensors")
+        if not suggestion.name:
+            suggestion = variant
+    short = suggestion.name or f"Civitai{version.version_id}"
     registry = AssetRegistry(state)
     await registry.open()
     try:
         occupied = occupied_from_snapshot(await registry.lora_name_snapshot())
     finally:
         await registry.aclose()
+    # A model-name fallback can use the provider version to distinguish variants before adding a numeric suffix.
+    if (
+        variant is not None
+        and variant.name
+        and any(
+            name.short_name.casefold() == short.casefold()
+            and name.exact_architecture == family.exact_architecture
+            and name.format_code == FORMAT
+            for name in occupied
+        )
+    ):
+        suggestion = variant
+        short = variant.name
     allocation = allocate_batch_names(
         (NamingRequest(short, family.exact_architecture, FORMAT, alternatives=suggestion.alternatives),), occupied
     )[0]
