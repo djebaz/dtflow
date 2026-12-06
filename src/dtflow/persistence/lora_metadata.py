@@ -308,7 +308,9 @@ def select(db, sha256: str, size: int) -> dict:
     # Derive a public link from the normalized IDs, never from a saved download URL or description.
     for observation in observations.values():
         if observation.get("provider") == "civitai":
-            url = civitai_model_page_url(observation.get("model_id"), observation.get("version_id"))
+            url = civitai_model_page_url(
+                observation.get("model_id"), observation.get("version_id"), nsfw=observation.get("nsfw") is True
+            )
             if url:
                 observation["model_page_url"] = url
     result["providers"] = list(observations.values())
