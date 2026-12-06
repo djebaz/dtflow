@@ -687,7 +687,7 @@ class GalleryTab(QObject):
         view.setItemDelegate(self._delegate)
         self._details = LoraDetailsPopup(form, runner, self._preferences_state)
         self._card_action_filter = _CardActionFilter(
-            view, self._delegate, self._download_card, self._add_tag, self._details.open_card
+            view, self._delegate, self._download_card, self._add_tag, self._open_details
         )
         view.viewport().installEventFilter(self._card_action_filter)
         self._family_page_shortcut = QShortcut(QKeySequence("Shift+F10"), view)
@@ -1486,6 +1486,7 @@ class GalleryTab(QObject):
             )
             crop = scaled.copy((scaled.width() - SOURCE) // 2, (scaled.height() - SOURCE) // 2, SOURCE, SOURCE)
             self._pixmaps[url] = QPixmap.fromImage(crop)
+            self._details.set_cover(url, self._pixmaps[url])
             self._pixmaps.move_to_end(url)
             while len(self._pixmaps) > MAX_PIXMAPS:
                 self._pixmaps.popitem(last=False)
@@ -1613,13 +1614,17 @@ class GalleryTab(QObject):
             self._view.clearSelection()
 
     # ------------------------------------------------------------------------------------------ per-card dropdown
+    def _open_details(self, card: gallery.GalleryCard) -> None:
+        """Reuse the painted gallery cover without starting a thumbnail request."""
+        self._details.open_card(card, self._pixmaps.get(card.cover_url or ""))
+
     def _show_family_pages(self) -> None:
         item = self._view.currentItem()
         card = item.data(CARD_ROLE) if item is not None else None
         if not isinstance(card, gallery.GalleryCard):
             return
         menu = QMenu(self._view)
-        menu.addAction("Details", lambda: self._details.open_card(card))
+        menu.addAction("Details", lambda: self._open_details(card))
         menu.addSeparator()
         for family in card.families:
             url, exact = card.family_page(family)

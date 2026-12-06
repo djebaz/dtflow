@@ -7,7 +7,7 @@ persistence, compatibility or generation authority belongs in this module.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 
 from dtflow.services.lora_convert.source_metadata import detail_model
@@ -21,6 +21,7 @@ class MetadataSection:
     rows: tuple[tuple[str, str], ...]
     kind: str = "usage"
     chips: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    icon: str = ""
 
 
 class _DescriptionText(HTMLParser):
@@ -72,7 +73,7 @@ def _value(value: object) -> str:
     return ""
 
 
-def _section(title: str, rows, *, kind: str = "usage") -> MetadataSection | None:
+def _section(title: str, rows, *, kind: str = "usage", icon: str = "") -> MetadataSection | None:
     rows = tuple(rows)
     fields = tuple((label, shown) for label, value in rows if (shown := _value(value)))
     chips = tuple(
@@ -82,7 +83,7 @@ def _section(title: str, rows, *, kind: str = "usage") -> MetadataSection | None
         for values in (value if isinstance(value, (tuple, list)) else (value,),)
         if _value(value)
     )
-    return MetadataSection(title, fields, kind, chips) if fields else None
+    return MetadataSection(title, fields, kind, chips, icon) if fields else None
 
 
 # Keep the generation context separate from training and provenance. Aliases
@@ -233,14 +234,74 @@ def usage_sections(metadata: dict) -> tuple[MetadataSection, ...]:
     return tuple(sections + examples)
 
 
+_FACT_LABELS = {
+    "id": "ID",
+    "modelId": "Model ID",
+    "modelVersionId": "Version ID",
+    "baseModelId": "Base model ID",
+    "baseModelVersionId": "Base model version ID",
+    "userId": "Creator ID",
+    "vaeId": "VAE ID",
+    "clipSkip": "CLIP skip",
+    "sizeKB": "File size",
+    "fp": "Precision",
+    "SHA256": "SHA-256",
+    "SHA256_12": "SHA-256 (short)",
+    "allowNoCredit": "Use without credit",
+    "allowCommercialUse": "Commercial use",
+    "allowDerivatives": "Allow derivatives",
+    "allowDifferentLicense": "Allow a different license",
+    "downloadCount": "Downloads",
+    "thumbsUpCount": "Likes",
+    "thumbsDownCount": "Dislikes",
+    "ratingCount": "Ratings",
+    "commentCount": "Comments",
+    "collectedCount": "Collections",
+    "imageCount": "Images",
+    "networkDim": "Rank",
+    "networkAlpha": "Alpha",
+    "learningRate": "Learning rate",
+    "unetLR": "U-Net learning rate",
+    "textEncoderLR": "Text encoder learning rate",
+}
+
+
 def _field_label(key: str) -> str:
     """Readable labels for supplementary fields already allowlisted by the metadata service."""
+    if key in _FACT_LABELS:
+        return _FACT_LABELS[key]
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key.replace("_", " "))
     return words[:1].upper() + words[1:]
 
 
+def _size_text(size: int | float) -> str:
+    if size >= 1024**3:
+        return f"{size / 1024**3:,.2f} GiB"
+    if size >= 1024**2:
+        return f"{size / 1024**2:,.1f} MiB"
+    if size >= 1024:
+        return f"{size / 1024:,.1f} KiB"
+    return f"{size:,.0f} bytes"
+
+
+def _date_text(value: str) -> str:
+    return value.replace("T", " ", 1).replace("+00:00", " UTC").removesuffix("Z") + (
+        " UTC" if value.endswith("Z") else ""
+    )
+
+
+def _fact_value(key: str, value: object) -> str:
+    if type(value) is bool:
+        return "Yes" if value else "No"
+    if key == "sizeKB" and type(value) in (int, float):
+        return f"≈ {_size_text(value * 1024)}"
+    if isinstance(value, str) and re.match(r"^\d{4}-\d{2}-\d{2}T", value):
+        return _date_text(value)
+    return _value(value)
+
+
 def _fact_rows(fields: dict, *, prefix: str = ""):
-    """Flatten retained structured facts into selectable key/value rows, not raw JSON."""
+    """Present retained structured facts as labeled, human-readable values."""
     for key, value in fields.items():
         label = prefix + _field_label(key)
         if isinstance(value, dict):
@@ -248,70 +309,128 @@ def _fact_rows(fields: dict, *, prefix: str = ""):
         elif isinstance(value, list) and value and isinstance(value[0], dict):
             for index, item in enumerate(value, 1):
                 yield from _fact_rows(item, prefix=f"{label} {index} · ")
-        elif shown := _value(value):
+        elif shown := _fact_value(key, value):
             yield label, description_text(shown) if "description" in key.lower() else shown
 
 
 def details_sections(metadata: dict) -> tuple[MetadataSection, ...]:
-    """Full read-only projection; reuse the usage and example sections verbatim."""
+    """Full read-only projection; prioritize usage and keep technical provenance lower down."""
+    providers = metadata.get("providers", ())
     sections = list(usage_sections(metadata))
-    if section := _section("Saved metadata", (("Saved trigger words", metadata.get("saved_trigger_words")),)):
+    # The hero already identifies the model and exact version; avoid repeating them in every heading.
+    if len(providers) == 1:
+        observation = providers[0]
+        full_title = _provider_title(observation)
+        origin = "Civitai" if observation.get("provider") == "civitai" else "Provider"
+        sections = [
+            replace(
+                section,
+                title=(
+                    f"Description and usage · {origin}"
+                    if section.title == full_title and section.kind == "usage"
+                    else section.title.replace(full_title, origin, 1)
+                    if section.kind == "example"
+                    else section.title
+                ),
+                icon="document" if section.kind == "usage" else "image",
+            )
+            for section in sections
+        ]
+    if section := _section(
+        "Saved metadata", (("Saved trigger words", metadata.get("saved_trigger_words")),), icon="list-checks"
+    ):
         sections.insert(0, section)
 
-    def append(title, rows):
-        if section := _section(title, rows, kind="facts"):
+    def append(title, rows, *, icon="info", kind="facts"):
+        if section := _section(title, rows, kind=kind, icon=icon):
             sections.append(section)
 
-    for observation in metadata.get("providers", ()):
-        title = _provider_title(observation)
+    for observation in providers:
+        title = (
+            "Civitai" if observation.get("provider") == "civitai" else "Provider"
+        ) if len(providers) == 1 else _provider_title(observation)
         details = observation.get("details", {})
+        version = details.get("version", {})
+        file = details.get("file", {})
         append(
-            f"Identity and provenance · {title}",
+            f"File and version · {title}",
+            (
+                ("File", observation.get("original_filename") or file.get("name")),
+                ("File size", _fact_value("sizeKB", file.get("sizeKB"))),
+                ("Format", observation.get("file_format") or file.get("metadata", {}).get("format")),
+                ("Precision", observation.get("file_precision") or file.get("metadata", {}).get("fp")),
+                (
+                    "Published",
+                    _fact_value("publishedAt", observation.get("version_published_at") or version.get("publishedAt")),
+                ),
+                ("Availability", observation.get("availability") or version.get("availability")),
+                ("Base model type", observation.get("base_model_type") or version.get("baseModelType")),
+            ),
+            icon="hard-drive",
+        )
+        append(f"Training · {title}", _fact_rows(version.get("trainingDetails", {})), icon="settings")
+        for scope, metrics in observation.get("statistics", {}).items():
+            scope_label = {"model": "Model", "version": "Selected version"}.get(scope, scope.replace("version:", "Version "))
+            append(
+                f"{scope_label} statistics · {title}",
+                (
+                    (_field_label(key), f"{value['value']:,} · observed {_date_text(value['observed_at'])}")
+                    for key, value in metrics.items()
+                ),
+                icon="calendar",
+            )
+        for key, label in (("files", "Related files"), ("versions", "Related versions")):
+            rows = []
+            for index, item in enumerate(details.get(key, ()), 1):
+                name = _value(item.get("name")) or f"{label} {index}"
+                parts = [
+                    _fact_value("baseModel", item.get("baseModel")),
+                    _fact_value("type", item.get("type")),
+                    _fact_value("sizeKB", item.get("sizeKB")),
+                    _fact_value("availability", item.get("availability")),
+                    "Primary file" if item.get("primary") is True else "",
+                    f"ID: {item['id']}" if item.get("id") is not None else "",
+                ]
+                values = [" · ".join(part for part in parts if part)]
+                values.extend(
+                    f"{field}: {value}"
+                    for field, value in _fact_rows({k: item[k] for k in ("metadata", "hashes") if k in item})
+                )
+                for related_file in item.get("files", ()):
+                    file_name = _value(related_file.get("name"))
+                    file_id = _value(related_file.get("id"))
+                    if file_name or file_id:
+                        values.append(" · ".join(part for part in (file_name, f"ID: {file_id}" if file_id else "") if part))
+                rows.append((name, "\n".join(part for part in values if part)))
+            append(f"{label} · {title}", rows, icon="layers", kind="inventory")
+        append(f"License · {title}", _fact_rows(observation.get("license", {})), icon="shield-check")
+
+        size = observation.get("source_size")
+        append(
+            f"Source and identifiers · {title}",
             (
                 ("Creator", observation.get("creator")),
                 ("Model ID", observation.get("model_id")),
                 ("Version ID", observation.get("version_id")),
                 ("File ID", observation.get("file_id")),
-                ("Base model", observation.get("base_model_label")),
-                ("Original filename", observation.get("original_filename")),
                 ("Source SHA-256", observation.get("source_sha256")),
-                ("Source size (bytes)", observation.get("source_size")),
-                ("Availability", observation.get("availability")),
-                ("File format", observation.get("file_format")),
-                ("File precision", observation.get("file_precision")),
+                ("Source size", f"{_size_text(size)} ({size:,} bytes)" if type(size) is int else None),
             ),
+            icon="info",
         )
+        # The prominent sections above cover ordinary use. Keep the remaining
+        # retained declarations inspectable without repeating identical identity fields.
         for group, label in (("model", "Model"), ("version", "Version"), ("file", "File")):
             fields = details.get(group, {})
-            excluded = {"description", "tags", "trainedWords", "trainingDetails"}
-            append(f"{label} information · {title}", _fact_rows({k: v for k, v in fields.items() if k not in excluded}))
-        append(f"Training · {title}", _fact_rows(details.get("version", {}).get("trainingDetails", {})))
-        for key, label in (("files", "Related files"), ("versions", "Related versions")):
-            rows = []
-            for index, item in enumerate(details.get(key, ()), 1):
-                name = _value(item.get("name")) or f"{label} {index}"
-                # Inventories are compact; the selected version/file has its own complete facts above.
-                facts = {
-                    k: item[k]
-                    for k in ("id", "baseModel", "availability", "type", "sizeKB", "primary", "metadata", "hashes")
-                    if k in item
-                }
-                values = [f"{field}: {value}" for field, value in _fact_rows(facts)]
-                for file in item.get("files", ()):
-                    file_name = _value(file.get("name"))
-                    file_id = _value(file.get("id"))
-                    if file_name or file_id:
-                        values.append(" · ".join(part for part in (file_name, f"ID: {file_id}" if file_id else "") if part))
-                rows.append((name, "\n".join(values)))
-            append(f"{label} · {title}", rows)
-        append(f"License · {title}", _fact_rows(observation.get("license", {})))
-        for scope, metrics in observation.get("statistics", {}).items():
+            excluded = {"description", "tags", "trainedWords", "trainingDetails", "name", "id"}
+            if group == "version":
+                excluded |= {"baseModel", "baseModelType", "availability", "publishedAt"}
+            elif group == "file":
+                excluded |= {"sizeKB"}
             append(
-                f"Statistics ({scope}) · {title}",
-                (
-                    (_field_label(key), f"{value['value']} · observed {value['observed_at']}")
-                    for key, value in metrics.items()
-                ),
+                f"Additional {label.lower()} declarations · {title}",
+                _fact_rows({k: v for k, v in fields.items() if k not in excluded}),
+                icon="settings",
             )
 
     for key, title in (("embedded_sources", "Embedded source"), ("legacy_outputs", "Legacy output")):
@@ -338,5 +457,6 @@ def details_sections(metadata: dict) -> tuple[MetadataSection, ...]:
                     ("Source SHA-256", observation.get("source_sha256")),
                     ("Source size (bytes)", observation.get("source_size")),
                 ),
+                icon="settings",
             )
     return tuple(sections)

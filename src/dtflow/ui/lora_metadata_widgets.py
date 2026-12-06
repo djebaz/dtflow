@@ -125,7 +125,9 @@ def _prompt_card(label: str, text: str, action_for) -> QFrame:
     return card
 
 
-def _settings(rows: tuple[tuple[str, str], ...], action_for, *, title: str | None = "Example settings") -> QWidget:
+def _settings(
+    rows: tuple[tuple[str, str], ...], action_for, *, title: str | None = "Example settings", spacious: bool = False
+) -> QWidget:
     host = QWidget()
     host.setProperty("role", "metadataContents")
     column = _column(host)
@@ -134,9 +136,9 @@ def _settings(rows: tuple[tuple[str, str], ...], action_for, *, title: str | Non
     grid = QGridLayout()
     grid.setContentsMargins(0, 0, 0, 0)
     grid.setHorizontalSpacing(8)
-    grid.setVerticalSpacing(3)
-    grid.setColumnStretch(0, 2)
-    grid.setColumnStretch(1, 3)
+    grid.setVerticalSpacing(6 if spacious else 3)
+    grid.setColumnStretch(0, 1 if spacious else 2)
+    grid.setColumnStretch(1, 2 if spacious else 3)
     for index, (label, value) in enumerate(rows):
         grid.addWidget(metadata_label(label, "metadataCaption"), index, 0, Qt.AlignmentFlag.AlignTop)
         grid.addWidget(metadata_label(value), index, 1)
@@ -146,13 +148,36 @@ def _settings(rows: tuple[tuple[str, str], ...], action_for, *, title: str | Non
     return host
 
 
-def section_widget(section: MetadataSection, action_for=None) -> QWidget:
-    host = QWidget()
-    host.setProperty("role", "metadataContents")
-    column = _column(host, spacing=5)
-    column.addWidget(_heading(section.title, "document" if section.kind == "example" else "info"))
+def section_widget(section: MetadataSection, action_for=None, *, framed: bool = False) -> QWidget:
+    """The same section contents in hints or a permanently open Details card."""
+    icon = "document" if section.kind == "example" else "info"
+    if framed:
+        host = QFrame()
+        host.setProperty("role", "metadataDetailsSection")
+        shell = _column(host, (1, 1, 1, 1), 0)
+        heading = QFrame(host)
+        heading.setProperty("role", "metadataDetailsSectionHeader")
+        header_layout = _column(heading, (10, 7, 10, 7))
+        header_layout.addWidget(_heading(section.title, section.icon or icon))
+        shell.addWidget(heading)
+        body = QWidget(host)
+        body.setProperty("role", "metadataContents")
+        column = _column(body, (11, 9, 11, 11), 7)
+        shell.addWidget(body)
+    else:
+        host = QWidget()
+        host.setProperty("role", "metadataContents")
+        column = _column(host, spacing=5)
+        column.addWidget(_heading(section.title, icon))
     if section.kind == "facts":
-        column.addWidget(_settings(section.rows, None, title=None))
+        column.addWidget(_settings(section.rows, None, title=None, spacious=framed))
+        return host
+    if section.kind == "inventory":
+        for index, (name, value) in enumerate(section.rows):
+            if index:
+                column.addWidget(metadata_separator())
+            column.addWidget(metadata_label(name, "metadataHeading"))
+            column.addWidget(metadata_label(value))
         return host
     if section.kind == "example":
         settings = []
@@ -164,7 +189,7 @@ def section_widget(section: MetadataSection, action_for=None) -> QWidget:
             else:
                 settings.append((label, value))
         if settings:
-            column.addWidget(_settings(tuple(settings), action_for))
+            column.addWidget(_settings(tuple(settings), action_for, spacious=framed))
         return host
     chips = dict(section.chips)
     for index, (label, value) in enumerate(section.rows):

@@ -6,14 +6,24 @@ import asyncio
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from dtflow.core.lora_metadata import civitai_model_page_url, identity, merge_provider_observations
 from dtflow.persistence.assets import AssetRegistry
 from dtflow.services.civitai_gallery import GalleryCard, VersionOption
 from dtflow.services.lora_descriptions import OPTIONAL_FAILURES, descriptive_metadata
-from dtflow.ui.lora_metadata_widgets import metadata_label, metadata_separator, section_widget
+from dtflow.ui.lora_metadata_widgets import metadata_label, section_widget
 from dtflow.ui.lora_presentation import details_sections
 from dtflow.ui.runner import AsyncRunner
 
@@ -90,47 +100,106 @@ class LoraDetailsPopup(QFrame):
     def __init__(self, host: QWidget, runner: AsyncRunner, state: Path | None):
         super().__init__(host, Qt.WindowType.Popup)
         self._host, self._runner, self._state = host, runner, state
-        self.setProperty("role", "card")
+        self.setObjectName("loraDetailsPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAccessibleName("LoRA details")
         self._session = None
         self._pending: set[int] = set()
         self._choices: list[tuple[dict, VersionOption | None]] = []
         self._cache = {}
         self._source_url = None
+        self._cover_url = None
+        self._cover_pixmap: QPixmap | None = None
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(10, 8, 10, 10)
         layout.setSpacing(8)
         header = QHBoxLayout()
-        self._title = metadata_label("LoRA details", "metadataCardTitle")
-        header.addWidget(self._title, 1)
-        close = QPushButton("×", self)
-        close.setFixedSize(28, 28)
+        header.addWidget(metadata_label("LoRA details", "metadataCardTitle", selectable=False), 1)
+        close = QToolButton(self)
+        close.setProperty("role", "metadataAction")
+        close.setText("×")
+        close.setFixedSize(26, 26)
+        close.setToolTip("Close LoRA details")
         close.setAccessibleName("Close LoRA details")
         close.clicked.connect(self.close)
-        header.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(close)
         self._close_button = close
         layout.addLayout(header)
-        self._creator = metadata_label("", "metadataCaption")
-        layout.addWidget(self._creator)
-        self._versions = QComboBox(self)
-        self._versions.setAccessibleName("Version or file to inspect")
-        self._versions.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        layout.addWidget(self._versions)
-        row = QHBoxLayout()
-        self._support = metadata_label("", "metadataCaption")
-        row.addWidget(self._support, 1)
-        self._link = QPushButton("Open on Civitai ↗", self)
-        self._link.clicked.connect(self._open_source)
-        row.addWidget(self._link)
-        layout.addLayout(row)
+
         self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("loraDetailsContent")
+        self._scroll.setProperty("role", "pageScroll")
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
-        body.setProperty("role", "metadataContents")
-        self._sections = QVBoxLayout(body)
-        self._sections.setContentsMargins(0, 0, 6, 0)
-        self._sections.setSpacing(10)
+        body.setProperty("role", "pageScrollContents")
+        content = QVBoxLayout(body)
+        content.setContentsMargins(0, 0, 4, 0)
+        content.setSpacing(10)
+
+        # The same expanded-card palette as prompt hints, but permanently open.
+        hero = QFrame(body)
+        hero.setProperty("role", "metadataAccordion")
+        hero.setProperty("expanded", True)
+        hero_layout = QVBoxLayout(hero)
+        hero_layout.setContentsMargins(1, 1, 1, 1)
+        hero_layout.setSpacing(0)
+        title_band = QFrame(hero)
+        title_band.setProperty("role", "metadataDetailsHeroHeader")
+        title_layout = QVBoxLayout(title_band)
+        title_layout.setContentsMargins(12, 9, 12, 9)
+        title_layout.setSpacing(3)
+        self._title = metadata_label("", "metadataDetailsTitle")
+        title_layout.addWidget(self._title)
+        self._creator = metadata_label("", "metadataHeaderCaption")
+        title_layout.addWidget(self._creator)
+        hero_layout.addWidget(title_band)
+
+        summary = QWidget(hero)
+        summary.setProperty("role", "metadataContents")
+        summary_layout = QHBoxLayout(summary)
+        summary_layout.setContentsMargins(10, 10, 10, 10)
+        summary_layout.setSpacing(12)
+        self._cover = QLabel(summary)
+        self._cover.setProperty("role", "metadataDetailsCover")
+        self._cover.setFixedSize(152, 152)
+        self._cover.setWordWrap(True)
+        self._cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._cover.setAccessibleName("Gallery cover image")
+        summary_layout.addWidget(self._cover, 0, Qt.AlignmentFlag.AlignTop)
+
+        identity_layout = QVBoxLayout()
+        identity_layout.setSpacing(5)
+        identity_layout.addWidget(metadata_label("Version", "metadataCaption", selectable=False))
+        self._version = metadata_label("", "metadataCardTitle")
+        identity_layout.addWidget(self._version)
+        self._versions = QComboBox(summary)
+        self._versions.setAccessibleName("Version or file to inspect")
+        self._versions.setMinimumContentsLength(8)
+        self._versions.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        identity_layout.addWidget(self._versions)
+        self._family = metadata_label("", "metadataChip")
+        self._family.setWordWrap(True)
+        identity_layout.addWidget(self._family)
+        self._support = metadata_label("", "metadataCaption")
+        identity_layout.addWidget(self._support)
+        self._link = QPushButton("Open on Civitai ↗", summary)
+        self._link.clicked.connect(self._open_source)
+        identity_layout.addWidget(self._link, 0, Qt.AlignmentFlag.AlignLeft)
+        identity_layout.addStretch(1)
+        summary_layout.addLayout(identity_layout, 1)
+        hero_layout.addWidget(summary)
+        content.addWidget(hero)
+
+        sections_host = QWidget(body)
+        sections_host.setProperty("role", "metadataContents")
+        self._sections = QVBoxLayout(sections_host)
+        self._sections.setContentsMargins(0, 0, 0, 0)
+        self._sections.setSpacing(8)
+        content.addWidget(sections_host)
+        content.addStretch(1)
         self._scroll.setWidget(body)
         layout.addWidget(self._scroll, 1)
         self._versions.currentIndexChanged.connect(self._select)
@@ -139,8 +208,10 @@ class LoraDetailsPopup(QFrame):
         escape.activated.connect(self.close)
         host.installEventFilter(self)
 
-    def open_card(self, card: GalleryCard) -> None:
+    def open_card(self, card: GalleryCard, cover: QPixmap | None = None) -> None:
         self.close()
+        self._cover_url = card.cover_url
+        self._cover_pixmap = cover
         self._title.setText(card.name)
         self._creator.setText(f"@{card.creator} · Civitai" if card.creator else "Civitai")
         self._choices = [(_listing_observation(option), option) for option in card.options]
@@ -169,14 +240,20 @@ class LoraDetailsPopup(QFrame):
             parts = (observation.get("version_name") or "Version", observation.get("base_model_label"))
             label = " · ".join(part for part in parts if part)
             if option is not None:
-                label += f" · {option.version.file.name}"
+                if sum(other.version.version_id == option.version.version_id for other in card.options) > 1:
+                    label += f" · {option.version.file.name}"
             self._versions.addItem(label)
+            if option is not None:
+                self._versions.setItemData(
+                    self._versions.count() - 1, option.version.file.name, Qt.ItemDataRole.ToolTipRole
+                )
         index = next(
             (i for i, (observation, _) in enumerate(self._choices) if observation["version_id"] == card.version_id), 0
         )
         self._versions.setCurrentIndex(index)
         self._versions.blockSignals(False)
         self._versions.setVisible(len(self._choices) > 1)
+        self._version.setVisible(len(self._choices) == 1)
         self._nsfw = bool(card.nsfw_label)
         self._session = object()
         self._position()
@@ -190,6 +267,26 @@ class LoraDetailsPopup(QFrame):
         origin = self._host.mapToGlobal(QPoint(0, 0))
         width = min(max(420, round(bounds.width() * 0.52)), max(1, bounds.width() - 16))
         self.setGeometry(origin.x() + bounds.width() - width - 8, origin.y() + 8, width, max(1, bounds.height() - 16))
+        cover_side = min(192, max(112, round(width * 0.32)))
+        self._cover.setFixedSize(cover_side, cover_side)
+        self._update_cover()
+
+    def set_cover(self, url: str, pixmap: QPixmap) -> None:
+        """Accept only an already-running gallery thumbnail for the open card."""
+        if self.isVisible() and url == self._cover_url:
+            self._cover_pixmap = pixmap
+            self._update_cover()
+
+    def _update_cover(self) -> None:
+        if self._cover_pixmap is not None and not self._cover_pixmap.isNull():
+            self._cover.setPixmap(
+                self._cover_pixmap.scaled(
+                    self._cover.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+        else:
+            self._cover.clear()
+            self._cover.setText("Cover not loaded" if self._cover_url else "No cover available")
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
         if watched is self._host and self.isVisible():
@@ -215,6 +312,9 @@ class LoraDetailsPopup(QFrame):
         self._cache.clear()
         self._choices.clear()
         self._source_url = None
+        self._cover_url = None
+        self._cover_pixmap = None
+        self._cover.clear()
         self._clear_sections()
         super().hideEvent(event)
 
@@ -227,10 +327,8 @@ class LoraDetailsPopup(QFrame):
 
     def _render(self, sections) -> None:
         self._clear_sections()
-        for index, section in enumerate(sections):
-            if index:
-                self._sections.addWidget(metadata_separator())
-            self._sections.addWidget(section_widget(section))
+        for section in sections:
+            self._sections.addWidget(section_widget(section, framed=True))
         if not sections:
             self._sections.addWidget(metadata_label("No additional metadata available.", "metadataCaption"))
         self._sections.addStretch(1)
@@ -243,7 +341,12 @@ class LoraDetailsPopup(QFrame):
         self._link.setVisible(bool(self._source_url))
         support = option.support_text if option else "No download option available"
         version = listing.get("version_name") or "Version"
-        self._support.setText(" · ".join(part for part in (version, listing.get("base_model_label"), support) if part))
+        self._version.setText(version)
+        family = listing.get("base_model_label")
+        self._family.setText(family or "")
+        self._family.setVisible(bool(family))
+        self._support.setText(support)
+        self._versions.setToolTip(option.version.file.name if option else "")
         self._scroll.verticalScrollBar().setValue(0)
         session = self._session
         if index in self._cache:

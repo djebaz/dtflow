@@ -3145,3 +3145,50 @@ QToolButton[role="metadataAction"]:hover { background: ${color.buttonHover}; }
 QToolButton[role="metadataAction"]:pressed { background: ${color.buttonPressed}; }
 QToolButton[role="metadataAction"]:focus { border-color: ${color.focus}; }
 QLabel[iconKey="info"] { image: url(../images/gallery/info.svg); }
+
+/* Full LoRA Details uses the same native metadata visual language as expanded hints. */
+QFrame#loraDetailsPopup {
+  background: ${color.surface};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.panelRadius};
+}
+QScrollArea#loraDetailsContent, QScrollArea#loraDetailsContent > QWidget {
+  background: ${color.surface};
+  border: 0;
+}
+QFrame[role="metadataDetailsHeroHeader"] {
+  background: ${color.metadataExpandedHeader};
+  border-top-left-radius: ${size.radius};
+  border-top-right-radius: ${size.radius};
+}
+QLabel[role="metadataDetailsTitle"] {
+  color: ${color.selectionText};
+  font-size: ${type.title};
+  font-weight: ${type.weightEmphasis};
+}
+QFrame[role="metadataDetailsHeroHeader"] QLabel[role="metadataHeaderCaption"] {
+  color: ${color.selectionText};
+}
+QLabel[role="metadataDetailsCover"] {
+  background: ${color.host};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.radius};
+  color: ${color.secondary};
+  font-size: ${type.small};
+}
+QFrame[role="metadataDetailsSection"] {
+  background: ${color.input};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.panelRadius};
+}
+QFrame[role="metadataDetailsSectionHeader"] {
+  background: ${color.sectionHeader};
+  border-top-left-radius: ${size.radius};
+  border-top-right-radius: ${size.radius};
+}
+QFrame[role="metadataDetailsSectionHeader"] QLabel[role="metadataHeading"] {
+  font-size: ${type.section};
+}
+QFrame#loraDetailsPopup QLabel[role="metadataValue"] {
+  font-size: ${type.body};
+}
