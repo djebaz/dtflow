@@ -410,6 +410,14 @@ def _permissions(model: dict) -> dict:
     return out
 
 
+def first_still_image(version: dict) -> dict:
+    """Return the cover observation already present in the version response, if any."""
+    images = version.get("images")
+    if not isinstance(images, list):
+        return {}
+    return next((image for image in images if isinstance(image, dict) and image.get("type") == "image"), {})
+
+
 def normalise(model: dict, version: dict, model_id: int, version_id: int, file_id: int | None) -> CivitaiVersion:
     model_type = _text(model.get("type"), 40)
     if model_type != LORA_TYPE:
@@ -454,8 +462,11 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
     )
     file_metadata = chosen.get("metadata")
     file_metadata = file_metadata if isinstance(file_metadata, dict) else {}
+    cover_level = _int(first_still_image(version).get("nsfwLevel"))
+    nsfw = cover_level > 1 if cover_level else model.get("nsfw")
     descriptive = descriptive_projection(
         {
+            "nsfw": nsfw,
             "model_description": model.get("description"),
             "version_description": version.get("description"),
             "model_created_at": model.get("createdAt"),
