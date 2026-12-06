@@ -111,11 +111,15 @@ async def _metadata(state: Path, version: civitai.CivitaiVersion, family: Family
     finally:
         await registry.aclose()
     # A model-name fallback can use the provider version to distinguish variants before adding a numeric suffix.
-    if variant is not None and variant.name and any(
-        name.short_name.casefold() == short.casefold()
-        and name.exact_architecture == family.exact_architecture
-        and name.format_code == FORMAT
-        for name in occupied
+    if (
+        variant is not None
+        and variant.name
+        and any(
+            name.short_name.casefold() == short.casefold()
+            and name.exact_architecture == family.exact_architecture
+            and name.format_code == FORMAT
+            for name in occupied
+        )
     ):
         suggestion = variant
         short = variant.name
