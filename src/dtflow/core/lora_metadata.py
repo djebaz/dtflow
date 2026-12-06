@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 
@@ -177,6 +178,63 @@ def provider(value: object) -> dict:
         while len(encode(out).encode("utf-8")) > MAX_RECORD_BYTES and out.get(key):
             out[key] = out[key][: len(out[key]) // 2]
     return out
+
+
+# Provider counters are observations, not quality scores. Keep unknown separate from zero.
+STATISTIC_FIELDS = (
+    "downloadCount",
+    "ratingCount",
+    "rating",
+    "thumbsUpCount",
+    "thumbsDownCount",
+    "favoriteCount",
+    "commentCount",
+    "collectedCount",
+    "imageCount",
+    "tippedAmountCount",
+)
+
+
+def provider_statistics(value: object) -> dict:
+    """Validate independently stored, timestamped model and version metrics."""
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for scope in ("model", "version"):
+        metrics = value.get(scope)
+        if not isinstance(metrics, dict):
+            continue
+        retained = {}
+        for key in STATISTIC_FIELDS:
+            observation = metrics.get(key)
+            if not isinstance(observation, dict):
+                continue
+            number = observation.get("value")
+            timestamp = text(observation.get("observed_at"), 40)
+            if (
+                type(number) in (int, float)
+                and 0 <= number <= MAX_COUNT
+                and math.isfinite(number)
+                and timestamp
+            ):
+                retained[key] = {"value": number, "observed_at": timestamp}
+        if retained:
+            result[scope] = retained
+    return result
+
+
+def capture_provider_statistics(model: dict, version: dict, observed_at: str) -> dict:
+    """Project public statistics from existing responses; never initiate a refresh."""
+    result = {}
+    for scope, source in (("model", model), ("version", version)):
+        metrics = source.get("stats")
+        if isinstance(metrics, dict):
+            result[scope] = {
+                key: {"value": metrics[key], "observed_at": observed_at}
+                for key in STATISTIC_FIELDS
+                if key in metrics
+            }
+    return provider_statistics(result)
 
 
 def encode(value: dict) -> str:

@@ -6,12 +6,20 @@ import hashlib
 import json
 import sqlite3
 
-from dtflow.core.lora_metadata import MAX_RECORD_BYTES, civitai_model_page_url, embedded, encode, identity, provider
+from dtflow.core.lora_metadata import (
+    MAX_RECORD_BYTES,
+    civitai_model_page_url,
+    embedded,
+    encode,
+    identity,
+    provider,
+    provider_statistics,
+)
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS lora_descriptive_records ("
     "record_id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_sha256 TEXT, source_size INTEGER, "
-    "payload TEXT NOT NULL)",
+    "payload TEXT NOT NULL, statistics_json TEXT, examples_json TEXT)",
     "CREATE TABLE IF NOT EXISTS lora_descriptive_links ("
     "sha256 TEXT NOT NULL, size INTEGER NOT NULL, record_id TEXT NOT NULL "
     "REFERENCES lora_descriptive_records(record_id), PRIMARY KEY(sha256,size,record_id))",
@@ -47,6 +55,12 @@ def ensure_tables(db: sqlite3.Connection) -> None:
     if not available(db):
         for statement in SCHEMA:
             db.execute(statement)
+        return
+    # Earlier draft builds created the five-column table. Upgrade only on an optional metadata writer.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(lora_descriptive_records)")}
+    for column in ("statistics_json", "examples_json"):
+        if column not in columns:
+            db.execute(f"ALTER TABLE lora_descriptive_records ADD COLUMN {column} TEXT")
 
 
 def available(db: sqlite3.Connection) -> bool:
@@ -87,7 +101,7 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
         payload["tags"] = list(previous.items())
         payload = embedded(payload) or old
     db.execute(
-        "INSERT INTO lora_descriptive_records VALUES (?,?,?,?,?) ON CONFLICT(record_id) "
+        "INSERT INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) VALUES (?,?,?,?,?) ON CONFLICT(record_id) "
         "DO UPDATE SET payload=excluded.payload",
         (key, "embedded", source_sha256, source_size, encode(payload)),
     )
@@ -114,7 +128,8 @@ def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         key = f"legacy:{sha}:{size}:{digest}"
         inserted = db.execute(
-            "INSERT OR IGNORE INTO lora_descriptive_records VALUES (?, 'legacy', NULL, NULL, ?)", (key, encoded)
+            "INSERT OR IGNORE INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
+            "VALUES (?, 'legacy', NULL, NULL, ?)", (key, encoded)
         ).rowcount
         link(db, sha, size, key)
         migrated += inserted
@@ -161,6 +176,7 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
     if not identity(source_sha256, source_size):
         raise ValueError("Invalid descriptive source identity.")
     payload = provider(value)
+    statistics = provider_statistics(value.get("statistics"))
     ensure_tables(db)
     identity_fields = [payload.get(key) for key in PROVIDER_ID]
     key = (
@@ -179,10 +195,23 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
         payload = previous
     payload.update(source_sha256=source_sha256, source_size=source_size)
     db.execute(
-        "INSERT INTO lora_descriptive_records VALUES (?, 'provider', ?, ?, ?) "
-        "ON CONFLICT(record_id) DO UPDATE SET payload=excluded.payload",
+        "INSERT INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
+        "VALUES (?, 'provider', ?, ?, ?) ON CONFLICT(record_id) DO UPDATE SET payload=excluded.payload",
         (key, source_sha256, source_size, encode(payload)),
     )
+    if statistics:
+        row = db.execute("SELECT statistics_json FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
+        previous = provider_statistics(decode(row["statistics_json"]))
+        for scope, metrics in statistics.items():
+            existing = previous.setdefault(scope, {})
+            for metric, observation in metrics.items():
+                if metric not in existing or (
+                    not fill_only and observation["observed_at"] >= existing[metric]["observed_at"]
+                ):
+                    existing[metric] = observation
+        db.execute(
+            "UPDATE lora_descriptive_records SET statistics_json=? WHERE record_id=?", (encode(previous), key)
+        )
     # A provider record is also locally readable by the raw source's exact content identity.
     link(db, source_sha256, source_size, key)
     outputs = db.execute(
@@ -269,6 +298,9 @@ def select(db, sha256: str, size: int) -> dict:
                     | {
                         "source_sha256": row["source_sha256"],
                         "source_size": row["source_size"],
+                        "statistics": provider_statistics(decode(row["statistics_json"]))
+                        if "statistics_json" in row.keys()
+                        else {},
                     }
                 )
             elif row["kind"] in ("embedded", "legacy") and (metadata := embedded(payload)):

@@ -32,11 +32,13 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
+from dtflow.core.lora_metadata import capture_provider_statistics
 from dtflow.core.lora_metadata import provider as descriptive_projection
 
 from dtflow.core.models import ValidationError
@@ -482,6 +484,9 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
             "file_size_label": file_metadata.get("size"),
         }
     )
+    statistics = capture_provider_statistics(model, version, datetime.now(timezone.utc).isoformat())
+    if statistics:
+        descriptive["statistics"] = statistics
     return CivitaiVersion(
         provider="civitai",
         model_id=model_id,

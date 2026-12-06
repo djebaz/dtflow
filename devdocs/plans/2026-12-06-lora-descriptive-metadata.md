@@ -99,3 +99,11 @@ Optional failures use diagnostics only; there are no metadata-specific notices, 
 ## Evidence
 
 Environment readiness (Python 3.13.13, SQLite 3.53.1), focused Ruff lint/format checks, changed-module imports and whitespace checks passed during implementation. No application, migration, conversion, source-deletion, fault or provider scenario has been executed by the agent. Existing tests/fixtures are untouched; regression coverage and exact-head GitHub CI are separate from native Windows owner smoke and packaged acceptance. Behavioral Must criteria remain unverified until suitable evidence or an explicit owner waiver exists.
+
+## Follow-up implementation checkpoint: independent JSON columns
+
+The owner selected the existing `lora_descriptive_records` table with three independently managed JSON columns: `payload` for stable descriptions/training/file declarations, `statistics_json` for current model/version statistics, and `examples_json` for generation examples. No new table, relationship, user-facing warning, automatic refresh or network request. This checkpoint implements the additive nullable columns and the initial statistics capture/read path; example capture and the expanded descriptive field mapping are still open under AC-10.
+
+Existing draft databases acquire the two nullable columns on the next optional descriptive writer transaction; read-only lookups tolerate absent columns, and the completed legacy import is not repeated. Inserts name their columns explicitly. The global asset schema remains 6: published pre-#668 readers do not own these optional tables. Earlier **draft** builds of #675 that use positional inserts are not supported for further descriptive writes after this upgrade. Do not downgrade to those intermediate builds.
+
+Statistics retain the last non-empty observation per recognized metric and scope, each with its own UTC observation timestamp (normalization time). Missing metrics do not erase older observations or become zero. No time series is kept. Statistics are updated independently of the payload. The existing training-only bulk projection does not select either new column. The examples column is currently reserved and remains NULL; its independent capture and on-demand retrieval are not yet implemented. Issue #676 still owns final-response filename capture and naming.
