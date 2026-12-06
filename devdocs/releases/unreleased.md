@@ -6,7 +6,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- Retain LoRA source descriptions, file-declared metadata and Civitai model/version descriptions locally, separately from your saved trigger words. Open the Civitai page from a family pill in Downloads or from Edit metadata when a saved source is available. Existing training metadata moves safely into the asset database; original source files are not needed to read migrated information (#668). Public model/version statistics from existing Civitai responses are retained independently with observation timestamps; no automatic refresh.
+- Retain LoRA source descriptions, file-declared metadata and Civitai model/version descriptions locally, separately from your saved trigger words. Open the Civitai page from a family pill in Downloads or from Edit metadata when a saved source is available. Existing training metadata moves safely into the asset database; original source files are not needed to read migrated information (#668). Public model/version statistics and available example generation metadata from existing Civitai responses are retained independently; richer provider file and training declarations are preserved without automatic refresh or additional requests.
 
 - Sort the shared LoRA picker by name ascending/descending or latest successful preparation/update newest/oldest first; remember the choice application-wide without changing effective LoRA execution order (#672).
 

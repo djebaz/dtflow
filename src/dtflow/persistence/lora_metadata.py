@@ -12,7 +12,9 @@ from dtflow.core.lora_metadata import (
     embedded,
     encode,
     identity,
+    merge_provider_observations,
     provider,
+    provider_examples,
     provider_statistics,
 )
 
@@ -177,6 +179,7 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
         raise ValueError("Invalid descriptive source identity.")
     payload = provider(value)
     statistics = provider_statistics(value.get("statistics"))
+    examples = provider_examples(value.get("examples"))
     ensure_tables(db)
     identity_fields = [payload.get(key) for key in PROVIDER_ID]
     key = (
@@ -189,10 +192,12 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
         if previous.get("trigger_words") and not payload.get("trigger_words"):
             payload.pop("trigger_words_state", None)
         # Missing/empty observations never erase useful retained values. IDs scope the provider observation.
-        previous.update(
-            {k: v for k, v in payload.items() if v not in EMPTY and (not fill_only or previous.get(k) in EMPTY)}
-        )
-        payload = previous
+        merged = merge_provider_observations(previous, payload, fill_only=fill_only)
+        # A larger partial observation must not evict a previously retained record.
+        if len(encode(merged).encode("utf-8")) <= MAX_RECORD_BYTES - 256:
+            payload = merged
+        else:
+            payload = previous
     payload.update(source_sha256=source_sha256, source_size=source_size)
     db.execute(
         "INSERT INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
@@ -212,6 +217,18 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
         db.execute(
             "UPDATE lora_descriptive_records SET statistics_json=? WHERE record_id=?", (encode(previous), key)
         )
+    if examples:
+        row = db.execute("SELECT examples_json FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
+        previous = provider_examples(decode(row["examples_json"]))
+        # Add or enrich complete examples within the existing budget; never evict older examples.
+        for example_id, observation in examples.items():
+            merged = merge_provider_observations(
+                previous.get(example_id, {}), observation, fill_only=fill_only
+            )
+            candidate = {**previous, example_id: merged}
+            if provider_examples(candidate) == candidate:
+                previous = candidate
+        db.execute("UPDATE lora_descriptive_records SET examples_json=? WHERE record_id=?", (encode(previous), key))
     # A provider record is also locally readable by the raw source's exact content identity.
     link(db, source_sha256, source_size, key)
     outputs = db.execute(
@@ -279,14 +296,20 @@ def select_training(db, contents: tuple[tuple[str, int], ...]) -> dict:
     return result
 
 
-def select(db, sha256: str, size: int) -> dict:
+def select(db, sha256: str, size: int, *, include_examples: bool = False) -> dict:
     result = {"embedded_sources": [], "legacy_outputs": [], "providers": [], "saved_trigger_words": ""}
     row = db.execute("SELECT trigger_words FROM lora_records WHERE sha256=? AND size=?", (sha256, size)).fetchone()
     if row:
         result["saved_trigger_words"] = row["trigger_words"]
     if available(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(lora_descriptive_records)")}
+        fields = "r.record_id,r.kind,r.source_sha256,r.source_size,r.payload"
+        if "statistics_json" in columns:
+            fields += ",r.statistics_json"
+        if include_examples and "examples_json" in columns:
+            fields += ",r.examples_json"
         rows = db.execute(
-            "SELECT r.* FROM lora_descriptive_links l JOIN lora_descriptive_records r USING(record_id) "
+            f"SELECT {fields} FROM lora_descriptive_links l JOIN lora_descriptive_records r USING(record_id) "
             "WHERE l.sha256=? AND l.size=? ORDER BY r.record_id",
             (sha256, size),
         ).fetchall()
@@ -303,6 +326,10 @@ def select(db, sha256: str, size: int) -> dict:
                         else {},
                     }
                 )
+                if include_examples:
+                    result["providers"][-1]["examples"] = (
+                        provider_examples(decode(row["examples_json"])) if "examples_json" in row.keys() else {}
+                    )
             elif row["kind"] in ("embedded", "legacy") and (metadata := embedded(payload)):
                 result["embedded_sources" if row["kind"] == "embedded" else "legacy_outputs"].append(
                     {

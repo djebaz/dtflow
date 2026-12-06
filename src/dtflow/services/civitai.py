@@ -38,7 +38,12 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
-from dtflow.core.lora_metadata import capture_provider_statistics
+from dtflow.core.lora_metadata import (
+    capture_provider_details,
+    capture_provider_examples,
+    capture_provider_statistics,
+    merge_provider_observations,
+)
 from dtflow.core.lora_metadata import provider as descriptive_projection
 
 from dtflow.core.models import ValidationError
@@ -484,9 +489,29 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
             "file_size_label": file_metadata.get("size"),
         }
     )
-    statistics = capture_provider_statistics(model, version, datetime.now(timezone.utc).isoformat())
+    # A detail response can be narrower than its matching nested model version.
+    nested = next(
+        (
+            item for item in model.get("modelVersions") or []
+            if isinstance(item, dict) and _int(item.get("id")) == version_id
+        ),
+        {},
+    )
+    details = merge_provider_observations(
+        capture_provider_details(model, nested, {}), capture_provider_details(model, version, chosen)
+    )
+    if details:
+        descriptive["details"] = details
+    observed_at = datetime.now(timezone.utc).isoformat()
+    statistics = merge_provider_observations(
+        capture_provider_statistics(model, nested, observed_at),
+        capture_provider_statistics(model, version, observed_at),
+    )
     if statistics:
         descriptive["statistics"] = statistics
+    examples = merge_provider_observations(capture_provider_examples(nested), capture_provider_examples(version))
+    if examples:
+        descriptive["examples"] = examples
     return CivitaiVersion(
         provider="civitai",
         model_id=model_id,

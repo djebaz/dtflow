@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -174,10 +175,250 @@ def provider(value: object) -> dict:
                 permissions[key] = [part for part in item[:8] if text(part, 60) is not None]
         if permissions:
             out["license"] = permissions
+    details = provider_details(value.get("details"))
+    if details and len(encode({**out, "details": details}).encode("utf-8")) <= MAX_RECORD_BYTES:
+        out["details"] = details
     for key in ("tags", "trigger_words"):
         while len(encode(out).encode("utf-8")) > MAX_RECORD_BYTES and out.get(key):
             out[key] = out[key][: len(out[key]) // 2]
     return out
+
+
+
+# Public provider declarations, separate from the operational projection.
+_MODEL_FIELDS = (
+    "id name description type checkpointType nsfw nsfwLevel availability supportsGeneration "
+    "allowNoCredit allowCommercialUse allowDerivatives allowDifferentLicense minor poi sfwOnly mode "
+    "createdAt updatedAt tags"
+).split()
+_VERSION_FIELDS = (
+    "id modelId name description air nsfwLevel createdAt updatedAt publishedAt status trainedWords "
+    "trainingStatus baseModel baseModelType uploadType usageControl supportsGeneration availability "
+    "clipSkip vaeId earlyAccessTimeFrame earlyAccessEndsAt licensingFee"
+).split()
+_FILE_FIELDS = (
+    "id modelVersionId name type sizeKB primary pickleScanResult virusScanResult scannedAt "
+    "isRequired required isLinkedComponent componentType"
+).split()
+_TRAINING_FIELDS = (
+    "baseModel baseModelType baseModelId baseModelVersionId modelVersionId checkpoint checkpointId "
+    "epochs numEpochs steps maxTrainSteps trainSteps repeats numRepeats resolution width height "
+    "networkDim networkAlpha rank alpha optimizer optimizerType learningRate unetLR textEncoderLR "
+    "unetLearningRate textEncoderLearningRate lrScheduler lrSchedulerNumCycles lrWarmupSteps "
+    "batchSize trainBatchSize gradientAccumulationSteps seed clipSkip flipAug shuffleCaption "
+    "keepTokens minSnrGamma noiseOffset networkModule mixedPrecision precision "
+    "enableBucket minBucketReso maxBucketReso bucketResoSteps"
+).split()
+_GENERATION_FIELDS = (
+    "prompt negativePrompt negative_prompt seed steps sampler scheduler cfgScale guidance guidanceScale "
+    "clipSkip Size size width height Model model ModelHash modelHash denoisingStrength "
+    "denoising_strength strength VAE vae vaeHash hiresUpscale hiresSteps hiresSampler hiresUpscaler"
+).split() + ["Hires upscale", "Hires steps", "Hires upscaler", "Denoising strength", "CFG scale", "Clip skip"]
+_RESOURCE_FIELDS = (
+    "id modelId modelVersionId versionId resourceId name type modelType baseModel air hash weight "
+    "strength modelHash fileId"
+).split()
+_IMAGE_FIELDS = (
+    "id postId username type width height nsfw nsfwLevel browsingLevel createdAt "
+    "hash blurhash baseModel modelVersionIds hasMeta metadataAvailable"
+).split()
+_IMAGE_STAT_FIELDS = "cryCount laughCount likeCount dislikeCount heartCount commentCount collectedCount".split()
+_MAX_RELATED = 256
+_MAX_EXAMPLES = 64
+_MAX_EXAMPLE_BYTES = 256 * 1024
+
+
+def _scalar(value: object, limit: int = MAX_TEXT_CHARS) -> object:
+    """Keep bounded public scalar values, not arbitrary nested provider objects."""
+    if isinstance(value, str):
+        return text(value, limit)
+    if type(value) is bool:
+        return value
+    if type(value) is int and abs(value) < 2**63:
+        return value
+    if type(value) is float and math.isfinite(value):
+        return value
+    return None
+
+
+def _fields(value: object, names: list[str]) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key in names:
+        item = value.get(key)
+        if isinstance(item, list):
+            clean = [scalar for v in item[:MAX_TAGS] if (scalar := _scalar(v, MAX_TAG_CHARS)) is not None]
+            if clean:
+                result[key] = clean
+        else:
+            limit = (
+                MAX_DESCRIPTION_CHARS
+                if key in ("description", "prompt", "negativePrompt", "negative_prompt")
+                else MAX_TEXT_CHARS
+            )
+            if (clean := _scalar(item, limit)) is not None:
+                result[key] = clean
+    return result
+
+
+def _file_details(value: object) -> dict:
+    result = _fields(value, _FILE_FIELDS)
+    if not isinstance(value, dict):
+        return result
+    for key, names in (
+        ("metadata", "format fp size quantization quantizationType precision"),
+        ("hashes", "AutoV1 AutoV2 AutoV3 SHA256 BLAKE3 CRC32"),
+    ):
+        if fields := _fields(value.get(key), names.split()):
+            result[key] = fields
+    return result
+
+
+def _training(value: object) -> dict:
+    result = _fields(value, _TRAINING_FIELDS)
+    if isinstance(value, dict):
+        for key in ("params", "trainingParams", "parameters", "settings"):
+            if fields := _fields(value.get(key), _TRAINING_FIELDS):
+                result[key] = fields
+    return result
+
+
+def _version_details(value: object) -> dict:
+    result = _fields(value, _VERSION_FIELDS)
+    if not isinstance(value, dict):
+        return result
+    if training := _training(value.get("trainingDetails")):
+        result["trainingDetails"] = training
+    if paid := _fields(
+        value.get("paidAccess"),
+        "type price currency amount startsAt endsAt earlyAccessEndsAt availability".split(),
+    ):
+        result["paidAccess"] = paid
+    return result
+
+
+def _related(value: object, project, limit: int = _MAX_RELATED) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    return [item for raw in value[:limit] if (item := project(raw))]
+
+
+def provider_details(value: object) -> dict:
+    """Validate supplemental model/version/file observations on capture and on read."""
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    model = _fields(value.get("model"), _MODEL_FIELDS)
+    raw_model = value.get("model")
+    if isinstance(raw_model, dict):
+        if creator := _fields(raw_model.get("creator"), ["id", "username"]):
+            model["creator"] = creator
+    for key, item in (
+        ("model", model),
+        ("version", _version_details(value.get("version"))),
+        ("file", _file_details(value.get("file"))),
+        ("versions", _related(value.get("versions"), _version_details)),
+        ("files", _related(value.get("files"), _file_details)),
+    ):
+        if item:
+            candidate = {**result, key: item}
+            if len(encode(candidate).encode("utf-8")) <= MAX_RECORD_BYTES:
+                result = candidate
+    return result
+
+
+def capture_provider_details(model: dict, version: dict, file: dict) -> dict:
+    """Capture metadata already present in the selected download response."""
+    return provider_details({
+        "model": model,
+        "version": version,
+        "file": file,
+        "versions": model.get("modelVersions"),
+        "files": version.get("files"),
+    })
+
+
+def merge_provider_observations(previous: dict, incoming: dict, *, fill_only: bool = False) -> dict:
+    """Merge partial observations without joining distinct provider identities."""
+    result = dict(previous)
+    for key, value in incoming.items():
+        if value in (None, "", [], {}):
+            continue
+        old = result.get(key)
+        if isinstance(old, dict) and isinstance(value, dict):
+            result[key] = merge_provider_observations(old, value, fill_only=fill_only)
+        elif isinstance(old, list) and isinstance(value, list) and key in ("versions", "files"):
+            combined = list(old)
+            for item in value:
+                identifier = item.get("id")
+                index = next(
+                    (
+                        i for i, entry in enumerate(combined)
+                        if identifier is not None and entry.get("id") == identifier
+                    ),
+                    None,
+                )
+                if index is not None:
+                    combined[index] = merge_provider_observations(combined[index], item, fill_only=fill_only)
+                elif item not in combined and len(combined) < _MAX_RELATED:
+                    combined.append(item)
+            result[key] = combined
+        elif not fill_only or old in (None, "", [], {}):
+            result[key] = value
+    return result
+
+
+def _example(value: object) -> dict:
+    result = _fields(value, _IMAGE_FIELDS)
+    if not isinstance(value, dict):
+        return result
+    if stats := _fields(value.get("stats"), _IMAGE_STAT_FIELDS):
+        result["stats"] = stats
+    raw = value.get("meta")
+    meta = _fields(raw, _GENERATION_FIELDS)
+    if isinstance(raw, dict):
+        for key in ("resources", "civitaiResources"):
+            if resources := _related(raw.get(key), lambda item: _fields(item, _RESOURCE_FIELDS)):
+                meta[key] = resources
+        if hashes := _fields(raw.get("hashes"), ["Model", "VAE", "model", "vae"]):
+            meta["hashes"] = hashes
+    if meta:
+        result["meta"] = meta
+    return result if len(encode(result).encode("utf-8")) <= _MAX_EXAMPLE_BYTES else {}
+
+
+def provider_examples(value: object) -> dict:
+    """Bound examples independently; exclude opaque graphs, hidden data and unknown fields."""
+    if not isinstance(value, dict):
+        return {}
+    examples = {}
+    for key, raw in list(value.items())[:_MAX_EXAMPLES]:
+        if not isinstance(key, str) or not re.fullmatch(r"(?:id:[0-9]+|media:[0-9a-f]{64})", key):
+            continue
+        if item := _example(raw):
+            candidate = {**examples, key: item}
+            if len(encode(candidate).encode("utf-8")) <= MAX_RECORD_BYTES:
+                examples = candidate
+    return examples
+
+
+def capture_provider_examples(version: dict) -> dict:
+    """Use explicit image IDs or an exact observation digest; never identify images by names."""
+    images = version.get("images")
+    if not isinstance(images, list):
+        return {}
+    result = {}
+    for raw in images[:_MAX_EXAMPLES]:
+        if not (item := _example(raw)):
+            continue
+        identifier = item.get("id")
+        if type(identifier) is int and identifier > 0:
+            key = f"id:{identifier}"
+        else:
+            key = "media:" + hashlib.sha256(encode(item).encode("utf-8")).hexdigest()
+        result[key] = item
+    return provider_examples(result)
 
 
 # Provider counters are observations, not quality scores. Keep unknown separate from zero.
