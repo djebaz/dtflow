@@ -3072,3 +3072,75 @@ QTableWidget[role="analyticsTable"]::item:selected {
 }
 QLabel[textRole="analyticsHeading"]:disabled,
 QLabel[textRole="analyticsMetric"]:disabled { color: ${color.disabled}; }
+
+/* Native LoRA metadata: full-width disclosure, inert text, compact copy actions. */
+QFrame#promptHintsOverlay {
+  background: ${color.surface};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.panelRadius};
+}
+QScrollArea#promptHintsContent, QScrollArea#promptHintsContent > QWidget {
+  background: ${color.surface};
+  border: 0;
+}
+QFrame[role="metadataAccordion"] {
+  background: ${color.input};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.panelRadius};
+}
+QFrame[role="metadataAccordion"][expanded="true"] { border-color: ${color.metadataExpandedBorder}; }
+QPushButton[role="metadataAccordionHeader"] {
+  background: ${color.sectionHeader};
+  border: 1px solid transparent;
+  border-radius: ${size.radius};
+  padding: 0;
+  text-align: left;
+}
+QPushButton[role="metadataAccordionHeader"]:hover { background: ${color.buttonHover}; }
+QPushButton[role="metadataAccordionHeader"]:pressed { background: ${color.buttonPressed}; }
+QPushButton[role="metadataAccordionHeader"]:checked {
+  background: ${color.metadataExpandedHeader};
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+QPushButton[role="metadataAccordionHeader"]:checked:hover { background: ${color.selectionHover}; }
+QPushButton[role="metadataAccordionHeader"]:checked:pressed { background: ${color.selectionPressed}; }
+QPushButton[role="metadataAccordionHeader"]:focus { border-color: ${color.focus}; }
+QLabel[role="metadataCardTitle"] {
+  color: ${color.title};
+  font-size: ${type.section};
+  font-weight: ${type.weightEmphasis};
+}
+QLabel[role="metadataHeaderCaption"] { color: ${color.text}; font-size: ${type.small}; }
+QPushButton[role="metadataAccordionHeader"]:checked QLabel { color: ${color.selectionText}; }
+QLabel[role="metadataChevron"] { color: ${color.text}; font-size: 15pt; font-weight: ${type.weightEmphasis}; }
+QWidget[role="metadataContents"] { background: transparent; border: 0; }
+QLabel[role="metadataHeading"] { color: ${color.title}; font-weight: ${type.weightEmphasis}; font-size: ${type.body}; }
+QLabel[role="metadataValue"] { color: ${color.text}; font-size: ${type.small}; }
+QLabel[role="metadataCaption"] { color: ${color.secondary}; font-size: ${type.small}; }
+QFrame[role="metadataSeparator"] { background: ${color.borderStrong}; border: 0; }
+QFrame[role="metadataPrompt"] {
+  background: ${color.metadataPromptSurface};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.panelRadius};
+}
+QLabel[role="metadataChip"] {
+  background: ${color.metadataChipSurface};
+  border: 1px solid ${color.borderStrong};
+  border-radius: ${size.radiusChip};
+  color: ${color.text};
+  font-size: ${type.small};
+  padding: 2px 6px;
+}
+QToolButton[role="metadataAction"] {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: ${size.inputRadius};
+  padding: 0;
+  color: ${color.text};
+  font-weight: ${type.weightEmphasis};
+}
+QToolButton[role="metadataAction"]:hover { background: ${color.buttonHover}; }
+QToolButton[role="metadataAction"]:pressed { background: ${color.buttonPressed}; }
+QToolButton[role="metadataAction"]:focus { border-color: ${color.focus}; }
+QLabel[iconKey="info"] { image: url(../images/gallery/info.svg); }

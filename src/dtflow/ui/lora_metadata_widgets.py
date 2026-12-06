@@ -1,0 +1,260 @@
+"""Native, read-only LoRA metadata cards using the shared Qt design system."""
+
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from dtflow.ui.flow_layout import FlowLayout
+from dtflow.ui.lora_presentation import MetadataSection
+
+_ICONS = Path(__file__).parents[1] / "resources" / "images" / "gallery"
+
+
+def _label(text: str, role: str = "metadataValue", *, selectable: bool = True) -> QLabel:
+    label = QLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText(text)
+    label.setProperty("role", role)
+    label.setWordWrap(True)
+    policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    policy.setHeightForWidth(True)
+    label.setSizePolicy(policy)
+    if selectable:
+        label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+    return label
+
+
+def _column(parent, margins=(0, 0, 0, 0), spacing=4):
+    layout = QVBoxLayout(parent)
+    layout.setContentsMargins(*margins)
+    layout.setSpacing(spacing)
+    return layout
+
+
+def _repolish(widget):
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
+
+
+def _heading(text: str, icon: str) -> QWidget:
+    widget = QWidget()
+    widget.setProperty("role", "metadataContents")
+    row = QHBoxLayout(widget)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+    glyph = QLabel()
+    glyph.setProperty("role", "sectionIcon")
+    glyph.setProperty("iconKey", icon)
+    glyph.setFixedSize(16, 16)
+    row.addWidget(glyph, 0, Qt.AlignmentFlag.AlignTop)
+    row.addWidget(_label(text, "metadataHeading"), 1)
+    return widget
+
+
+def _separator() -> QFrame:
+    line = QFrame()
+    line.setProperty("role", "metadataSeparator")
+    line.setFixedHeight(1)
+    return line
+
+
+def _chips(values: tuple[str, ...]) -> QWidget:
+    host = QWidget()
+    host.setProperty("role", "metadataContents")
+    flow = FlowLayout(host, spacing=4)
+    for value in values:
+        chip = _label(value, "metadataChip")
+        chip.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        chip.setMaximumWidth(144)
+        flow.addWidget(chip)
+    return host
+
+
+def _prompt_card(label: str, text: str) -> QFrame:
+    card = QFrame()
+    card.setProperty("role", "metadataPrompt")
+    column = _column(card, (7, 5, 7, 6), 3)
+    header = QHBoxLayout()
+    header.setContentsMargins(0, 0, 0, 0)
+    header.setSpacing(4)
+    header.addWidget(_heading(label, "document"), 1)
+    copy = QToolButton(card)
+    copy.setProperty("role", "metadataAction")
+    copy.setIcon(QIcon(str(_ICONS / "copy.svg")))
+    copy.setIconSize(QSize(16, 16))
+    copy.setFixedSize(24, 24)
+    copy.setToolTip(f"Copy {label.lower()}")
+    copy.setAccessibleName(f"Copy {label.lower()}")
+    copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+    header.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
+    column.addLayout(header)
+    column.addWidget(_label(text))
+    return card
+
+
+def _settings(rows: tuple[tuple[str, str], ...]) -> QWidget:
+    host = QWidget()
+    host.setProperty("role", "metadataContents")
+    column = _column(host)
+    column.addWidget(_heading("Example settings", "settings"))
+    grid = QGridLayout()
+    grid.setContentsMargins(0, 0, 0, 0)
+    grid.setHorizontalSpacing(8)
+    grid.setVerticalSpacing(3)
+    grid.setColumnStretch(0, 2)
+    grid.setColumnStretch(1, 3)
+    for index, (label, value) in enumerate(rows):
+        grid.addWidget(_label(label, "metadataCaption"), index, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(_label(value), index, 1)
+    column.addLayout(grid)
+    return host
+
+
+def _section_widget(section: MetadataSection) -> QWidget:
+    host = QWidget()
+    host.setProperty("role", "metadataContents")
+    column = _column(host, spacing=5)
+    column.addWidget(_heading(section.title, "document" if section.kind == "example" else "info"))
+    if section.kind == "example":
+        settings = []
+        for label, value in section.rows:
+            if label in ("Positive prompt", "Negative prompt"):
+                column.addWidget(_prompt_card(label, value))
+            else:
+                settings.append((label, value))
+        if settings:
+            column.addWidget(_settings(tuple(settings)))
+        return host
+    chips = dict(section.chips)
+    for index, (label, value) in enumerate(section.rows):
+        if index:
+            column.addWidget(_separator())
+        icon = "weight" if "weight" in label.lower() else "list-checks" if "tag" in label.lower() or "trigger" in label.lower() else "document"
+        column.addWidget(_heading(label, icon))
+        if chips.get(label):
+            column.addWidget(_chips(chips[label]))
+        else:
+            column.addWidget(_label(value))
+    return host
+
+
+class _AccordionHeader(QPushButton):
+    """The entire two-line native button is one keyboard and mouse target."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setProperty("role", "metadataAccordionHeader")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 6, 8, 6)
+        row.setSpacing(8)
+        self.arrow = QLabel("›", self)
+        self.arrow.setProperty("role", "metadataChevron")
+        self.arrow.setFixedWidth(16)
+        self.arrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.arrow)
+        labels = QVBoxLayout()
+        labels.setContentsMargins(0, 0, 0, 0)
+        labels.setSpacing(2)
+        self.title = _label("", "metadataCardTitle", selectable=False)
+        self.trigger = _label("", "metadataHeaderCaption", selectable=False)
+        for label in (self.arrow, self.title, self.trigger):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        labels.addWidget(self.title)
+        labels.addWidget(self.trigger)
+        row.addLayout(labels, 1)
+
+    def sizeHint(self):
+        return self.layout().sizeHint()
+
+    def minimumSizeHint(self):
+        return QSize(0, self.layout().minimumSize().height())
+
+    def heightForWidth(self, width):
+        return self.layout().heightForWidth(width)
+
+
+class MetadataAccordion(QFrame):
+    """One native disclosure. The overlay decides which card may be open."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setProperty("role", "metadataAccordion")
+        self.setProperty("expanded", False)
+        self._column = _column(self, (1, 1, 1, 1), 0)
+        self.header = _AccordionHeader(self)
+        self._column.addWidget(self.header)
+        self.body = QWidget(self)
+        self.body.setProperty("role", "metadataContents")
+        self._body = _column(self.body, (9, 8, 9, 9), 8)
+        self._column.addWidget(self.body)
+        self.body.hide()
+        self._rendered = None
+        self._header_value = None
+
+    def set_header(self, name: str, weight: float, triggers: str) -> None:
+        value = (name, weight, triggers)
+        if value == self._header_value:
+            return
+        self._header_value = value
+        title = f"{name} · {weight:g}"
+        caption = f"Saved triggers: {triggers}" if triggers else ""
+        self.header.title.setText(title)
+        self.header.trigger.setText(caption)
+        self.header.trigger.setVisible(bool(caption))
+        self.header.setAccessibleName(f"{title}. {caption}" if caption else title)
+        self.header.updateGeometry()
+
+    def set_expanded(self, expanded: bool) -> None:
+        blocked = self.header.blockSignals(True)
+        self.header.setChecked(expanded)
+        self.header.blockSignals(blocked)
+        self.setProperty("expanded", expanded)
+        self.header.arrow.setText("⌄" if expanded else "›")
+        _repolish(self)
+        self.body.setVisible(expanded)
+
+    def set_sections(self, sections: tuple[MetadataSection, ...], *, loading: bool) -> None:
+        state = (sections, loading)
+        if self._rendered == state:
+            return
+        self._rendered = state
+        while self._body.count():
+            item = self._body.takeAt(0)
+            if widget := item.widget():
+                widget.hide()
+                widget.deleteLater()
+        if loading:
+            self._body.addWidget(_label("Loading local metadata…", "metadataCaption"))
+        elif not sections:
+            self._body.addWidget(_label("No additional local usage metadata.", "metadataCaption"))
+        else:
+            examples = False
+            for index, section in enumerate(sections):
+                if index:
+                    self._body.addWidget(_separator())
+                if section.kind == "example" and not examples:
+                    self._body.addWidget(_heading("Examples (text only)", "layers"))
+                    examples = True
+                self._body.addWidget(_section_widget(section))

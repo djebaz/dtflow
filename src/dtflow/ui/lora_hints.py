@@ -9,16 +9,17 @@ from pathlib import Path
 from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
-from PySide6.QtGui import QIcon, QTextOption
-from PySide6.QtWidgets import QFrame, QLabel, QTextBrowser, QToolButton, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QToolButton, QToolTip, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 from dtflow.core.models import LoRASelection
 from dtflow.core.lora_metadata import display_record, identity
 from dtflow.services.lora_convert.source_metadata import detail_model
 from dtflow.services.lora_naming import display_label
-from dtflow.services.lora_descriptions import descriptive_metadata
-from dtflow.ui.lora_presentation import escaped_text, usage_sections
+from dtflow.services.lora_descriptions import OPTIONAL_FAILURES, descriptive_metadata
+from dtflow.ui.lora_metadata_widgets import MetadataAccordion
+from dtflow.ui.lora_presentation import usage_sections
 from dtflow.ui.theme import load_tokens
 
 MAX_HINT_GROUPS = 8
@@ -44,27 +45,40 @@ class HintLibrary:
         """Use the window's existing async runner for explicit metadata inspections."""
         self._runner, self._state_dir = runner, state_dir
 
-    def prompt_identity(self, identifier: str) -> tuple[str, int] | None:
-        """Resolve exact known identifiers to one content identity, never a similar display name."""
-        name = identifier.casefold()
-        matches = {
-            (entry.get("sha256"), entry.get("size"))
-            for entry in self.entries
-            if str(entry.get("name", "")).casefold() == name
+    def prompt_identities(self, identifiers) -> dict:
+        """Resolve exact selected identifiers in one pass over the existing local library."""
+        names = {identifier.casefold() for identifier in identifiers}
+        matches = {name: set() for name in names}
+        for entry in self.entries:
+            name = str(entry.get("name", "")).casefold()
+            if name in matches:
+                matches[name].add((entry.get("sha256"), entry.get("size")))
+        for content, record in self.records.items():
+            name = str(record.get("managed_identifier", "")).casefold()
+            if name in matches:
+                matches[name].add(content)
+        return {
+            name: content
+            for name, candidates in matches.items()
+            if len(candidates) == 1 and identity(*(content := next(iter(candidates))))
         }
-        matches.update(
-            content for content, record in self.records.items()
-            if str(record.get("managed_identifier", "")).casefold() == name
-        )
-        if len(matches) != 1:
-            return None
-        content = next(iter(matches))
-        return content if identity(*content) else None
+
+    def prompt_identity(self, identifier: str) -> tuple[str, int] | None:
+        return self.prompt_identities((identifier,)).get(identifier.casefold())
 
     def read_details(self, content: tuple[str, int], callback) -> bool:
         if self._runner is None or self._state_dir is None or self._runner.closed:
             return False
-        self._runner.submit(descriptive_metadata(self._state_dir, *content, include_examples=True), callback)
+        fallback = self.descriptions.get(content, {})
+
+        async def read():
+            try:
+                metadata = await descriptive_metadata(self._state_dir, *content, include_examples=True)
+            except OPTIONAL_FAILURES:
+                metadata = fallback
+            return usage_sections(metadata), metadata.get("saved_trigger_words", "")
+
+        self._runner.submit(read(), callback)
         return True
 
     def _find(self, identifier: str):
@@ -179,29 +193,48 @@ class PromptHintOverlay(QObject):
         self._selected: Callable[[], Sequence[LoRASelection]] | None = None
         self._title = ""
         self._on_toggle = on_toggle
-        # All rich observations live only for this open panel and exact selected content.
-        self._expanded = set()
+        self._active = None
         self._details = {}
         self._pending = {}
+        self._cards = {}
         self._rows = []
-        self._html = ""
         self.frame = QFrame(host)
         self.frame.setObjectName("promptHintsOverlay")
         self.frame.setProperty("role", "sectionCard")
         self.frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         column = QVBoxLayout(self.frame)
-        column.setContentsMargins(12, 12, 12, 12)
-        column.setSpacing(8)
+        column.setContentsMargins(8, 8, 8, 8)
+        column.setSpacing(6)
+        top = QHBoxLayout()
         heading = QLabel("LoRA prompt hints", self.frame)
         heading.setProperty("textRole", "section")
-        column.addWidget(heading)
-        self.content = QTextBrowser(self.frame)
+        top.addWidget(heading, 1)
+        close = QToolButton(self.frame)
+        close.setProperty("role", "metadataAction")
+        close.setText("×")
+        close.setToolTip("Close LoRA prompt hints")
+        close.setAccessibleName("Close LoRA prompt hints")
+        close.setFixedSize(26, 26)
+        close.clicked.connect(self.close)
+        top.addWidget(close)
+        column.addLayout(top)
+        self.content = QScrollArea(self.frame)
         self.content.setObjectName("promptHintsContent")
-        self.content.setOpenExternalLinks(False)
-        self.content.setOpenLinks(False)
+        self.content.setProperty("role", "pageScroll")
+        self.content.setWidgetResizable(True)
+        self.content.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.content.setFrameShape(QFrame.Shape.NoFrame)
-        self.content.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.content.anchorClicked.connect(self._toggle_card)
+        self._container = QWidget()
+        self._container.setProperty("role", "pageScrollContents")
+        self._layout = QVBoxLayout(self._container)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(6)
+        self._empty = QLabel("No LoRAs selected for this prompt.", self._container)
+        self._empty.setProperty("role", "secondary")
+        self._empty.setWordWrap(True)
+        self._layout.addWidget(self._empty)
+        self._layout.addStretch(1)
+        self.content.setWidget(self._container)
         column.addWidget(self.content, 1)
         self.frame.hide()
         host.installEventFilter(self)
@@ -242,31 +275,30 @@ class PromptHintOverlay(QObject):
         button.toggled.connect(toggled)
 
     def _selected_rows(self, source):
+        selected = tuple(self._selected()) if self._selected is not None else ()
+        identities = source.prompt_identities(item.identifier for item in selected) if source else {}
         counts = {}
         rows = []
-        for selection in self._selected() if self._selected is not None else ():
+        for selection in selected:
             index = counts.get(selection.identifier, 0)
             counts[selection.identifier] = index + 1
-            content = source.prompt_identity(selection.identifier) if source is not None else None
+            content = identities.get(selection.identifier.casefold())
             key = (selection.identifier, index, content)
             rows.append((key, selection, content))
         return rows
 
-    def _toggle_card(self, url) -> None:
-        if url.scheme() != "dtflow-hint" or self._selected is None:
+    def _toggle_card(self, key, checked: bool) -> None:
+        if key not in self._cards or self._selected is None:
             return
-        try:
-            index = int(url.path())
-        except ValueError:
-            return
-        if not 0 <= index < len(self._rows):
-            return
-        key = self._rows[index][0]
-        if key in self._expanded:
-            self._expanded.remove(key)
-        else:
-            self._expanded.add(key)
-        self.refresh()
+        previous = self._active
+        self._active = key if checked else None
+        if previous is not None and previous != self._active:
+            self._cards[previous].set_expanded(False)
+        card = self._cards[key]
+        card.set_expanded(checked)
+        if checked:
+            self._show_active(library(self.host))
+            self.content.ensureWidgetVisible(card.header, 0, 8)
 
     def _load_details(self, source, content) -> None:
         if content is None or content in self._details or content in self._pending or source is None:
@@ -275,106 +307,76 @@ class PromptHintOverlay(QObject):
         self._pending[content] = ticket
 
         def delivered(result, error):
-            # A closed/replaced panel or a removed content identity cannot receive this response.
             if not isValid(self.frame) or self._pending.get(content) is not ticket:
                 return
             self._pending.pop(content, None)
-            self._details[content] = result if error is None and isinstance(result, dict) else None
+            self._details[content] = result if error is None and result is not None else ((), "")
             self.refresh()
 
         if not source.read_details(content, delivered):
             self._pending.pop(content, None)
-            self._details[content] = None
+            self._details[content] = ((), "")
 
-    def _card_html(self, index, key, selection, content, source, tokens) -> str:
-        expanded = key in self._expanded
-        rich = self._details.get(content)
-        saved = source.records.get(content) if source is not None else None
-        trigger = (saved or {}).get("trigger_words", "") if saved is not None else (rich or {}).get(
-            "saved_trigger_words", ""
-        )
-        arrow = "▾" if expanded else "▸"
-        title = escaped_text(display_label(selection.identifier))
-        heading = f"{arrow} {title} · {selection.weight:g}"
-        color = tokens["color.selectionText"] if expanded else tokens["color.text"]
-        background = tokens["color.selection"] if expanded else tokens["color.sectionHeader"]
-        header = (
-            f'<a href="dtflow-hint:{index}" style="color:{color};font-weight:600;'
-            f'text-decoration:none">{heading}</a>'
-        )
-        if trigger:
-            header += f'<br><span style="color:{tokens["color.secondary"]}">Saved triggers: </span>'
-            header += escaped_text(trigger)
-        rows = [f'<tr><td bgcolor="{background}">{header}</td></tr>']
-        if expanded:
-            fallback = source.descriptions.get(content, {}) if source is not None else {}
-            metadata = rich if rich is not None else fallback
-            sections = usage_sections(metadata)
-            body = []
-            for section in sections:
-                body.append(
-                    f'<p style="font-weight:600;color:{tokens["color.text"]};margin-top:8px;'
-                    f'margin-bottom:3px">{escaped_text(section.title)}</p>'
-                )
-                for label, value in section.rows:
-                    body.append(
-                        f'<p style="margin-top:3px;margin-bottom:6px">'
-                        f'<span style="font-weight:600;color:{tokens["color.secondary"]}">'
-                        f'{escaped_text(label)}</span><br>{escaped_text(value)}</p>'
-                    )
-            if content in self._pending:
-                body.append(f'<p style="color:{tokens["color.secondary"]}">Loading local metadata…</p>')
-            elif not body:
-                body.append(f'<p style="color:{tokens["color.secondary"]}">No additional local usage metadata.</p>')
-            rows.append(f'<tr><td bgcolor="{tokens["color.surface"]}">{"".join(body)}</td></tr>')
-        return (
-            f'<table width="100%" cellspacing="0" cellpadding="6" '
-            f'style="border:1px solid {tokens["color.border"]}">{"".join(rows)}</table>'
-        )
+    def _show_active(self, source) -> None:
+        if self._active is None:
+            return
+        content = self._active[2]
+        self._load_details(source, content)
+        card = self._cards[self._active]
+        details = self._details.get(content)
+        card.set_sections(details[0] if details is not None else (), loading=content in self._pending)
 
     def refresh(self) -> None:
-        """Reconcile the current selection; rich reads occur only for explicitly expanded LoRAs."""
+        """Reconcile cards; unchanged headers and loaded bodies are never rebuilt."""
         if self._selected is None:
             return
         source = library(self.host)
-        self._rows = self._selected_rows(source)
-        keys = {key for key, _, _ in self._rows}
-        self._expanded.intersection_update(keys)
-        contents = {content for _, _, content in self._rows if content is not None}
+        rows = self._selected_rows(source)
+        keys = [key for key, _, _ in rows]
+        old_keys = [key for key, _, _ in self._rows]
+        if self._active not in keys:
+            self._active = None
+        contents = {content for _, _, content in rows if content is not None}
         self._details = {content: data for content, data in self._details.items() if content in contents}
         self._pending = {content: ticket for content, ticket in self._pending.items() if content in contents}
-        for key, _, content in self._rows:
-            if key in self._expanded:
-                self._load_details(source, content)
-        tokens = load_tokens()
-        if not self._rows:
-            body = "<p>No LoRAs selected for this prompt.</p>"
-        else:
-            title = escaped_text(self._title)
-            cards = [
-                self._card_html(index, key, selection, content, source, tokens)
-                for index, (key, selection, content) in enumerate(self._rows)
-            ]
-            body = f'<p style="font-weight:600">{title}</p>' + "<br>".join(cards)
-        rendered = (
-            f'<div style="font-size:{tokens["type.small"]};color:{tokens["color.text"]}">{body}</div>'
-        )
-        if rendered != self._html:
-            bar = self.content.verticalScrollBar()
-            scroll = bar.value()
-            self.content.setHtml(rendered)
-            self._html = rendered
-            bar.setValue(min(scroll, bar.maximum()))
+        for key in tuple(self._cards):
+            if key not in keys:
+                card = self._cards.pop(key)
+                self._layout.removeWidget(card)
+                card.hide()
+                card.deleteLater()
+        for index, (key, selection, content) in enumerate(rows):
+            if key not in self._cards:
+                card = MetadataAccordion(self._container)
+                card.header.toggled.connect(lambda checked, row=key: self._toggle_card(row, checked))
+                self._cards[key] = card
+            card = self._cards[key]
+            if keys != old_keys:
+                self._layout.removeWidget(card)
+                self._layout.insertWidget(index, card)
+                card.show()
+            saved = source.records.get(content) if source is not None else None
+            details = self._details.get(content)
+            trigger = (saved or {}).get("trigger_words", "") if saved is not None else (details or ((), ""))[1]
+            card.set_header(display_label(selection.identifier), selection.weight, trigger)
+        self._rows = rows
+        self._empty.setVisible(not rows)
+        self._show_active(source)
 
     def close(self) -> None:
         button = self._button
         self._button = None
         self._selected = None
-        self._expanded.clear()
+        self._active = None
         self._details.clear()
         self._pending.clear()
         self._rows.clear()
-        self._html = ""
+        for card in self._cards.values():
+            self._layout.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+        self._cards.clear()
+        self.content.verticalScrollBar().setValue(0)
         self.frame.hide()
         if button is not None and isValid(button):
             button.setChecked(False)

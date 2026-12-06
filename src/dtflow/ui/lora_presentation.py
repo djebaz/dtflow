@@ -20,6 +20,8 @@ class MetadataSection:
 
     title: str
     rows: tuple[tuple[str, str], ...]
+    kind: str = "usage"
+    chips: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 class _DescriptionText(HTMLParser):
@@ -63,7 +65,7 @@ def description_text(value: str) -> str:
 
 def _value(value: object) -> str:
     if isinstance(value, str):
-        return value.strip()
+        return value if value.strip() else ""
     if type(value) in (int, float, bool):
         return str(value)
     if isinstance(value, (list, tuple)):
@@ -71,9 +73,15 @@ def _value(value: object) -> str:
     return ""
 
 
-def _section(title: str, rows) -> MetadataSection | None:
+def _section(title: str, rows, *, kind: str = "usage") -> MetadataSection | None:
+    rows = tuple(rows)
     fields = tuple((label, shown) for label, value in rows if (shown := _value(value)))
-    return MetadataSection(title, fields) if fields else None
+    chips = tuple(
+        (label, tuple(part for item in value if (part := _value(item))))
+        for label, value in rows
+        if label in ("Provider trigger words", "Provider tags") and isinstance(value, (tuple, list))
+    )
+    return MetadataSection(title, fields, kind, chips) if fields else None
 
 
 # Keep the generation context separate from training and provenance. Aliases
@@ -152,7 +160,7 @@ def example_section(title: str, example: dict) -> MetadataSection | None:
             rows.append((key, "\n".join(f"{name}: {value}" for name, value in templates.items())))
     if ratio := meta.get("aspectRatio"):
         rows.append(("Aspect ratio", " · ".join(f"{key}: {value}" for key, value in ratio.items())))
-    return _section(title, rows)
+    return _section(title, rows, kind="example")
 
 
 def _provider_title(provider: dict) -> str:

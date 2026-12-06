@@ -48,6 +48,10 @@
   --color-section-header: #2b2b2b;
   --color-section-border: #343434;
   --color-item-surface: #222222;
+  --color-metadata-expanded-border: #00a8f3;
+  --color-metadata-expanded-header: #063553;
+  --color-metadata-prompt-surface: #292f36;
+  --color-metadata-chip-surface: #30363d;
 
   /* Connection (teal/mint accent) */
   --color-connection-accent: #00d8b0;
