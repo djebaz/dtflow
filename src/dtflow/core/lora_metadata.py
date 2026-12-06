@@ -156,6 +156,8 @@ def provider(value: object) -> dict:
         number = value.get(key)
         if isinstance(number, int) and not isinstance(number, bool) and 0 <= number <= MAX_COUNT:
             out[key] = number
+    if isinstance(value.get("nsfw"), bool):
+        out["nsfw"] = value["nsfw"]
     for key in ("tags", "trigger_words"):
         values = value.get(key)
         if isinstance(values, (tuple, list)):
