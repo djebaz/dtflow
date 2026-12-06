@@ -1,6 +1,6 @@
 """Read-only LoRA hints from the window-owned local metadata projection.
 
-Prompt panels and picker hover cards only display saved data; neither reads providers nor changes prompts.
+Prompt panels and picker hover cards read only saved metadata. Generate can explicitly apply example values to its draft.
 """
 
 import asyncio
@@ -253,8 +253,12 @@ class PromptHintOverlay(QObject):
         return self._button is not None
 
     def bind(
-        self, button: QToolButton, selected: Callable[[], Sequence[LoRASelection]], *,
-        title: str = "Applied LoRAs", action_for=None,
+        self,
+        button: QToolButton,
+        selected: Callable[[], Sequence[LoRASelection]],
+        *,
+        title: str = "Applied LoRAs",
+        action_for=None,
     ) -> None:
         """Attach a fresh or persistent icon control; switching controls closes the old one."""
         button.setText("")
