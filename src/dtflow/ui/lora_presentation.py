@@ -129,9 +129,17 @@ def _aliases(meta: dict, label: str, *keys: str):
 def _resource(value: dict) -> str:
     parts = []
     for label, key in (
-        ("", "name"), ("Type", "type"), ("Model type", "modelType"), ("Base model", "baseModel"),
-        ("Model ID", "modelId"), ("Version ID", "modelVersionId"), ("Version ID", "versionId"),
-        ("Resource ID", "resourceId"), ("ID", "id"), ("Weight", "weight"), ("Strength", "strength"),
+        ("", "name"),
+        ("Type", "type"),
+        ("Model type", "modelType"),
+        ("Base model", "baseModel"),
+        ("Model ID", "modelId"),
+        ("Version ID", "modelVersionId"),
+        ("Version ID", "versionId"),
+        ("Resource ID", "resourceId"),
+        ("ID", "id"),
+        ("Weight", "weight"),
+        ("Strength", "strength"),
         ("AIR", "air"),
     ):
         if shown := _value(value.get(key)):
@@ -166,11 +174,13 @@ def example_section(title: str, example: dict) -> MetadataSection | None:
 def _provider_title(provider: dict) -> str:
     name = _value(provider.get("provider"))
     return " · ".join(
-        part for part in (
+        part
+        for part in (
             "Civitai" if name.casefold() == "civitai" else name or "Provider",
             _value(provider.get("model_name")),
             _value(provider.get("version_name")),
-        ) if part
+        )
+        if part
     )
 
 

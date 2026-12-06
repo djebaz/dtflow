@@ -145,7 +145,13 @@ def _section_widget(section: MetadataSection) -> QWidget:
     for index, (label, value) in enumerate(section.rows):
         if index:
             column.addWidget(_separator())
-        icon = "weight" if "weight" in label.lower() else "list-checks" if "tag" in label.lower() or "trigger" in label.lower() else "document"
+        icon = (
+            "weight"
+            if "weight" in label.lower()
+            else "list-checks"
+            if "tag" in label.lower() or "trigger" in label.lower()
+            else "document"
+        )
         column.addWidget(_heading(label, icon))
         if chips.get(label):
             column.addWidget(_chips(chips[label]))
