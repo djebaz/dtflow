@@ -23,7 +23,7 @@ from dtflow.ui.lora_presentation import MetadataSection
 _ICONS = Path(__file__).parents[1] / "resources" / "images" / "gallery"
 
 
-def _label(text: str, role: str = "metadataValue", *, selectable: bool = True) -> QLabel:
+def metadata_label(text: str, role: str = "metadataValue", *, selectable: bool = True) -> QLabel:
     label = QLabel()
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setText(text)
@@ -63,11 +63,11 @@ def _heading(text: str, icon: str) -> QWidget:
     glyph.setProperty("iconKey", icon)
     glyph.setFixedSize(16, 16)
     row.addWidget(glyph, 0, Qt.AlignmentFlag.AlignTop)
-    row.addWidget(_label(text, "metadataHeading"), 1)
+    row.addWidget(metadata_label(text, "metadataHeading"), 1)
     return widget
 
 
-def _separator() -> QFrame:
+def metadata_separator() -> QFrame:
     line = QFrame()
     line.setProperty("role", "metadataSeparator")
     line.setFixedHeight(1)
@@ -79,7 +79,7 @@ def _chips(values: tuple[str, ...]) -> QWidget:
     host.setProperty("role", "metadataContents")
     flow = FlowLayout(host, spacing=4)
     for value in values:
-        chip = _label(value, "metadataChip")
+        chip = metadata_label(value, "metadataChip")
         chip.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         chip.setMaximumWidth(144)
         flow.addWidget(chip)
@@ -121,7 +121,7 @@ def _prompt_card(label: str, text: str, action_for) -> QFrame:
     if apply := _apply_button(label, text, action_for):
         header.addWidget(apply, 0, Qt.AlignmentFlag.AlignTop)
     column.addLayout(header)
-    column.addWidget(_label(text))
+    column.addWidget(metadata_label(text))
     return card
 
 
@@ -138,8 +138,8 @@ def _settings(rows: tuple[tuple[str, str], ...], action_for, *, title: str | Non
     grid.setColumnStretch(0, 2)
     grid.setColumnStretch(1, 3)
     for index, (label, value) in enumerate(rows):
-        grid.addWidget(_label(label, "metadataCaption"), index, 0, Qt.AlignmentFlag.AlignTop)
-        grid.addWidget(_label(value), index, 1)
+        grid.addWidget(metadata_label(label, "metadataCaption"), index, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(metadata_label(value), index, 1)
         if apply := _apply_button(label, value, action_for):
             grid.addWidget(apply, index, 2, Qt.AlignmentFlag.AlignTop)
     column.addLayout(grid)
@@ -169,7 +169,7 @@ def section_widget(section: MetadataSection, action_for=None) -> QWidget:
     chips = dict(section.chips)
     for index, (label, value) in enumerate(section.rows):
         if index:
-            column.addWidget(_separator())
+            column.addWidget(metadata_separator())
         icon = (
             "weight"
             if "weight" in label.lower()
@@ -181,7 +181,7 @@ def section_widget(section: MetadataSection, action_for=None) -> QWidget:
         if chips.get(label):
             column.addWidget(_chips(chips[label]))
         else:
-            column.addWidget(_label(value))
+            column.addWidget(metadata_label(value))
     return host
 
 
@@ -208,8 +208,8 @@ class _AccordionHeader(QPushButton):
         labels = QVBoxLayout()
         labels.setContentsMargins(0, 0, 0, 0)
         labels.setSpacing(2)
-        self.title = _label("", "metadataCardTitle", selectable=False)
-        self.trigger = _label("", "metadataHeaderCaption", selectable=False)
+        self.title = metadata_label("", "metadataCardTitle", selectable=False)
+        self.trigger = metadata_label("", "metadataHeaderCaption", selectable=False)
         for label in (self.arrow, self.title, self.trigger):
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -248,9 +248,9 @@ class MetadataAccordion(QFrame):
         self._saved.setProperty("role", "metadataContents")
         saved_layout = _column(self._saved)
         saved_layout.addWidget(_heading("Saved trigger words", "list-checks"))
-        self._saved_value = _label("")
+        self._saved_value = metadata_label("")
         saved_layout.addWidget(self._saved_value)
-        saved_layout.addWidget(_separator())
+        saved_layout.addWidget(metadata_separator())
         self._saved.hide()
         body_layout.addWidget(self._saved)
         details = QWidget(self.body)
@@ -298,14 +298,14 @@ class MetadataAccordion(QFrame):
                 widget.hide()
                 widget.deleteLater()
         if loading:
-            self._body.addWidget(_label("Loading local metadata…", "metadataCaption"))
+            self._body.addWidget(metadata_label("Loading local metadata…", "metadataCaption"))
         elif not sections:
-            self._body.addWidget(_label("No additional local usage metadata.", "metadataCaption"))
+            self._body.addWidget(metadata_label("No additional local usage metadata.", "metadataCaption"))
         else:
             examples = False
             for index, section in enumerate(sections):
                 if index:
-                    self._body.addWidget(_separator())
+                    self._body.addWidget(metadata_separator())
                 if section.kind == "example" and not examples:
                     self._body.addWidget(_heading("Examples (text only)", "layers"))
                     examples = True

@@ -13,7 +13,7 @@ from dtflow.core.lora_metadata import civitai_model_page_url, identity, merge_pr
 from dtflow.persistence.assets import AssetRegistry
 from dtflow.services.civitai_gallery import GalleryCard, VersionOption
 from dtflow.services.lora_descriptions import OPTIONAL_FAILURES, descriptive_metadata
-from dtflow.ui.lora_metadata_widgets import _label, _separator, section_widget
+from dtflow.ui.lora_metadata_widgets import metadata_label, metadata_separator, section_widget
 from dtflow.ui.lora_presentation import details_sections
 from dtflow.ui.runner import AsyncRunner
 
@@ -92,7 +92,8 @@ class LoraDetailsPopup(QFrame):
         self._host, self._runner, self._state = host, runner, state
         self.setProperty("role", "card")
         self.setAccessibleName("LoRA details")
-        self._ticket = None
+        self._session = None
+        self._pending: set[int] = set()
         self._choices: list[tuple[dict, VersionOption | None]] = []
         self._cache = {}
         self._source_url = None
@@ -100,7 +101,7 @@ class LoraDetailsPopup(QFrame):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
         header = QHBoxLayout()
-        self._title = _label("LoRA details", "metadataCardTitle")
+        self._title = metadata_label("LoRA details", "metadataCardTitle")
         header.addWidget(self._title, 1)
         close = QPushButton("×", self)
         close.setFixedSize(28, 28)
@@ -109,14 +110,14 @@ class LoraDetailsPopup(QFrame):
         header.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
         self._close_button = close
         layout.addLayout(header)
-        self._creator = _label("", "metadataCaption")
+        self._creator = metadata_label("", "metadataCaption")
         layout.addWidget(self._creator)
         self._versions = QComboBox(self)
         self._versions.setAccessibleName("Version or file to inspect")
         self._versions.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         layout.addWidget(self._versions)
         row = QHBoxLayout()
-        self._support = _label("", "metadataCaption")
+        self._support = metadata_label("", "metadataCaption")
         row.addWidget(self._support, 1)
         self._link = QPushButton("Open on Civitai ↗", self)
         self._link.clicked.connect(self._open_source)
@@ -177,6 +178,7 @@ class LoraDetailsPopup(QFrame):
         self._versions.blockSignals(False)
         self._versions.setVisible(len(self._choices) > 1)
         self._nsfw = bool(card.nsfw_label)
+        self._session = object()
         self._position()
         self.show()
         self.raise_()
@@ -208,9 +210,11 @@ class LoraDetailsPopup(QFrame):
     def hideEvent(self, event) -> None:  # noqa: N802
         # A dismissal click must not be replayed to a card, link or Download underneath.
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
-        self._ticket = None
+        self._session = None
+        self._pending.clear()
         self._cache.clear()
         self._choices.clear()
+        self._source_url = None
         self._clear_sections()
         super().hideEvent(event)
 
@@ -225,10 +229,10 @@ class LoraDetailsPopup(QFrame):
         self._clear_sections()
         for index, section in enumerate(sections):
             if index:
-                self._sections.addWidget(_separator())
+                self._sections.addWidget(metadata_separator())
             self._sections.addWidget(section_widget(section))
         if not sections:
-            self._sections.addWidget(_label("No additional metadata available.", "metadataCaption"))
+            self._sections.addWidget(metadata_label("No additional metadata available.", "metadataCaption"))
         self._sections.addStretch(1)
 
     def _select(self, index: int) -> None:
@@ -237,17 +241,19 @@ class LoraDetailsPopup(QFrame):
         listing, option = self._choices[index]
         self._source_url = civitai_model_page_url(listing["model_id"], listing["version_id"], nsfw=self._nsfw)
         self._link.setVisible(bool(self._source_url))
-        support = option.support_text if option else "No downloadable file listed"
+        support = option.support_text if option else "No download option available"
         version = listing.get("version_name") or "Version"
         self._support.setText(" · ".join(part for part in (version, listing.get("base_model_label"), support) if part))
         self._scroll.verticalScrollBar().setValue(0)
-        ticket = self._ticket = object()
+        session = self._session
         if index in self._cache:
             self._render(self._cache[index])
             return
         self._clear_sections()
-        self._sections.addWidget(_label("Loading metadata…", "metadataCaption"))
+        self._sections.addWidget(metadata_label("Loading metadata…", "metadataCaption"))
         self._sections.addStretch(1)
+        if index in self._pending:
+            return
 
         async def work():
             metadata = {"providers": [listing]}
@@ -259,13 +265,16 @@ class LoraDetailsPopup(QFrame):
             return await asyncio.to_thread(details_sections, metadata)
 
         def delivered(result, failure):
-            if not self.isVisible() or self._ticket is not ticket:
+            if not self.isVisible() or self._session is not session:
                 return
+            self._pending.discard(index)
             sections = result if failure is None and result is not None else ()
             self._cache[index] = sections
-            self._render(sections)
+            if self._versions.currentIndex() == index:
+                self._render(sections)
 
         if not self._runner.closed:
+            self._pending.add(index)
             self._runner.submit(work(), delivered)
         else:
             self._render(())

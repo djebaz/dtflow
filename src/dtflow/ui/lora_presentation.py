@@ -232,6 +232,7 @@ def usage_sections(metadata: dict) -> tuple[MetadataSection, ...]:
                 sections.append(section)
     return tuple(sections + examples)
 
+
 def _field_label(key: str) -> str:
     """Readable labels for supplementary fields already allowlisted by the metadata service."""
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key.replace("_", " "))
@@ -289,8 +290,19 @@ def details_sections(metadata: dict) -> tuple[MetadataSection, ...]:
             rows = []
             for index, item in enumerate(details.get(key, ()), 1):
                 name = _value(item.get("name")) or f"{label} {index}"
-                fields = {k: v for k, v in item.items() if k not in {"name", "description", "trainedWords", "tags"}}
-                rows.extend(_fact_rows(fields, prefix=name + " · "))
+                # Inventories are compact; the selected version/file has its own complete facts above.
+                facts = {
+                    k: item[k]
+                    for k in ("id", "baseModel", "availability", "type", "sizeKB", "primary", "metadata", "hashes")
+                    if k in item
+                }
+                values = [f"{field}: {value}" for field, value in _fact_rows(facts)]
+                for file in item.get("files", ()):
+                    file_name = _value(file.get("name"))
+                    file_id = _value(file.get("id"))
+                    if file_name or file_id:
+                        values.append(" · ".join(part for part in (file_name, f"ID: {file_id}" if file_id else "") if part))
+                rows.append((name, "\n".join(values)))
             append(f"{label} · {title}", rows)
         append(f"License · {title}", _fact_rows(observation.get("license", {})))
         for scope, metrics in observation.get("statistics", {}).items():

@@ -420,7 +420,9 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
             except civitai.CivitaiError as exc:
                 problem = problem or str(exc)
         if len(options) == previous_count:
-            inspection_only.append(_inspection_observation(model, candidate))
+            observation = _inspection_observation(model, candidate)
+            if "model_id" in observation and "version_id" in observation:
+                inspection_only.append(observation)
     if not selected:
         selected = {spec.key for spec in supported_families()}
     if shown is None or (family != ALL_FAMILIES and selected.isdisjoint(family_keys)):

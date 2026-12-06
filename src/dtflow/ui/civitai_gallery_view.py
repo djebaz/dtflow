@@ -123,7 +123,7 @@ class CardDelegate(QStyledItemDelegate):
 
     @staticmethod
     def details_rect(rect: QRect) -> QRect:
-        return QRect(rect.right() - 28, rect.top() + 5, 23, 23)
+        return QRect(rect.right() - 28, rect.top() + 5, 23, 22)
 
     @staticmethod
     def button_rect(rect: QRect) -> QRect:
@@ -436,7 +436,7 @@ class _Resized(QObject):
 
 
 class _CardActionFilter(QObject):
-    """Keep tag, link and Download actions separate from card selection."""
+    """Keep Details, tag, link and Download actions separate from card selection."""
 
     def __init__(
         self,
@@ -444,7 +444,7 @@ class _CardActionFilter(QObject):
         delegate: CardDelegate,
         on_download: Callable[[gallery.GalleryCard], None],
         on_tag: Callable[[str], None],
-        on_details: Callable[[gallery.GalleryCard], None],
+        on_details: Callable[[gallery.GalleryCard], None] | None = None,
     ):
         super().__init__(view.viewport())
         self._view, self._delegate = view, delegate
@@ -485,14 +485,14 @@ class _CardActionFilter(QObject):
         details = False
         if isinstance(card, gallery.GalleryCard):
             rect = self._view.visualItemRect(item).adjusted(1, 1, -1, -1)
-            details = CardDelegate.details_rect(rect).contains(position)
+            details = self._on_details is not None and CardDelegate.details_rect(rect).contains(position)
             family = CardDelegate.family_at(card, rect, self._view.font(), position)
             if family is not None:
                 url, exact = card.family_page(family)
         if event.type() == QEvent.Type.MouseButtonRelease:
             pressed_details, self._pressed_details = self._pressed_details, None
             if pressed_details is not None:
-                if details and card.model_id == pressed_details:
+                if details and card.model_id == pressed_details and self._on_details is not None:
                     self._on_details(card)
                 return True
             pressed, self._pressed_link = self._pressed_link, None
