@@ -9,14 +9,15 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QFrame, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QMenu, QVBoxLayout, QWidget
 
 from dtflow.core.models import ValidationError
 from dtflow.services.catalogue import FAMILY_LABELS
 from dtflow.services.lora_convert.source_metadata import DetailModel
+from dtflow.services.lora_descriptions import descriptive_metadata
 from dtflow.services.lora_metadata_edit import save_lora_metadata
 from dtflow.services.lora_naming import architecture_shortcode
 from dtflow.ui.runner import AsyncRunner
@@ -80,10 +81,13 @@ class LoraMetadataOverlay(QObject):
         self._region_tip = RegionTooltip(self.form, [self._summary, self._tags_line], margin=6)
         self.form.loraMetadataCancel.clicked.connect(self.close)
         self.form.loraMetadataSave.clicked.connect(self.save)
+        self.form.loraMetadataCivitai.clicked.connect(self._open_civitai)
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.overlay)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         escape.activated.connect(self.close)
         self._identity: tuple[str, int] | None = None
+        self._source_read = None
+        self._civitai_url: str | None = None
         self._saving = False
 
     def is_open(self) -> bool:
@@ -108,6 +112,7 @@ class LoraMetadataOverlay(QObject):
         self._summary.setToolTip(tip)
         self._tags_line.setToolTip(tip)
         self._identity = (record["sha256"], record["size"])
+        self._clear_civitai_links()
         form.loraMetadataFile.setText(name)
         combo = form.loraMetadataArchitecture
         combo.clear()
@@ -141,10 +146,54 @@ class LoraMetadataOverlay(QObject):
         self.overlay.raise_()
         self.overlay.setVisible(True)
         form.loraMetadataShortName.setFocus()
+        if not self.runner.closed:
+            ticket = self._source_read = object()
+            self.runner.submit(
+                descriptive_metadata(self.state_dir, *self._identity),
+                lambda result, failure: self._show_civitai_links(ticket, result, failure),
+            )
+
+    def _clear_civitai_links(self) -> None:
+        self._source_read = self._civitai_url = None
+        button = self.form.loraMetadataCivitai
+        if (menu := button.menu()) is not None:
+            button.setMenu(None)
+            menu.deleteLater()
+        button.hide()
+
+    def _show_civitai_links(self, ticket, result, failure) -> None:
+        if ticket is not self._source_read or not self.is_open() or failure is not None or not result:
+            return
+        links = {}
+        for source in result["providers"]:
+            if not (url := source.get("model_page_url")):
+                continue
+            parts = (source.get("model_name"), source.get("version_name"))
+            name = " · ".join(part for part in dict.fromkeys(parts) if part) or "Civitai page"
+            ident = source.get("version_id") or source["model_id"]
+            links.setdefault(url, f"{name[:120]} ({ident})".replace("&", "&&"))
+        if not links:
+            return
+        button = self.form.loraMetadataCivitai
+        if len(links) == 1:
+            self._civitai_url = next(iter(links))
+            button.setText("Open on Civitai ↗")
+        else:
+            menu = QMenu(button)
+            for url, label in links.items():
+                menu.addAction(label, lambda _checked=False, address=url: QDesktopServices.openUrl(QUrl(address)))
+            button.setText("Civitai source pages ↗")
+            button.setMenu(menu)
+        button.show()
+
+    def _open_civitai(self) -> None:
+        if self.is_open() and self._civitai_url:
+            QDesktopServices.openUrl(QUrl(self._civitai_url))
 
     def close(self) -> None:
         if self._saving:
             return
+        self._clear_civitai_links()
         self.overlay.setVisible(False)
         self._on_closed()
 
@@ -178,6 +227,7 @@ class LoraMetadataOverlay(QObject):
                 form.loraMetadataSave.setEnabled(True)
                 self._error(str(failure) if isinstance(failure, ValidationError) else "The metadata was not saved.")
                 return
+            self._clear_civitai_links()
             self.overlay.setVisible(False)
             self._on_saved()
 

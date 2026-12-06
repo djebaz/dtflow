@@ -18,6 +18,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
+from dtflow.core.lora_metadata import civitai_model_page_url
 from dtflow.services import civitai
 from dtflow.services.lora_convert.registry import (
     MAX_PROVIDER_LABEL,
@@ -123,6 +124,13 @@ class GalleryCard:
     options: tuple[VersionOption, ...] = ()
     family_badges: tuple[tuple[str, bool], ...] = ()  # (display label, converter support), independent of card colour
     base_model_labels: tuple[str, ...] = ()  # Exact observed provider labels, including versions without files.
+    family_versions: tuple[tuple[str, int], ...] = ()  # Includes versions that cannot be downloaded in DTFlow.
+
+    def family_page(self, label: str) -> tuple[str | None, bool]:
+        """Return the public URL and whether this pill identifies one exact version."""
+        versions = {version for family, version in self.family_versions if family == label}
+        version = next(iter(versions)) if len(versions) == 1 else None
+        return civitai_model_page_url(self.model_id, version), version is not None
 
     @property
     def key(self) -> tuple[int, int | None]:
@@ -180,6 +188,7 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
         options=tuple(options.values()),
         families=tuple(dict.fromkeys((*existing.families, *incoming.families))),
         family_badges=tuple(dict.fromkeys((*existing.family_badges, *incoming.family_badges))),
+        family_versions=tuple(dict.fromkeys((*existing.family_versions, *incoming.family_versions))),
         base_model_labels=tuple(dict.fromkeys((*existing.base_model_labels, *incoming.base_model_labels))),
         tags=tuple(dict.fromkeys((*existing.tags, *incoming.tags)))[:24],
         trained_words=tuple(dict.fromkeys((*existing.trained_words, *incoming.trained_words)))[:16],
@@ -313,6 +322,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
     options: list[VersionOption] = []
     families: list[str] = []
     badges: list[tuple[str, bool]] = []
+    family_versions: list[tuple[str, int]] = []
     family_keys: set[str] = set()
     raw_labels: list[str] = []
     selected = {family} if isinstance(family, str) else set(family or ())
@@ -344,6 +354,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
             else raw_label or "Unknown base"
         )
         badge = (label, candidate_spec is not None)
+        family_versions.append((label, candidate_id))
         if badge not in badges:
             badges.append(badge)
         if label not in families:
@@ -407,6 +418,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         problem=problem,
         options=tuple(options),
         family_badges=tuple(badges),
+        family_versions=tuple(dict.fromkeys(family_versions)),
         base_model_labels=tuple(raw_labels),
     )
 

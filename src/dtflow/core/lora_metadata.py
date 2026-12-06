@@ -5,6 +5,17 @@ from __future__ import annotations
 import json
 import re
 
+
+def civitai_model_page_url(model_id: object, version_id: object = None) -> str | None:
+    """Build a public page URL from IDs only; never use a provider-supplied URL."""
+    if type(model_id) is not int or model_id <= 0:
+        return None
+    url = f"https://civitai.com/models/{model_id}"
+    if type(version_id) is int and version_id > 0:
+        url += f"?modelVersionId={version_id}"
+    return url
+
+
 TEXT_FIELDS = frozenset(
     (
         "modelspec.title",

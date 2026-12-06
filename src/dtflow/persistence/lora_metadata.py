@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 
-from dtflow.core.lora_metadata import MAX_RECORD_BYTES, embedded, encode, identity, provider
+from dtflow.core.lora_metadata import MAX_RECORD_BYTES, civitai_model_page_url, embedded, encode, identity, provider
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS lora_descriptive_records ("
@@ -307,11 +307,9 @@ def select(db, sha256: str, size: int) -> dict:
         target.update({k: v for k, v in values.items() if v not in EMPTY})
     # Derive a public link from the normalized IDs, never from a saved download URL or description.
     for observation in observations.values():
-        if observation.get("provider") != "civitai" or not observation.get("model_id"):
-            continue
-        url = f"https://civitai.com/models/{observation['model_id']}"
-        if version_id := observation.get("version_id"):
-            url += f"?modelVersionId={version_id}"
-        observation["model_page_url"] = url
+        if observation.get("provider") == "civitai":
+            url = civitai_model_page_url(observation.get("model_id"), observation.get("version_id"))
+            if url:
+                observation["model_page_url"] = url
     result["providers"] = list(observations.values())
     return result
