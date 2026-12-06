@@ -290,6 +290,7 @@ class MainWindow:
         self._wheel_step = WheelStepRule(self.form)
         self.runner.shutdown_started.connect(self._shutdown_guard.stop_timers)
         self.state_dir = Path(state_dir) if state_dir is not None else application_state_dir()
+        self.form._lora_hint_library.configure_details(self.runner, self.state_dir)
         self._saved.attach(self.state_dir / INDEX_FILE)
         self._busy = False
         self.activity = Activity()
