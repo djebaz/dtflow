@@ -6,6 +6,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
+- Browse Civitai cards offer a read-only LoRA Details popup before and after download, with the existing cover image, styled metadata sections, generation example photos paired with available creation settings, independent version/file inspection, local metadata enrichment and outside-click dismissal without changing download selection (#677, iteration 2).
+
 - Retain LoRA source descriptions, file-declared metadata and Civitai model/version descriptions locally, separately from your saved trigger words. Open the Civitai page from a family pill in Downloads or from Edit metadata when a saved source is available. Existing training metadata moves safely into the asset database; original source files are not needed to read migrated information (#668). Descriptions, tags, public model/version statistics and available example generation metadata from existing Civitai responses are stored in separate JSON columns; richer provider file, training and example-generation declarations are captured, including a best-effort exact-version metadata request after an explicitly requested download when not already resolved. No automatic refresh or historical backfill.
 
 - Sort the shared LoRA picker by name ascending/descending or latest successful preparation/update newest/oldest first; remember the choice application-wide without changing effective LoRA execution order (#672).

@@ -14,11 +14,20 @@ import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
-from dtflow.core.lora_metadata import civitai_model_page_url
+from dtflow.core.lora_metadata import (
+    capture_provider_details,
+    capture_provider_example,
+    capture_provider_examples,
+    capture_provider_statistics,
+    civitai_model_page_url,
+    matching_provider_example_key,
+    provider,
+)
 from dtflow.services import civitai
 from dtflow.services.lora_convert.registry import (
     MAX_PROVIDER_LABEL,
@@ -48,6 +57,7 @@ MAX_QUERY = 100
 MAX_TAG_LENGTH = 200
 MAX_TAGS = 8  # Bound the number of independent Civitai tag listing cursors (#479).
 THUMB_WIDTH = 320
+MAX_EXAMPLE_THUMBNAILS = 64  # Same per-version limit as generation example retention.
 MAX_THUMB_BYTES = 1024 * 1024
 MAX_THUMB_ENTRIES = 300
 MAX_THUMB_TOTAL = 48 * 1024 * 1024
@@ -125,6 +135,9 @@ class GalleryCard:
     family_badges: tuple[tuple[str, bool], ...] = ()  # (display label, converter support), independent of card colour
     base_model_labels: tuple[str, ...] = ()  # Exact observed provider labels, including versions without files.
     family_versions: tuple[tuple[str, int], ...] = ()  # Includes versions that cannot be downloaded in DTFlow.
+    inspection_only: tuple[dict, ...] = ()  # Bounded listing projections for versions with no download option.
+    # Session-only (version ID, example key, public thumbnail URL); never part of retained provenance.
+    example_thumbnails: tuple[tuple[int, str, str], ...] = field(default=(), repr=False)
 
     def family_page(self, label: str) -> tuple[str | None, bool]:
         """Prefer a unique downloadable version, otherwise use the known family versions."""
@@ -182,12 +195,30 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
     for option in incoming.options:
         options.setdefault(option.key, option)
 
+    thumbnails: dict[int, dict[str, str]] = {}
+    for version_id, key, url in (*existing.example_thumbnails, *incoming.example_thumbnails):
+        version_thumbnails = thumbnails.setdefault(version_id, {})
+        if len(version_thumbnails) < MAX_EXAMPLE_THUMBNAILS:
+            version_thumbnails.setdefault(key, url)
+
     # Keep the displayed representative stable unless the first response had no usable file.
     primary, secondary = (existing, incoming) if existing.options or not incoming.options else (incoming, existing)
     cover = primary if primary.cover_url else secondary
     return replace(
         primary,
         options=tuple(options.values()),
+        example_thumbnails=tuple(
+            (version_id, key, url)
+            for version_id, version_thumbnails in thumbnails.items()
+            for key, url in version_thumbnails.items()
+        ),
+        inspection_only=tuple(
+            observation
+            for observation in {
+                entry["version_id"]: entry for entry in (*existing.inspection_only, *incoming.inspection_only)
+            }.values()
+            if observation["version_id"] not in {option.version.version_id for option in options.values()}
+        ),
         families=tuple(dict.fromkeys((*existing.families, *incoming.families))),
         family_badges=tuple(dict.fromkeys((*existing.family_badges, *incoming.family_badges))),
         family_versions=tuple(dict.fromkeys((*existing.family_versions, *incoming.family_versions))),
@@ -298,6 +329,35 @@ def _cover(version: dict) -> tuple[str | None, int]:
     return thumbnail_url(image.get("url")), level if type(level) is int and level > 0 else 1
 
 
+def _example_thumbnails(version: dict, observations: dict) -> tuple[tuple[int, str, str], ...]:
+    """Collect only public still thumbnails, using the same keys as retained generation examples."""
+    images = version.get("images")
+    if not isinstance(images, list):
+        return ()
+    result: dict[str, str] = {}
+    for raw in images[:MAX_EXAMPLE_THUMBNAILS]:
+        if not isinstance(raw, dict) or raw.get("type") != "image":
+            continue
+        address = raw.get("url")
+        if not isinstance(address, str) or len(address) > 2048:
+            continue
+        try:
+            url = thumbnail_url(urlsplit(address)._replace(query="", fragment="").geturl())
+        except ValueError:
+            continue
+        if not url:
+            continue
+        captured = capture_provider_example(raw) or capture_provider_example(
+            {"id": raw.get("id"), "type": "image", "url": address}
+        )
+        if captured is None:
+            continue
+        key, item = captured
+        key = matching_provider_example_key(key, item, observations) or key
+        result.setdefault(key, url)
+    return tuple((version["id"], key, url) for key, url in result.items())
+
+
 def _stat(stats, key: str) -> int | None:
     value = stats.get(key) if isinstance(stats, dict) else None
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
@@ -312,6 +372,32 @@ def _resolve(model: dict, version: dict, model_id: int, version_id: int) -> civi
     return civitai.normalise(model, version, model_id, version_id, primary[0] if len(primary) == 1 else None)
 
 
+def _inspection_observation(model: dict, version: dict) -> dict:
+    """Preserve already-listed metadata even when no file can be downloaded."""
+    creator = model.get("creator")
+    observation = provider(
+        {
+            "provider": "civitai",
+            "model_id": model["id"],
+            "version_id": version["id"],
+            "model_name": model.get("name"),
+            "version_name": version.get("name"),
+            "creator": creator.get("username") if isinstance(creator, dict) else None,
+            "model_description": model.get("description"),
+            "version_description": version.get("description"),
+            "base_model_label": version.get("baseModel"),
+            "tags": model.get("tags"),
+            "trigger_words": version.get("trainedWords"),
+            "availability": version.get("availability"),
+            "license": civitai._permissions(model),
+            "details": capture_provider_details(model, version, {}),
+        }
+    )
+    observation["statistics"] = capture_provider_statistics(model, version, datetime.now(timezone.utc).isoformat())
+    observation["examples"] = capture_provider_examples(version)
+    return observation
+
+
 def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCard | None:
     """Keep unsupported versions in All or browse-only selections; supported-only retains its original projection."""
     versions = [v for v in model.get("modelVersions") or [] if isinstance(v, dict)]
@@ -320,6 +406,8 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         return None
     shown: tuple[dict, int] | None = None
     options: list[VersionOption] = []
+    inspection_only: list[dict] = []
+    example_thumbnails: list[tuple[int, str, str]] = []
     families: list[str] = []
     badges: list[tuple[str, bool]] = []
     family_versions: list[tuple[str, int]] = []
@@ -370,12 +458,21 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         ]
         if not safetensors:
             problem = problem or "No downloadable .safetensors file is listed."
+        previous_count = len(options)
         for file in safetensors:
             try:
                 resolved = civitai.normalise(model, candidate, model_id, candidate_id, file["id"])
                 options.append(VersionOption(resolved, label, candidate_spec is not None))
             except civitai.CivitaiError as exc:
                 problem = problem or str(exc)
+        if len(options) == previous_count:
+            observation = _inspection_observation(model, candidate)
+            if "model_id" in observation and "version_id" in observation:
+                inspection_only.append(observation)
+            examples = observation.get("examples", {})
+        else:
+            examples = options[previous_count].version.descriptive.get("examples", {})
+        example_thumbnails.extend(_example_thumbnails(candidate, examples))
     if not selected:
         selected = {spec.key for spec in supported_families()}
     if shown is None or (family != ALL_FAMILIES and selected.isdisjoint(family_keys)):
@@ -420,6 +517,8 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         family_badges=tuple(badges),
         family_versions=tuple(dict.fromkeys(family_versions)),
         base_model_labels=tuple(raw_labels),
+        inspection_only=tuple(inspection_only),
+        example_thumbnails=tuple(example_thumbnails),
     )
 
 

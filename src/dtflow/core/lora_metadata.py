@@ -457,11 +457,10 @@ def _example_identity(value: dict) -> tuple | None:
     return preview_hash, width, height, value.get("type")
 
 
-def _merge_example(examples: dict, key: str, item: dict, *, fill_only: bool = False) -> dict:
-    """Prefer a numeric image ID; join an anonymous observation only to one unambiguous counterpart."""
+def matching_provider_example_key(key: str, item: dict, examples: dict) -> str | None:
+    """Resolve an exact key or the same unambiguous anonymous/numeric image match used during retention."""
     if key in examples:
-        merged = merge_provider_observations(examples[key], item, fill_only=fill_only)
-        return {**examples, key: merged}
+        return key
     identity = _example_identity(item)
     matches = [
         other
@@ -471,8 +470,15 @@ def _merge_example(examples: dict, key: str, item: dict, *, fill_only: bool = Fa
         and other.startswith("id:") != key.startswith("id:")
         and not (value.get("meta") and item.get("meta") and value["meta"] != item["meta"])
     ]
-    if len(matches) == 1:
-        other = matches[0]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _merge_example(examples: dict, key: str, item: dict, *, fill_only: bool = False) -> dict:
+    """Prefer a numeric image ID; join an anonymous observation only to one unambiguous counterpart."""
+    if key in examples:
+        merged = merge_provider_observations(examples[key], item, fill_only=fill_only)
+        return {**examples, key: merged}
+    if (other := matching_provider_example_key(key, item, examples)) is not None:
         target = key if key.startswith("id:") else other
         merged = merge_provider_observations(examples[other], item, fill_only=fill_only)
         return {k: v for k, v in examples.items() if k != other} | {target: merged}
@@ -504,6 +510,27 @@ def provider_examples(value: object) -> dict:
     return merge_provider_examples({}, value)
 
 
+def capture_provider_example(raw: object) -> tuple[str, dict] | None:
+    """One bounded observation and its stable key, without retaining its media URL."""
+    if not isinstance(raw, dict) or not (item := _example(raw)):
+        return None
+    identifier = item.get("id")
+    if type(identifier) is int and identifier > 0:
+        return f"id:{identifier}", item
+    media = raw.get("url")
+    # Listing and exact-version responses describe the same preview with the same media URL.
+    # Exclude query/fragment (which can carry authorization) and never persist the URL itself.
+    if isinstance(media, str):
+        try:
+            parts = urlsplit(media)
+            media = parts._replace(query="", fragment="").geturl() if parts.scheme == "https" else None
+        except ValueError:
+            media = None
+    else:
+        media = None
+    return "media:" + hashlib.sha256((media or encode(item)).encode("utf-8")).hexdigest(), item
+
+
 def capture_provider_examples(version: dict) -> dict:
     """Use image IDs or public media URL identity without storing URLs; fall back to an observation digest."""
     images = version.get("images")
@@ -511,25 +538,9 @@ def capture_provider_examples(version: dict) -> dict:
         return {}
     result = {}
     for raw in images[:_MAX_EXAMPLES]:
-        if not (item := _example(raw)):
-            continue
-        identifier = item.get("id")
-        if type(identifier) is int and identifier > 0:
-            key = f"id:{identifier}"
-        else:
-            media = raw.get("url")
-            # Listing and exact-version responses describe the same preview with the same media URL.
-            # Exclude query/fragment (which can carry authorization) and never persist the URL itself.
-            if isinstance(media, str):
-                try:
-                    parts = urlsplit(media)
-                    media = parts._replace(query="", fragment="").geturl() if parts.scheme == "https" else None
-                except ValueError:
-                    media = None
-            else:
-                media = None
-            key = "media:" + hashlib.sha256((media or encode(item)).encode("utf-8")).hexdigest()
-        result[key] = merge_provider_observations(result.get(key, {}), item)
+        if captured := capture_provider_example(raw):
+            key, item = captured
+            result[key] = merge_provider_observations(result.get(key, {}), item)
     return provider_examples(result)
 
 
