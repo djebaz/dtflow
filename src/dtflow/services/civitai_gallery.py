@@ -132,7 +132,7 @@ class GalleryCard:
         if not versions:
             versions = {version for family, version in self.family_versions if family == label}
         version = next(iter(versions)) if len(versions) == 1 else None
-        return civitai_model_page_url(self.model_id, version), version is not None
+        return civitai_model_page_url(self.model_id, version, nsfw=bool(self.nsfw_label)), version is not None
 
     @property
     def key(self) -> tuple[int, int | None]:
