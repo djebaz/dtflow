@@ -127,8 +127,10 @@ class GalleryCard:
     family_versions: tuple[tuple[str, int], ...] = ()  # Includes versions that cannot be downloaded in DTFlow.
 
     def family_page(self, label: str) -> tuple[str | None, bool]:
-        """Return the public URL and whether this pill identifies one exact version."""
-        versions = {version for family, version in self.family_versions if family == label}
+        """Prefer a unique downloadable version, otherwise use the known family versions."""
+        versions = {option.version.version_id for option in self.options if option.family == label}
+        if not versions:
+            versions = {version for family, version in self.family_versions if family == label}
         version = next(iter(versions)) if len(versions) == 1 else None
         return civitai_model_page_url(self.model_id, version), version is not None
 
