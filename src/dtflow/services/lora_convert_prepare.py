@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,6 +24,7 @@ from dtflow.core.tasks import settle
 from dtflow.services.lora_convert import CONVERTER_VERSION, ConversionProgress, ConversionRequest, convert_lora
 from dtflow.services.lora_convert.errors import ConversionCancelled, ConversionError
 from dtflow.services.lora_convert.detect import inspect_source
+from dtflow.services.lora_descriptions import retain_description
 from dtflow.services.lora_convert.registry import lookup
 from dtflow.services.lora_digest import DigestCancelled, hash_file
 from dtflow.services.lora_family import detect_lora_family, validate_converted_lora
@@ -45,6 +46,7 @@ class PreparedConversion:
     retained: RetainedFile
     reused: bool
     metadata: LoraPrepareMetadata | None = None
+    source_metadata_retained: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,21 +158,16 @@ def _convert_sync(
         # Validate the managed identity before metadata writes or reporting successful reuse. Do not rename
         # accepted bytes or reconvert into the same corrupt index as an implicit recovery strategy.
         prepared = _prepared(reused, True, metadata)
-        # Reuse existing CKPT bytes, but allow a later source selection to populate descriptive details that
-        # older conversions did not store. Metadata is optional: an index write failure cannot block Prepare.
-        try:
-            inspected = inspect_source(source)
-            store.update_source_metadata(reused.sha256, reused.size, inspected.metadata.retained_record())
-        except (OSError, ValidationError):
-            diagnostic_event(
-                log,
-                "lora_convert.source_metadata_not_retained",
-                level=logging.WARNING,
-                data={**hint, "reason": "metadata_backfill_failed"},
-            )
+        inspected = inspect_source(source)
         latest = source.stat()
         if (latest.st_mtime_ns, latest.st_size) != (stat.st_mtime_ns, source_size) or stat.st_size != source_size:
             raise ConversionError("The source changed during conversion lookup. Nothing was prepared.")
+        metadata_retained = asyncio.run(
+            retain_description(
+                state, reused.sha256, reused.size, source_sha, source_size, inspected.metadata.retained_record()
+            )
+        )
+        prepared = replace(prepared, source_metadata_retained=metadata_retained)
         if progress is not None:
             progress(ConversionProgress("reused", 1, 1))
         diagnostic_event(
@@ -247,7 +244,6 @@ def _convert_sync(
             result.destination_size,
             managed_name=name,
             conversion=record,
-            source_metadata=inspected.metadata.retained_record(),
             _owned=True,
         )
 
@@ -294,7 +290,15 @@ def _convert_sync(
                 "verification": spec.status,
             },
         )
-        return _prepared(retained, False, metadata, allocated_name=final_name != managed_name)
+        metadata_retained = asyncio.run(
+            retain_description(
+                state, retained.sha256, retained.size, source_sha, source_size, inspected.metadata.retained_record()
+            )
+        )
+        return replace(
+            _prepared(retained, False, metadata, allocated_name=final_name != managed_name),
+            source_metadata_retained=metadata_retained,
+        )
 
     return _StagedConversion(result.destination_sha256, result.destination_size, publish)
 

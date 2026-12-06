@@ -12,13 +12,22 @@ import math
 import re
 from dataclasses import dataclass
 
-RECORD_VERSION = 1
-MAX_TAGS = 50  # retained training tags
+from dtflow.core.lora_metadata import (
+    MAX_DESCRIPTION_CHARS,
+    MAX_TAG_CHARS,
+    MAX_TAGS,
+    MAX_TEXT_CHARS,
+    text as retained_text,
+)
+
+RECORD_VERSION = 2
+DISPLAY_TAGS = 50
 MAX_TAG_FREQUENCY_CHARS = 1024 * 1024  # a larger ss_tag_frequency string is not parsed at all
 MAX_TRIGGER_CHARS = 200
 _MAX_COUNT = 10**12
 
-# (header key, label, maximum stored characters). Dataset folders and paths (ss_dataset_dirs, ss_datasets) and free
+# (header key, label, display character budget). Persistence uses independent limits in core.lora_metadata.
+# Dataset folders and paths (ss_dataset_dirs, ss_datasets) and free
 # training comments are deliberately not kept: they can hold local paths or personal text.
 _FIELDS: tuple[tuple[str, str, int], ...] = (
     ("modelspec.title", "Title in file", 120),
@@ -41,6 +50,7 @@ _FIELDS: tuple[tuple[str, str, int], ...] = (
     ("modelspec.usage_hint", "Usage hint", 300),
 )
 _LABELS = {key: label for key, label, _limit in _FIELDS}
+_DISPLAY_LIMITS = {key: limit for key, _label, limit in _FIELDS}
 _EMPTY = {"", "none", "null", "n/a"}
 
 
@@ -64,26 +74,11 @@ class SourceMetadata:
         }
 
     def retained_record(self) -> dict | None:
-        """The record kept with a retained conversion: only what describes this LoRA's training (never the file's
-        own title, author, license, date or description), including declared base-model information."""
-        fields = {key: value for key, value in self.fields.items() if key in _RETAINED}
-        if not fields and not self.tags:
-            return None
-        record = {
-            "version": RECORD_VERSION,
-            "fields": fields,
-            "tags": [[tag, count] for tag, count in self.tags],
-        }
-        return record
+        """All recognized declarations, independently of the shorter training-details presentation."""
+        return self.record()
 
 
 NO_METADATA = SourceMetadata({})
-
-
-def _clean(value: str, limit: int) -> str:
-    # Normalize only a bounded prefix: an untrusted header can contain very large text fields.
-    text = re.sub(r"\s+", " ", value[: limit * 4]).strip()
-    return text[:limit].rstrip() if text.casefold() not in _EMPTY else ""
 
 
 def _exact(value: str, limit: int) -> str | None:
@@ -98,7 +93,7 @@ def _exact(value: str, limit: int) -> str | None:
 
 def _tag_frequency(raw: str | None) -> dict[str, dict[str, int]] | None:
     """``ss_tag_frequency``: a JSON string of dataset -> tag -> count; anything else is ignored."""
-    if not raw or len(raw) > MAX_TAG_FREQUENCY_CHARS:
+    if not isinstance(raw, str) or not raw or len(raw) > MAX_TAG_FREQUENCY_CHARS:
         return None
     try:
         parsed = json.loads(raw)
@@ -130,9 +125,9 @@ def _top_tags(datasets: dict[str, dict[str, int]]) -> tuple[tuple[str, int], ...
     total: dict[str, int] = {}
     for counts in datasets.values():
         for tag, count in counts.items():
-            clean = _clean(tag, 40)
+            clean = retained_text(tag, MAX_TAG_CHARS)
             if clean:
-                total[clean] = total.get(clean, 0) + count
+                total[clean] = min(total.get(clean, 0) + count, _MAX_COUNT)
     ranked = sorted(total.items(), key=lambda item: (-item[1], item[0].casefold()))
     return tuple(ranked[:MAX_TAGS])
 
@@ -152,15 +147,14 @@ def _single_tag_trigger(datasets: dict[str, dict[str, int]] | None) -> str | Non
 def extract(raw: dict[str, str]) -> SourceMetadata:
     """Select the bounded, useful fields from a raw header map. Never raises."""
     fields: dict[str, str] = {}
-    for key, _label, limit in _FIELDS:
+    for key, _label, _display_limit in _FIELDS:
         value = raw.get(key)
         if not isinstance(value, str):
             continue
         if key == "ss_sd_model_name":
-            value = re.split(r"[\\/]", value[-limit * 4 :].strip())[-1]  # last path component only
-        if key == "modelspec.trigger_phrase" and _exact(value, limit) is None:
-            continue  # a long phrase must not be retained as a misleading truncated trigger
-        text = _clean(value, limit)
+            value = re.split(r"[\\/]", value[-(MAX_TEXT_CHARS + 1) :])[-1]  # last path component only
+        bound = MAX_DESCRIPTION_CHARS if key == "modelspec.description" else MAX_TEXT_CHARS
+        text = retained_text(value, bound)
         if text:
             fields[key] = text
     datasets = _tag_frequency(raw.get("ss_tag_frequency"))
@@ -213,7 +207,7 @@ def declared_family(record: dict | None) -> str | None:
 
 
 # Only what describes this LoRA's training is shown, including its declared architecture/base model.
-# The file's own title, author, license, date and description stay out of the app; the CLI JSON report keeps them.
+# Title, author, license, date and description are retained separately but not added to the existing training panel.
 _FACT_ORDER = (
     "ss_output_name",
     "modelspec.architecture",
@@ -229,7 +223,6 @@ _FACT_ORDER = (
     "ss_num_epochs",
     "modelspec.usage_hint",
 )
-_RETAINED = frozenset(_FACT_ORDER)
 _TAGS_SHOWN = 12
 
 
@@ -279,12 +272,16 @@ def detail_model(record: dict | None) -> DetailModel:
     """Everything a details view shows, from a bounded record. Never raises on a malformed record."""
     fields = (record or {}).get("fields")
     fields = (
-        {k: v for k, v in fields.items() if isinstance(k, str) and isinstance(v, str) and v}
+        {
+            k: re.sub(r"\s+", " ", v).strip()[: _DISPLAY_LIMITS[k]]
+            for k, v in fields.items()
+            if k in _DISPLAY_LIMITS and isinstance(v, str) and v
+        }
         if isinstance(fields, dict)
         else {}
     )
     tags_raw = (record or {}).get("tags")
-    retained_tags = (tags_raw if isinstance(tags_raw, list) else [])[:MAX_TAGS]
+    retained_tags = (tags_raw if isinstance(tags_raw, list) else [])[:DISPLAY_TAGS]
     tags = tuple(
         item[0] for item in retained_tags[:_TAGS_SHOWN] if isinstance(item, list) and item and isinstance(item[0], str)
     )

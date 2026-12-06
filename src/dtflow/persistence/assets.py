@@ -32,6 +32,7 @@ from dtflow.core.models import (
     ValidationError,
 )
 from dtflow.persistence import lora_sources as _sources
+from dtflow.persistence import lora_metadata as _descriptive
 from dtflow.core.tasks import settle
 from dtflow.persistence import store
 from dtflow.persistence.asset_leases import AssetsBusyError, lock_file as _lock_file, wait_lock
@@ -301,7 +302,7 @@ class AssetRegistry:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
             try:
-                for statement in (*SCHEMA, *_sources.SCHEMA_STATEMENTS):  # additive tables: no version bump
+                for statement in (*SCHEMA, *_sources.SCHEMA_STATEMENTS):
                     db.execute(statement)
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS asset_operation_owners ("
@@ -883,6 +884,81 @@ class AssetRegistry:
                 return None
             return _record(row)
 
+    async def migrate_lora_descriptions(self, entries: list[dict]) -> tuple[int, int, int]:
+        """Atomically copy legacy output-associated metadata; never modify the caller's index or user fields."""
+        return await self._run(self._write, _descriptive.migrate_legacy, entries)
+
+    async def lora_description_migration_complete(self) -> bool:
+        def read():
+            if not self.path.exists():
+                return False
+            with closing(self._connect()) as db:
+                return _descriptive.migration_complete(db)
+
+        return await self._run(read)
+
+    async def lora_description_storage_ready(self) -> bool:
+        def read():
+            if not self.path.exists():
+                return False
+            with closing(self._connect()) as db:
+                return _descriptive.split_storage_ready(db)
+
+        return await self._run(read)
+
+    async def retain_lora_description(
+        self, sha256: str, size: int, source_sha256: str, source_size: int, metadata: dict | None
+    ) -> bool:
+        return await self._run(
+            self._write, _descriptive.retain_embedded, sha256, size, source_sha256, source_size, metadata
+        )
+
+    async def inherit_lora_descriptions(self, output: tuple[str, int], parent: tuple[str, int]) -> None:
+        def action(db):
+            if _descriptive.available(db):
+                _descriptive.inherit(db, *output, *parent)
+
+        await self._run(self._write, action)
+
+    async def descriptive_lora_metadata(
+        self,
+        sha256: str,
+        size: int,
+        *,
+        include_examples: bool = False,
+        include_descriptions: bool = True,
+        include_tags: bool = True,
+    ) -> dict:
+        """Backend-neutral local lookup, independent of source-file presence and provider access."""
+
+        def read():
+            if not self.path.exists():
+                return {"embedded_sources": [], "legacy_outputs": [], "providers": [], "saved_trigger_words": ""}
+            with closing(self._connect()) as db:
+                db.execute("BEGIN")
+                return _descriptive.select(
+                    db,
+                    sha256,
+                    size,
+                    include_examples=include_examples,
+                    include_descriptions=include_descriptions,
+                    include_tags=include_tags,
+                )
+
+        return await self._run(read)
+
+    async def descriptive_lora_metadata_many(self, contents: tuple[tuple[str, int], ...]) -> dict:
+        """Detached local descriptions under one SQLite read snapshot, off the GUI thread."""
+
+        def read():
+            if not self.path.exists():
+                return {}
+            with closing(self._connect()) as db:
+                db.execute("BEGIN")
+                return _descriptive.select_training(db, contents)
+
+        return await self._run(read)
+
     async def lora_name_snapshot(self) -> tuple[dict[str, Any], ...]:
         """Read accepted content-level managed names once for a Prepare batch.
 
@@ -977,6 +1053,7 @@ class AssetRegistry:
             removed += db.execute("DELETE FROM asset_key_receipts WHERE asset_id=?", (asset_id,)).rowcount
             removed += db.execute("DELETE FROM assets WHERE asset_id=?", (asset_id,)).rowcount
         removed += db.execute("DELETE FROM lora_records WHERE sha256=? AND size=?", (sha256, size)).rowcount
+        removed += _descriptive.remove_output(db, sha256, size)
         return removed > 0
 
     # -- downloaded LoRA sources (additive table; readers treat a missing table as "no sources") ----------------------
@@ -1005,20 +1082,22 @@ class AssetRegistry:
 
         def action(db):
             now = _now()
-            existing = _sources.select_one(db, record.sha256) if download_only else None
-            if existing and existing.get("converted_sha256"):
-                # The same bytes can be advertised under a different Civitai family.
-                # Preserve the established conversion and its original provenance.
+            existing = _sources.select_one(db, record.sha256)
+            if existing and download_only and existing.get("converted_sha256"):
                 _sources.set_state(db, record.sha256, now, file_state="present")
                 return
             _sources.upsert(db, record, now)
             if download_only:
-                # Raw-download completion and provenance must survive restart together, without a schema change.
                 _sources.set_state(
                     db, record.sha256, now, state="downloaded", detail="conversion_unsupported", file_state="present"
                 )
 
         await self._run(self._write, action)
+
+    async def record_source_descriptions(self, record: _sources.SourceRecord) -> None:
+        """Optional provider observations in a separate transaction, before refreshing the operational source row."""
+
+        await self._run(self._write, _descriptive.retain_provider_details, record)
 
     async def update_source(
         self,
@@ -1035,6 +1114,14 @@ class AssetRegistry:
                 db, sha256, _now(), state=state, detail=detail, file_state=file_state, converted=converted
             ),
         )
+
+    async def link_source_descriptions(self, sha256: str, output: tuple[str, int]) -> None:
+        def action(db):
+            source = _sources.select_one(db, sha256)
+            if source is not None:
+                _descriptive.link_source(db, sha256, source["size"], *output)
+
+        await self._run(self._write, action)
 
     async def declare_source_family(self, sha256: str, family: str | None) -> bool:
         """Record a user correction (``None`` clears it); the original label and classification stay."""

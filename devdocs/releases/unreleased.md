@@ -6,6 +6,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
+- Retain LoRA source descriptions, file-declared metadata and Civitai model/version descriptions locally, separately from your saved trigger words. Open the Civitai page from a family pill in Downloads or from Edit metadata when a saved source is available. Existing training metadata moves safely into the asset database; original source files are not needed to read migrated information (#668). Descriptions, tags, public model/version statistics and available example generation metadata from existing Civitai responses are stored in separate JSON columns; richer provider file, training and example-generation declarations are captured, including a best-effort exact-version metadata request after an explicitly requested download when not already resolved. No automatic refresh or historical backfill.
+
 - Sort the shared LoRA picker by name ascending/descending or latest successful preparation/update newest/oldest first; remember the choice application-wide without changing effective LoRA execution order (#672).
 
 - Downloads can browse all Civitai LoRA families, not only those with DTFlow converters. Related model variants share browsing groups where appropriate; exact version/file choices remain available. Unsupported CKPT conversion no longer prevents downloading and retaining the original safetensors file (#670).
@@ -26,9 +28,11 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Upgrade and compatibility
 
+- LoRA descriptive metadata is imported once from the legacy index into SQLite. If you run an older DTFlow build afterward, new descriptive metadata that it writes only to the index will not be imported automatically. Use the upgraded build for further LoRA preparation.
+
 ## Validations checklist
 
 ## Release audit
 
-- PRs: #664, #666.
-- Scope: Changes since 6.6.1: faster manual rating shortcuts and responsive, bounded F6 New playback with focused opt-in diagnostics.
+- PRs: #664, #666, #671, #673, #674, #675.
+- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, and centralized descriptive LoRA metadata with legacy migration.

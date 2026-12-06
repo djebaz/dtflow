@@ -18,10 +18,12 @@ import stat
 import time
 from pathlib import Path
 
+from dtflow.core.lora_metadata import merge_provider_observations
 from dtflow.core.models import ValidationError
 from dtflow.diagnostics import event as diagnostic_event
 from dtflow.persistence.assets import AssetRegistry, AssetsBusyError
 from dtflow.persistence.lora_sources import FILE_DELETED, FILE_PRESENT, SourceRecord
+from dtflow.persistence.store import PersistenceError
 from dtflow.services.civitai import CivitaiVersion, DownloadedFile, sources_dir
 
 log = logging.getLogger(__name__)
@@ -85,13 +87,31 @@ def civitai_record(
         classification_source="provider" if family else "unknown",
         classification_evidence=family_evidence or (f"{version.provider} base model label" if family else ""),
         hash_verified=downloaded.hash_verified,
+        descriptive=merge_provider_observations(version.descriptive, downloaded.descriptive),
     )
 
 
-async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> None:
+async def register_source(state: Path, record: SourceRecord, *, download_only: bool = False) -> bool:
     """Persist provenance for a verified download (refreshes an existing row without losing a user correction)."""
-    await _scoped(Path(state), lambda registry: registry.record_source(record, download_only=download_only))
+
+    async def action(registry):
+        retained = True
+        try:
+            await registry.record_source_descriptions(record)
+        except (OSError, ValueError, TypeError, RecursionError, ValidationError, PersistenceError):
+            retained = False
+            diagnostic_event(
+                log,
+                "lora_metadata.provider_retention_failed",
+                level=logging.WARNING,
+                data={"reason": "persistence_unavailable"},
+            )
+        await registry.record_source(record, download_only=download_only)
+        return retained
+
+    retained = await _scoped(Path(state), action)
     diagnostic_event(log, "lora_source.registered", data={"provider": record.provider})
+    return retained
 
 
 async def mark_downloaded(state: Path, sha256: str) -> None:
@@ -140,12 +160,15 @@ def _delete_file(path: Path) -> bool:
     return True
 
 
-async def finish_conversion(state: Path, sha256: str, converted_sha256: str, retained: Path) -> bool:
+async def finish_conversion(
+    state: Path, sha256: str, converted_sha256: str, retained: Path, *, keep_source: bool = False
+) -> bool:
     """Record a successful conversion and then permanently delete the ``.safetensors``.
 
     Call only after the converted ``.ckpt`` is retained and verified: ``retained`` must be that file and is checked to
     exist before anything is deleted. The row stays as provenance, marked "source file deleted". Returns True when a
-    source file was deleted."""
+    source file was deleted. ``keep_source`` preserves it after a failure to retain this source's descriptions while still
+    recording the completed conversion."""
     try:
         info = Path(retained).lstat()
     except OSError as exc:
@@ -159,6 +182,15 @@ async def finish_conversion(state: Path, sha256: str, converted_sha256: str, ret
             sha256, state="converted", detail="", converted=(converted_sha256, info.st_size)
         ):
             raise ValidationError("No source row exists for this file; it was kept.")
+        try:
+            await registry.link_source_descriptions(sha256, (converted_sha256, info.st_size))
+        except (OSError, ValueError, TypeError, RecursionError, ValidationError, PersistenceError):
+            diagnostic_event(
+                log, "lora_metadata.link_failed", level=logging.WARNING, data={"reason": "persistence_unavailable"}
+            )
+            return False
+        if keep_source:
+            return False
         deleted = _delete_file(path)
         await registry.update_source(sha256, file_state=FILE_DELETED)
         return deleted

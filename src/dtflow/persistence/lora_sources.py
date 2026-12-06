@@ -87,6 +87,7 @@ class SourceRecord:
     classification_source: str = "unknown"  # "provider" (label mapping), "file" (detector) or "unknown"
     classification_evidence: str = ""
     hash_verified: bool = False
+    descriptive: dict = field(default_factory=dict, repr=False)  # optional declarations, not family evidence
 
 
 def _bounded_json(value) -> str:
@@ -185,6 +186,15 @@ def select_one(db: sqlite3.Connection, sha256: str) -> dict[str, Any] | None:
         return None
     row = db.execute(f"SELECT * FROM {TABLE} WHERE sha256=?", (sha256,)).fetchone()
     return None if row is None else _decode(row)
+
+
+def select_for_output(db: sqlite3.Connection, sha256: str, size: int) -> tuple[dict[str, Any], ...]:
+    if not has_table(db):
+        return ()
+    rows = db.execute(
+        f"SELECT * FROM {TABLE} WHERE converted_sha256=? AND converted_size=? ORDER BY sha256", (sha256, size)
+    ).fetchall()
+    return tuple(_decode(row) for row in rows)
 
 
 def set_state(

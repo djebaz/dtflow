@@ -18,6 +18,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
+from dtflow.core.lora_metadata import civitai_model_page_url
 from dtflow.services import civitai
 from dtflow.services.lora_convert.registry import (
     MAX_PROVIDER_LABEL,
@@ -123,6 +124,15 @@ class GalleryCard:
     options: tuple[VersionOption, ...] = ()
     family_badges: tuple[tuple[str, bool], ...] = ()  # (display label, converter support), independent of card colour
     base_model_labels: tuple[str, ...] = ()  # Exact observed provider labels, including versions without files.
+    family_versions: tuple[tuple[str, int], ...] = ()  # Includes versions that cannot be downloaded in DTFlow.
+
+    def family_page(self, label: str) -> tuple[str | None, bool]:
+        """Prefer a unique downloadable version, otherwise use the known family versions."""
+        versions = {option.version.version_id for option in self.options if option.family == label}
+        if not versions:
+            versions = {version for family, version in self.family_versions if family == label}
+        version = next(iter(versions)) if len(versions) == 1 else None
+        return civitai_model_page_url(self.model_id, version, nsfw=bool(self.nsfw_label)), version is not None
 
     @property
     def key(self) -> tuple[int, int | None]:
@@ -180,6 +190,7 @@ def merge_cards(existing: GalleryCard, incoming: GalleryCard) -> GalleryCard:
         options=tuple(options.values()),
         families=tuple(dict.fromkeys((*existing.families, *incoming.families))),
         family_badges=tuple(dict.fromkeys((*existing.family_badges, *incoming.family_badges))),
+        family_versions=tuple(dict.fromkeys((*existing.family_versions, *incoming.family_versions))),
         base_model_labels=tuple(dict.fromkeys((*existing.base_model_labels, *incoming.base_model_labels))),
         tags=tuple(dict.fromkeys((*existing.tags, *incoming.tags)))[:24],
         trained_words=tuple(dict.fromkeys((*existing.trained_words, *incoming.trained_words)))[:16],
@@ -282,11 +293,9 @@ def _civitai_host(host: str | None) -> bool:
 
 def _cover(version: dict) -> tuple[str | None, int]:
     """First still image (a video cover falls back to the next still image): its address and level."""
-    for image in version.get("images") or []:
-        if isinstance(image, dict) and image.get("type") == "image":
-            level = image.get("nsfwLevel")
-            return thumbnail_url(image.get("url")), level if isinstance(level, int) and level > 0 else 1
-    return None, 1
+    image = civitai.first_still_image(version)
+    level = image.get("nsfwLevel")
+    return thumbnail_url(image.get("url")), level if type(level) is int and level > 0 else 1
 
 
 def _stat(stats, key: str) -> int | None:
@@ -313,6 +322,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
     options: list[VersionOption] = []
     families: list[str] = []
     badges: list[tuple[str, bool]] = []
+    family_versions: list[tuple[str, int]] = []
     family_keys: set[str] = set()
     raw_labels: list[str] = []
     selected = {family} if isinstance(family, str) else set(family or ())
@@ -344,6 +354,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
             else raw_label or "Unknown base"
         )
         badge = (label, candidate_spec is not None)
+        family_versions.append((label, candidate_id))
         if badge not in badges:
             badges.append(badge)
         if label not in families:
@@ -407,6 +418,7 @@ def _card(model: dict, family: str | tuple[str, ...] | None = None) -> GalleryCa
         problem=problem,
         options=tuple(options),
         family_badges=tuple(badges),
+        family_versions=tuple(dict.fromkeys(family_versions)),
         base_model_labels=tuple(raw_labels),
     )
 

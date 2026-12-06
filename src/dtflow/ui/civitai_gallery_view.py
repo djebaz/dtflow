@@ -13,19 +13,22 @@ from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QRect, QSize, Qt, Signal, QTimer
+from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QRect, QSize, Qt, Signal, QTimer, QUrl
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtGui import (
     QColor,
     QCursor,
+    QDesktopServices,
     QFont,
     QFontMetrics,
     QImage,
+    QKeySequence,
     QLinearGradient,
     QPainter,
     QPen,
     QPixmap,
     QPolygon,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -145,6 +148,24 @@ class CardDelegate(QStyledItemDelegate):
     def tag_at(cls, card: gallery.GalleryCard, rect: QRect, font: QFont, pos: QPoint) -> str | None:
         return next((tag for bounds, tag in cls.tag_rects(card, rect, font) if bounds.contains(pos)), None)
 
+    @staticmethod
+    def family_rects(card: gallery.GalleryCard, rect: QRect, font: QFont):
+        metrics = QFontMetrics(font)
+        badges = card.family_badges or tuple((label, True) for label in card.families)
+        for index, (family, supported) in enumerate(badges):
+            y = rect.top() + 6 + 21 * index
+            if y + 18 > rect.bottom() - 98:  # Keep links clear of the card's lower controls.
+                break
+            width = max(1, min(metrics.horizontalAdvance(family) + 28, rect.width() - 40))
+            yield QRect(rect.right() - 6 - width, y, width, 18), family, supported
+
+    @classmethod
+    def family_at(cls, card: gallery.GalleryCard, rect: QRect, font: QFont, pos: QPoint) -> str | None:
+        tiny = QFont(font)
+        tiny.setPointSizeF(max(7.0, font.pointSizeF() - 1))
+        tiny.setBold(True)
+        return next((label for bounds, label, _ in cls.family_rects(card, rect, tiny) if bounds.contains(pos)), None)
+
     def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
         card = index.data(CARD_ROLE)
         if (
@@ -224,12 +245,21 @@ class CardDelegate(QStyledItemDelegate):
         )
         # A model can have versions for different Civitai base models and converter families.
         painter.setFont(tiny)
-        y = rect.top() + 6
-        for family, supported in card.family_badges or tuple((label, True) for label in card.families):
+        for pill, family, supported in self.family_rects(card, rect, tiny):
             fill, border, text = (
                 (SELECTION, SELECTION_BORDER, SELECTION_TEXT) if supported else (ITEM_SURFACE, SECTION_BORDER, TEXT)
             )
-            y = self._chip(painter, family, rect, y, fill, border, text, right=True)
+            painter.setBrush(fill)
+            painter.setPen(QPen(border, 1))
+            painter.drawRoundedRect(pill, 3, 3)
+            painter.setPen(text)
+            label = pill.adjusted(6, 0, -18, 0)
+            painter.drawText(
+                label,
+                Qt.AlignmentFlag.AlignVCenter,
+                QFontMetrics(tiny).elidedText(family, Qt.TextElideMode.ElideRight, max(0, label.width())),
+            )
+            painter.drawText(pill.adjusted(pill.width() - 16, 0, -3, 0), Qt.AlignmentFlag.AlignCenter, "↗")
         # Top left: the checkbox, then the badges.
         box = self.check_rect(rect)
         painter.setPen(QPen(QColor("#909090"), 1))
@@ -392,7 +422,7 @@ class _Resized(QObject):
 
 
 class _CardActionFilter(QObject):
-    """Let tag and Download clicks win over the card's ordinary selection action."""
+    """Keep tag, link and Download actions separate from card selection."""
 
     def __init__(
         self,
@@ -405,6 +435,7 @@ class _CardActionFilter(QObject):
         self._view, self._delegate = view, delegate
         self._on_download, self._on_tag = on_download, on_tag
         self._pointing = False
+        self._pressed_link: str | None = None
 
     def _set_hover(self, target: tuple[int, str] | None, pointing: bool) -> None:
         """Repaint only when the hovered tag changes; keep the normal card cursor elsewhere."""
@@ -424,22 +455,47 @@ class _CardActionFilter(QObject):
             return False
         moving = event.type() == QEvent.Type.MouseMove
         tooltip = event.type() == QEvent.Type.ToolTip
-        click = event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton
-        if not (moving or tooltip or click):
+        button_event = (
+            event.type()
+            in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick)
+            and event.button() == Qt.MouseButton.LeftButton
+        )
+        if not (moving or tooltip or button_event):
             return False
         position = event.pos() if tooltip else event.position().toPoint()
         item = self._view.itemAt(position)
         card = item.data(CARD_ROLE) if item is not None else None
+        url, exact = None, False
+        if isinstance(card, gallery.GalleryCard):
+            rect = self._view.visualItemRect(item).adjusted(1, 1, -1, -1)
+            family = CardDelegate.family_at(card, rect, self._view.font(), position)
+            if family is not None:
+                url, exact = card.family_page(family)
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            pressed, self._pressed_link = self._pressed_link, None
+            if pressed and url == pressed:
+                QDesktopServices.openUrl(QUrl(url))
+            return pressed is not None
+        if button_event:
+            self._pressed_link = None
+            if url:
+                self._pressed_link = url if event.type() == QEvent.Type.MouseButtonPress else ""
+                return True
+            if event.type() != QEvent.Type.MouseButtonPress:
+                return False
         if not isinstance(card, gallery.GalleryCard):
             if moving:
                 self._set_hover(None, False)
             return False
-        rect = self._view.visualItemRect(item).adjusted(1, 1, -1, -1)
         tag = CardDelegate.tag_at(card, rect, self._view.font(), position)
         download = card.downloadable and CardDelegate.button_rect(rect).contains(position)
         if moving:
-            self._set_hover((card.model_id, tag) if tag is not None else None, tag is not None or download)
+            self._set_hover((card.model_id, tag) if tag is not None else None, bool(url) or tag is not None or download)
             return False
+        if tooltip and url:
+            action = "Open this version on Civitai" if exact else "Open the model page on Civitai"
+            QToolTip.showText(event.globalPos(), action, self._view.viewport())
+            return True
         if tag is not None:
             if tooltip:
                 QToolTip.showText(event.globalPos(), f"Add tag: {tag}", self._view.viewport())
@@ -590,7 +646,7 @@ class GalleryTab(QObject):
             WHEEL_STEP_PX
         )  # smaller wheel increments than Qt's card-sized automatic step
         view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        view.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         view.setMouseTracking(True)
         view.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self._delegate = CardDelegate(view, self._pixmaps, state_of)
@@ -599,6 +655,9 @@ class GalleryTab(QObject):
         view.setItemDelegate(self._delegate)
         self._card_action_filter = _CardActionFilter(view, self._delegate, self._download_card, self._add_tag)
         view.viewport().installEventFilter(self._card_action_filter)
+        self._family_page_shortcut = QShortcut(QKeySequence("Shift+F10"), view)
+        self._family_page_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._family_page_shortcut.activated.connect(self._show_family_pages)
         self._spinner = _SpinningRing(view.viewport())
         self._spinner.hide()
         self._resized = _Resized(self._fit, view)
@@ -1265,7 +1324,9 @@ class GalleryTab(QObject):
                 item = self._view.item(position)
             item.setData(CARD_ROLE, card)
             choice = "Download directly" if len(card.options) == 1 else "Choose download versions"
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{card.tooltip()}. {choice}.")
+            item.setData(
+                Qt.ItemDataRole.AccessibleTextRole, f"{card.tooltip()}. {choice}. Shift+F10 for Civitai links."
+            )
             item.setToolTip(card.tooltip())
         self._fit()
         self._load_visible_covers()
@@ -1514,6 +1575,25 @@ class GalleryTab(QObject):
             self._view.clearSelection()
 
     # ------------------------------------------------------------------------------------------ per-card dropdown
+    def _show_family_pages(self) -> None:
+        item = self._view.currentItem()
+        card = item.data(CARD_ROLE) if item is not None else None
+        if not isinstance(card, gallery.GalleryCard):
+            return
+        menu = QMenu(self._view)
+        for family in card.families:
+            url, exact = card.family_page(family)
+            if url:
+                label = "version" if exact else "model page"
+                menu.addAction(
+                    f"{family.replace('&', '&&')} — Open {label} on Civitai",
+                    lambda _checked=False, address=url: QDesktopServices.openUrl(QUrl(address)),
+                )
+        if not menu.isEmpty():
+            rect = self._view.visualItemRect(item)
+            menu.exec(self._view.viewport().mapToGlobal(rect.center()))
+        menu.deleteLater()
+
     def _download_card(self, card: gallery.GalleryCard) -> None:
         """Download a sole file directly; show a checkbox dropdown only when choices exist."""
         if len(card.options) == 1:

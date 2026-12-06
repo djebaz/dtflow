@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QFrame, QLabel, QTextBrowser, QToolButton, QToolTi
 from shiboken6 import isValid
 
 from dtflow.core.models import LoRASelection
+from dtflow.core.lora_metadata import display_record
 from dtflow.services.lora_convert.source_metadata import detail_model
 from dtflow.services.lora_naming import display_label
 from dtflow.ui.theme import load_tokens
@@ -33,6 +34,7 @@ class HintLibrary:
     def __init__(self):
         self.entries: list[dict] = []
         self.records: dict[tuple[str, int], dict] = {}
+        self.descriptions: dict[tuple[str, int], dict] = {}
 
     def _find(self, identifier: str):
         matches = [
@@ -62,7 +64,7 @@ class HintLibrary:
             return f'<span style="color:{color};font-weight:{weight}">{escape(value)}</span>'
 
         entry, saved = self._find(selection.identifier)
-        source = (entry or {}).get("source_metadata")
+        source = display_record(self.descriptions.get((entry.get("sha256"), entry.get("size"))) if entry else None)
         model = detail_model(source if isinstance(source, dict) else None)
         fields = source.get("fields", {}) if isinstance(source, dict) else {}
         trigger = _phrase(str(saved.get("trigger_words", ""))) if saved is not None else ""

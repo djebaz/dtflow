@@ -141,7 +141,7 @@ async def convert_downloaded(
     family = family_for_label(version.provider, version.base_model)
     words = default_trigger_words(version)
     # The row exists before conversion, so a kept source always has a durable record.
-    await register_source(
+    provider_metadata_retained = await register_source(
         state,
         civitai_record(
             version,
@@ -156,7 +156,14 @@ async def convert_downloaded(
     )
 
     if family is None:
-        return AcquiredLora("downloaded", version, None, downloaded, "Conversion unsupported", trigger_words=words)
+        return AcquiredLora(
+            "downloaded",
+            version,
+            None,
+            downloaded,
+            "Conversion unsupported",
+            trigger_words=words,
+        )
     await mark_downloaded(state, downloaded.sha256)
     if cancel is not None and cancel.is_set():
         raise ConversionCancelled("Conversion cancelled; downloaded file kept.")
@@ -170,7 +177,17 @@ async def convert_downloaded(
             level=logging.WARNING,
             data={"version_id": version.version_id, "family": family.key},
         )
-        return AcquiredLora("not_convertible", version, family, downloaded, reason, None, False, note, words)
+        return AcquiredLora(
+            "not_convertible",
+            version,
+            family,
+            downloaded,
+            reason,
+            None,
+            False,
+            note,
+            words,
+        )
 
     try:
         metadata = await _metadata(state, version, family, downloaded.display_name)
@@ -197,7 +214,16 @@ async def convert_downloaded(
         # Removal and rename share this lease. Keep the verified checkpoint in place until source cleanup finishes.
         async with resource_lease(state, f"content:{retained.sha256}:{retained.size}"):
             await settle(asyncio.to_thread(LoraStore(state).verify, retained))
-            deleted = await settle(finish_conversion(state, downloaded.sha256, retained.sha256, retained.path))
+            # Optional metadata failure preserves the source, not a misleading "not converted" lifecycle state.
+            deleted = await settle(
+                finish_conversion(
+                    state,
+                    downloaded.sha256,
+                    retained.sha256,
+                    retained.path,
+                    keep_source=not (prepared.source_metadata_retained and provider_metadata_retained),
+                )
+            )
     except (AssetsBusyError, ValidationError, OSError) as exc:
         deleted = False
         warnings.append(f"The downloaded .safetensors was kept: {exc}")
