@@ -815,7 +815,7 @@ def _enrich_download(
         return downloaded
     try:
         # Reuse the transfer client, including injected transports. Reused files may need a temporary client.
-        with (nullcontext(client) if client is not None else new_client()) as metadata_client:
+        with nullcontext(client) if client is not None else new_client() as metadata_client:
             detail = _fetch_json(
                 metadata_client,
                 f"{API_ROOT}/model-versions/{version.version_id}",
