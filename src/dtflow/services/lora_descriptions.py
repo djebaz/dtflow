@@ -29,8 +29,8 @@ async def migrate_descriptions_at_startup(state: Path) -> bool:
             return False
         entries = [] if legacy_complete else await asyncio.to_thread(LoraStore(state).descriptive_snapshot)
         await registry.open()
-        migrated, skipped = await registry.migrate_lora_descriptions(entries)
-        if migrated or skipped:
+        migrated, skipped, repartitioned = await registry.migrate_lora_descriptions(entries)
+        if migrated or skipped or repartitioned:
             diagnostic_event(
                 log,
                 "lora_metadata.migration_partial" if skipped else "lora_metadata.migration_committed",
@@ -38,10 +38,11 @@ async def migrate_descriptions_at_startup(state: Path) -> bool:
                 data={
                     "migrated": migrated,
                     "skipped": skipped,
+                    "repartitioned": repartitioned,
                     "elapsed_ms": round((time.monotonic() - started) * 1000),
                 },
             )
-        return bool(migrated)
+        return bool(migrated or repartitioned)
     except OPTIONAL_FAILURES:
         diagnostic_event(
             log,

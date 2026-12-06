@@ -884,7 +884,7 @@ class AssetRegistry:
                 return None
             return _record(row)
 
-    async def migrate_lora_descriptions(self, entries: list[dict]) -> tuple[int, int]:
+    async def migrate_lora_descriptions(self, entries: list[dict]) -> tuple[int, int, int]:
         """Atomically copy legacy output-associated metadata; never modify the caller's index or user fields."""
         return await self._run(self._write, _descriptive.migrate_legacy, entries)
 

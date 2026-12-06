@@ -190,7 +190,12 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
         previous = dict(old.get("tags", ()))
         previous.update(payload["tags"])
         payload["tags"] = list(previous.items())
-        payload = embedded(payload) or old
+        merged = embedded(payload) or old
+        # The limit may exclude newer observations, but must never evict a previously retained tag.
+        if set(dict(old.get("tags", ()))) <= set(dict(merged.get("tags", ()))):
+            payload = merged
+        else:
+            payload = old
     db.execute(
         "INSERT INTO lora_descriptive_records "
         "(record_id,kind,source_sha256,source_size,payload,descriptions_json,tags_json) "
@@ -203,12 +208,12 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
     return True
 
 
-def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
+def migrate_legacy(db, entries: list[dict]) -> tuple[int, int, int]:
     """Import once per version, with the completion marker in the caller's data transaction."""
     upgraded = ensure_tables(db)
     if migration_complete(db):
-        return upgraded, 0
-    migrated, skipped = upgraded, 0
+        return 0, 0, upgraded
+    migrated = skipped = 0
     for entry in entries:
         if entry.get("source_metadata") is None:
             continue
@@ -238,7 +243,7 @@ def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
                     inherit(db, sha, size, parent["sha256"], parent["size"])
     db.execute("CREATE TABLE IF NOT EXISTS lora_metadata_migrations (version INTEGER PRIMARY KEY)")
     db.execute("INSERT INTO lora_metadata_migrations VALUES (?)", (MIGRATION_VERSION,))
-    return migrated, skipped
+    return migrated, skipped, upgraded
 
 
 def inherit(db, sha256, size, parent_sha256, parent_size) -> None:
