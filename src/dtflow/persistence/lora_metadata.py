@@ -21,7 +21,7 @@ from dtflow.core.lora_metadata import (
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS lora_descriptive_records ("
     "record_id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_sha256 TEXT, source_size INTEGER, "
-    "payload TEXT NOT NULL, statistics_json TEXT, examples_json TEXT)",
+    "payload TEXT NOT NULL, statistics_json TEXT, examples_json TEXT, descriptions_json TEXT, tags_json TEXT)",
     "CREATE TABLE IF NOT EXISTS lora_descriptive_links ("
     "sha256 TEXT NOT NULL, size INTEGER NOT NULL, record_id TEXT NOT NULL "
     "REFERENCES lora_descriptive_records(record_id), PRIMARY KEY(sha256,size,record_id))",
@@ -58,11 +58,23 @@ def ensure_tables(db: sqlite3.Connection) -> None:
         for statement in SCHEMA:
             db.execute(statement)
         return
-    # Earlier draft builds created the five-column table. Upgrade only on an optional metadata writer.
+    # Upgrade intermediate draft databases only on an optional metadata writer.
     columns = {row[1] for row in db.execute("PRAGMA table_info(lora_descriptive_records)")}
-    for column in ("statistics_json", "examples_json"):
+    for column in ("statistics_json", "examples_json", "descriptions_json", "tags_json"):
         if column not in columns:
             db.execute(f"ALTER TABLE lora_descriptive_records ADD COLUMN {column} TEXT")
+    if not {"descriptions_json", "tags_json"} <= columns:
+        # This is a one-time transactional repartition, not a re-import of legacy JSON.
+        for row in db.execute(
+            "SELECT record_id,payload,descriptions_json,tags_json FROM lora_descriptive_records"
+        ):
+            payload = read_payload(row)
+            if not payload:
+                continue
+            db.execute(
+                "UPDATE lora_descriptive_records SET payload=?,descriptions_json=?,tags_json=? WHERE record_id=?",
+                (*encode_parts(payload), row["record_id"]),
+            )
 
 
 def available(db: sqlite3.Connection) -> bool:
@@ -79,6 +91,74 @@ def decode(value: str) -> dict:
     return result if isinstance(result, dict) else {}
 
 
+# These keys occur only in the bounded, normalized descriptive payload, not in arbitrary response objects.
+_DESCRIPTION_KEYS = {"modelspec.description", "model_description", "version_description", "description"}
+_TAG_KEYS = {"tags", "trigger_words", "trainedWords", "modelspec.trigger_phrase", "ss_class_tokens"}
+
+
+def split_fields(value: dict, keys: set[str]) -> tuple[dict, dict]:
+    """Partition selected fields without losing their original provenance or list position."""
+    main, extra = {}, {}
+    for key, item in value.items():
+        if key in keys:
+            extra[key] = item
+        elif isinstance(item, dict):
+            remainder, selected = split_fields(item, keys)
+            main[key] = remainder
+            if selected:
+                extra[key] = selected
+        elif key == "versions" and isinstance(item, list) and all(isinstance(v, dict) for v in item):
+            parts = [split_fields(v, keys) for v in item]
+            main[key] = [remainder for remainder, _ in parts]
+            if any(selected for _, selected in parts):
+                extra[key] = [selected for _, selected in parts]
+        else:
+            main[key] = item
+    return main, extra
+
+
+def join_fields(main: dict, extra: dict) -> dict:
+    """Reassemble two partitions of the same atomically stored record, not independent observations."""
+    result = dict(main)
+    for key, item in extra.items():
+        current = result.get(key)
+        if isinstance(item, dict) and isinstance(current, dict):
+            result[key] = join_fields(current, item)
+        elif (
+            key == "versions"
+            and isinstance(item, list)
+            and isinstance(current, list)
+            and len(item) == len(current)
+            and all(isinstance(v, dict) for v in (*item, *current))
+        ):
+            result[key] = [join_fields(left, right) for left, right in zip(current, item)]
+        else:
+            result[key] = item
+    return result
+
+
+def encode_parts(payload: dict) -> tuple[str, str | None, str | None]:
+    main, descriptions = split_fields(payload, _DESCRIPTION_KEYS)
+    main, tags = split_fields(main, _TAG_KEYS)
+    return encode(main), encode(descriptions) if descriptions else None, encode(tags) if tags else None
+
+
+def read_payload(row, *, include_descriptions: bool = True, include_tags: bool = True) -> dict:
+    """Read old combined records and new partitions through the same local projection."""
+    payload = decode(row["payload"])
+    if include_descriptions:
+        if "descriptions_json" in row.keys():
+            payload = join_fields(payload, decode(row["descriptions_json"]))
+    else:
+        payload, _ = split_fields(payload, _DESCRIPTION_KEYS)
+    if include_tags:
+        if "tags_json" in row.keys():
+            payload = join_fields(payload, decode(row["tags_json"]))
+    else:
+        payload, _ = split_fields(payload, _TAG_KEYS)
+    return payload
+
+
 def link(db: sqlite3.Connection, sha256: str, size: int, record_id: str) -> None:
     if not identity(sha256, size):
         raise ValueError("Invalid descriptive output identity.")
@@ -93,9 +173,11 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
         return False
     ensure_tables(db)
     key = f"embedded:{source_sha256}:{source_size}"
-    row = db.execute("SELECT payload FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
+    row = db.execute(
+        "SELECT payload,descriptions_json,tags_json FROM lora_descriptive_records WHERE record_id=?", (key,)
+    ).fetchone()
     if row:
-        old = embedded(decode(row["payload"])) or {"fields": {}, "tags": []}
+        old = embedded(read_payload(row)) or {"fields": {}, "tags": []}
         # Source bytes are immutable; a fuller extractor can enrich, never erase, their optional declarations.
         payload["fields"] = {**old.get("fields", {}), **payload["fields"]}
         previous = dict(old.get("tags", ()))
@@ -103,9 +185,11 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
         payload["tags"] = list(previous.items())
         payload = embedded(payload) or old
     db.execute(
-        "INSERT INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
-        "VALUES (?,?,?,?,?) ON CONFLICT(record_id) DO UPDATE SET payload=excluded.payload",
-        (key, "embedded", source_sha256, source_size, encode(payload)),
+        "INSERT INTO lora_descriptive_records "
+        "(record_id,kind,source_sha256,source_size,payload,descriptions_json,tags_json) "
+        "VALUES (?,?,?,?,?,?,?) ON CONFLICT(record_id) DO UPDATE SET "
+        "payload=excluded.payload,descriptions_json=excluded.descriptions_json,tags_json=excluded.tags_json",
+        (key, "embedded", source_sha256, source_size, *encode_parts(payload)),
     )
     link(db, sha256, size, key)
     link_source(db, source_sha256, source_size, sha256, size)
@@ -130,9 +214,10 @@ def migrate_legacy(db, entries: list[dict]) -> tuple[int, int]:
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         key = f"legacy:{sha}:{size}:{digest}"
         inserted = db.execute(
-            "INSERT OR IGNORE INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
-            "VALUES (?, 'legacy', NULL, NULL, ?)",
-            (key, encoded),
+            "INSERT OR IGNORE INTO lora_descriptive_records "
+            "(record_id,kind,source_sha256,source_size,payload,descriptions_json,tags_json) "
+            "VALUES (?, 'legacy', NULL, NULL, ?, ?, ?)",
+            (key, *encode_parts(payload)),
         ).rowcount
         link(db, sha, size, key)
         migrated += inserted
@@ -187,9 +272,11 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
         f"provider:{source_sha256}:{source_size}:"
         + hashlib.sha256(json.dumps(identity_fields, separators=(",", ":")).encode("utf-8")).hexdigest()
     )
-    row = db.execute("SELECT payload FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
+    row = db.execute(
+        "SELECT payload,descriptions_json,tags_json FROM lora_descriptive_records WHERE record_id=?", (key,)
+    ).fetchone()
     if row:
-        previous = provider(decode(row["payload"]))
+        previous = provider(read_payload(row))
         if previous.get("trigger_words") and not payload.get("trigger_words"):
             payload.pop("trigger_words_state", None)
         # Missing/empty observations never erase useful retained values. IDs scope the provider observation.
@@ -201,9 +288,11 @@ def retain_provider(db, source_sha256: str, source_size: int, value: dict, *, fi
             payload = previous
     payload.update(source_sha256=source_sha256, source_size=source_size)
     db.execute(
-        "INSERT INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
-        "VALUES (?, 'provider', ?, ?, ?) ON CONFLICT(record_id) DO UPDATE SET payload=excluded.payload",
-        (key, source_sha256, source_size, encode(payload)),
+        "INSERT INTO lora_descriptive_records "
+        "(record_id,kind,source_sha256,source_size,payload,descriptions_json,tags_json) "
+        "VALUES (?, 'provider', ?, ?, ?, ?, ?) ON CONFLICT(record_id) DO UPDATE SET "
+        "payload=excluded.payload,descriptions_json=excluded.descriptions_json,tags_json=excluded.tags_json",
+        (key, source_sha256, source_size, *encode_parts(payload)),
     )
     if statistics:
         row = db.execute("SELECT statistics_json FROM lora_descriptive_records WHERE record_id=?", (key,)).fetchone()
@@ -274,18 +363,22 @@ def select_training(db, contents: tuple[tuple[str, int], ...]) -> dict:
     result = {}
     if not contents or not available(db):
         return result
+    columns = {row[1] for row in db.execute("PRAGMA table_info(lora_descriptive_records)")}
+    fields = "l.sha256,l.size,r.kind,r.payload"
+    if "tags_json" in columns:
+        fields += ",r.tags_json"
     for offset in range(0, len(contents), 128):
         batch = contents[offset : offset + 128]
         placeholders = ",".join("(?,?)" for _ in batch)
         rows = db.execute(
-            "SELECT l.sha256,l.size,r.kind,r.payload FROM lora_descriptive_links l "
+            f"SELECT {fields} FROM lora_descriptive_links l "
             "JOIN lora_descriptive_records r USING(record_id) "
             f"WHERE (l.sha256,l.size) IN (VALUES {placeholders}) AND r.kind IN ('embedded','legacy') "
             "ORDER BY l.sha256,l.size,r.record_id",
             tuple(value for pair in batch for value in pair),
         )
         for row in rows:
-            if metadata := embedded(decode(row["payload"])):
+            if metadata := embedded(read_payload(row, include_descriptions=False)):
                 entry = result.setdefault((row["sha256"], row["size"]), {"embedded_sources": [], "legacy_outputs": []})
                 entry["embedded_sources" if row["kind"] == "embedded" else "legacy_outputs"].append(
                     {"metadata": metadata}
@@ -293,7 +386,15 @@ def select_training(db, contents: tuple[tuple[str, int], ...]) -> dict:
     return result
 
 
-def select(db, sha256: str, size: int, *, include_examples: bool = False) -> dict:
+def select(
+    db,
+    sha256: str,
+    size: int,
+    *,
+    include_examples: bool = False,
+    include_descriptions: bool = True,
+    include_tags: bool = True,
+) -> dict:
     result = {"embedded_sources": [], "legacy_outputs": [], "providers": [], "saved_trigger_words": ""}
     row = db.execute("SELECT trigger_words FROM lora_records WHERE sha256=? AND size=?", (sha256, size)).fetchone()
     if row:
@@ -303,6 +404,10 @@ def select(db, sha256: str, size: int, *, include_examples: bool = False) -> dic
         fields = "r.record_id,r.kind,r.source_sha256,r.source_size,r.payload"
         if "statistics_json" in columns:
             fields += ",r.statistics_json"
+        if include_descriptions and "descriptions_json" in columns:
+            fields += ",r.descriptions_json"
+        if include_tags and "tags_json" in columns:
+            fields += ",r.tags_json"
         if include_examples and "examples_json" in columns:
             fields += ",r.examples_json"
         rows = db.execute(
@@ -311,7 +416,7 @@ def select(db, sha256: str, size: int, *, include_examples: bool = False) -> dic
             (sha256, size),
         ).fetchall()
         for row in rows:
-            payload = decode(row["payload"])
+            payload = read_payload(row, include_descriptions=include_descriptions, include_tags=include_tags)
             if row["kind"] == "provider":
                 result["providers"].append(
                     provider(payload)
@@ -356,6 +461,8 @@ def select(db, sha256: str, size: int, *, include_examples: bool = False) -> dic
     }
     for source in sources:
         values = provider(source)
+        if not include_tags:
+            values, _ = split_fields(values, _TAG_KEYS)
         key = (source["sha256"], source["size"], *(values.get(k) for k in PROVIDER_ID))
         target = observations.setdefault(key, {"source_sha256": source["sha256"], "source_size": source["size"]})
         if target.get("trigger_words") and not values.get("trigger_words"):

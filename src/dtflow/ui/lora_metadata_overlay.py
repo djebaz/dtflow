@@ -149,7 +149,7 @@ class LoraMetadataOverlay(QObject):
         if not self.runner.closed:
             ticket = self._source_read = object()
             self.runner.submit(
-                descriptive_metadata(self.state_dir, *self._identity),
+                descriptive_metadata(self.state_dir, *self._identity, include_descriptions=False, include_tags=False),
                 lambda result, failure: self._show_civitai_links(ticket, result, failure),
             )
 

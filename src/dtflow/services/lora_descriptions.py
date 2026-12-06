@@ -74,12 +74,26 @@ async def retain_description(
         await registry.aclose()
 
 
-async def descriptive_metadata(state: Path, sha256: str, size: int, *, include_examples: bool = False) -> dict:
+async def descriptive_metadata(
+    state: Path,
+    sha256: str,
+    size: int,
+    *,
+    include_examples: bool = False,
+    include_descriptions: bool = True,
+    include_tags: bool = True,
+) -> dict:
     """One backend-neutral, read-only local lookup."""
     registry = AssetRegistry(state)
     try:
         await registry.open()
-        return await registry.descriptive_lora_metadata(sha256, size, include_examples=include_examples)
+        return await registry.descriptive_lora_metadata(
+            sha256,
+            size,
+            include_examples=include_examples,
+            include_descriptions=include_descriptions,
+            include_tags=include_tags,
+        )
     finally:
         await registry.aclose()
 

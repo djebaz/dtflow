@@ -911,7 +911,15 @@ class AssetRegistry:
 
         await self._run(self._write, action)
 
-    async def descriptive_lora_metadata(self, sha256: str, size: int, *, include_examples: bool = False) -> dict:
+    async def descriptive_lora_metadata(
+        self,
+        sha256: str,
+        size: int,
+        *,
+        include_examples: bool = False,
+        include_descriptions: bool = True,
+        include_tags: bool = True,
+    ) -> dict:
         """Backend-neutral local lookup, independent of source-file presence and provider access."""
 
         def read():
@@ -919,7 +927,14 @@ class AssetRegistry:
                 return {"embedded_sources": [], "legacy_outputs": [], "providers": [], "saved_trigger_words": ""}
             with closing(self._connect()) as db:
                 db.execute("BEGIN")
-                return _descriptive.select(db, sha256, size, include_examples=include_examples)
+                return _descriptive.select(
+                    db,
+                    sha256,
+                    size,
+                    include_examples=include_examples,
+                    include_descriptions=include_descriptions,
+                    include_tags=include_tags,
+                )
 
         return await self._run(read)
 
