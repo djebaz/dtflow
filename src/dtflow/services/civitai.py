@@ -498,19 +498,22 @@ def normalise(model: dict, version: dict, model_id: int, version_id: int, file_i
         ),
         {},
     )
-    details = merge_provider_observations(
-        capture_provider_details(model, nested, {}), capture_provider_details(model, version, chosen)
-    )
+    details = capture_provider_details(model, version, chosen)
+    if nested and nested is not version:
+        details = merge_provider_observations(capture_provider_details(model, nested, {}), details)
     if details:
         descriptive["details"] = details
     observed_at = datetime.now(timezone.utc).isoformat()
-    statistics = merge_provider_observations(
-        capture_provider_statistics(model, nested, observed_at),
-        capture_provider_statistics(model, version, observed_at),
-    )
+    statistics = capture_provider_statistics(model, version, observed_at)
+    if nested and nested is not version:
+        statistics = merge_provider_observations(
+            capture_provider_statistics(model, nested, observed_at), statistics
+        )
     if statistics:
         descriptive["statistics"] = statistics
-    examples = merge_provider_observations(capture_provider_examples(nested), capture_provider_examples(version))
+    examples = capture_provider_examples(version)
+    if nested and nested is not version:
+        examples = merge_provider_observations(capture_provider_examples(nested), examples)
     if examples:
         descriptive["examples"] = examples
     return CivitaiVersion(

@@ -175,8 +175,8 @@ def provider(value: object) -> dict:
                 permissions[key] = [part for part in item[:8] if text(part, 60) is not None]
         if permissions:
             out["license"] = permissions
-    details = provider_details(value.get("details"))
-    if details and len(encode({**out, "details": details}).encode("utf-8")) <= MAX_RECORD_BYTES:
+    budget = MAX_RECORD_BYTES - len(encode(out).encode("utf-8")) - 256
+    if details := provider_details(value.get("details"), budget=budget):
         out["details"] = details
     for key in ("tags", "trigger_words"):
         while len(encode(out).encode("utf-8")) > MAX_RECORD_BYTES and out.get(key):
@@ -303,7 +303,7 @@ def _related(value: object, project, limit: int = _MAX_RELATED) -> list[dict]:
     return [item for raw in value[:limit] if (item := project(raw))]
 
 
-def provider_details(value: object) -> dict:
+def provider_details(value: object, *, budget: int = MAX_RECORD_BYTES - 256) -> dict:
     """Validate supplemental model/version/file observations on capture and on read."""
     if not isinstance(value, dict):
         return {}
@@ -317,13 +317,26 @@ def provider_details(value: object) -> dict:
         ("model", model),
         ("version", _version_details(value.get("version"))),
         ("file", _file_details(value.get("file"))),
-        ("versions", _related(value.get("versions"), _version_details)),
-        ("files", _related(value.get("files"), _file_details)),
     ):
         if item:
             candidate = {**result, key: item}
-            if len(encode(candidate).encode("utf-8")) <= MAX_RECORD_BYTES:
+            if len(encode(candidate).encode("utf-8")) <= budget:
                 result = candidate
+    # Keep whole related records; one very large catalogue must not discard every sibling.
+    for key, project in (("files", _file_details), ("versions", _version_details)):
+        raw = value.get(key)
+        if not isinstance(raw, list):
+            continue
+        remaining = budget - len(encode({**result, key: []}).encode("utf-8"))
+        retained = []
+        for entry in raw[:_MAX_RELATED]:
+            if item := project(entry):
+                cost = len(encode(item).encode("utf-8")) + bool(retained)
+                if cost <= remaining:
+                    retained.append(item)
+                    remaining -= cost
+        if retained:
+            result[key] = retained
     return result
 
 

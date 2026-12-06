@@ -103,8 +103,8 @@ def retain_embedded(db, sha256, size, source_sha256, source_size, metadata) -> b
         payload["tags"] = list(previous.items())
         payload = embedded(payload) or old
     db.execute(
-        "INSERT INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) VALUES (?,?,?,?,?) ON CONFLICT(record_id) "
-        "DO UPDATE SET payload=excluded.payload",
+        "INSERT INTO lora_descriptive_records (record_id,kind,source_sha256,source_size,payload) "
+        "VALUES (?,?,?,?,?) ON CONFLICT(record_id) DO UPDATE SET payload=excluded.payload",
         (key, "embedded", source_sha256, source_size, encode(payload)),
     )
     link(db, sha256, size, key)
