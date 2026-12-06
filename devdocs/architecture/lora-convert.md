@@ -108,3 +108,5 @@ On 2026-11-12/13 the owner converted two real Krea 2 files on Windows, compared 
 
 The #403 source implementation is described above; static checks do not establish its runtime acceptance. Drag and drop and a `dtflow lora convert` subcommand remain optional ([#404](https://github.com/djebaz/dtflow/issues/404)). Descriptive safetensors metadata (#414) is implemented above, not deferred.
 
+
+- **Provider metadata (#668):** Explicit Civitai downloads collect a best-effort exact-version observation after verified acquisition when not already resolved. Optional retrieval failures leave download and Prepare outcomes unchanged. Public descriptions, tags, training/file declarations, statistics and example-generation metadata remain separate local observations in `assets.sqlite3`; there is no background refresh, new conversion authority or schema bump. See [the metadata contract](../plans/2026-12-06-lora-descriptive-metadata.md).
