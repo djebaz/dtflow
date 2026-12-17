@@ -55,8 +55,7 @@
   #results-content, #result-cases { display: grid; gap: .5rem; }
   #target-results { display: grid; gap: .7rem; min-width: 0; }
   .results-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: ${color.toolbar}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; }
-  #results-status, .card-context, .results-legend { color: ${color.secondary}; font-size: ${type.small}; }
-  .results-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  #results-status, .card-context { color: ${color.secondary}; font-size: ${type.small}; }
   .target-result { min-width: 0; background: ${color.surface}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; overflow-wrap: anywhere; }
   .target-result > header { background: ${color.sectionHeader}; border-bottom: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius} ${size.panelRadius} 0 0; padding: 6px 12px; }
   .card-body { padding: 8px 12px 12px; display: grid; gap: 6px; }
@@ -67,32 +66,24 @@
   .primary-action:active:not(:disabled) { background: ${color.accentPressed}; }
   .target-result details { border-top: 1px solid ${color.sectionBorder}; padding-top: 6px; font-size: ${type.small}; }
   .target-result summary { cursor: pointer; color: ${color.secondary}; }
-  .weight-scales { display: grid; grid-template-columns: minmax(9rem, 11rem) minmax(0, 1fr); align-items: center; column-gap: 8px; }
-  .scale-label.prompt, .band-axis.prompt { --criterion: ${color.ratingFidelitySplit}; --band: ${color.ratingFidelity5}; }
-  .scale-label.effect, .band-axis.effect { --criterion: ${color.ratingQualitySplit}; --band: ${color.ratingQuality4}; }
-  .scale-label { color: var(--criterion); }
-  .band-axis, .axis-labels, .matching-track { position: relative; margin-inline: 16px; min-width: 0; }
-  .band-axis { height: 34px; isolation: isolate; }
-  .band-axis.effect { margin-block-start: -6px; }
-  .criterion-band, .overlap-band { position: absolute; inset-block: 0; border-radius: ${size.radius}; }
-  .criterion-band { background: var(--band); opacity: .8; }
-  .overlap-band { background: color-mix(in srgb, var(--band) 65%, var(--criterion)); }
-  .criterion-band.point, .overlap-band.point { min-width: 10px; transform: translateX(-50%); }
-  .band-sample { position: absolute; bottom: 1px; min-width: 12px; text-align: center; transform: translateX(-50%); font-size: ${type.small}; color: var(--criterion); }
-  .band-sample.accepted { color: ${color.onAccent}; }
-  .band-sample.rejected { color: ${color.error}; }
-  .band-sample.uncertain { color: ${color.warning}; }
-  .band-sample:focus-visible { z-index: 1; }
-  .axis-labels { min-height: calc(20px * var(--lanes, 1)); margin-block-start: 8px; border-top: 1px solid ${color.secondary}; }
-  .axis-tick { position: absolute; top: 0; height: 5px; border-inline-start: 1px solid ${color.secondary}; }
-  .axis-number { position: absolute; top: calc(5px + 18px * var(--lane)); transform: translateX(-50%); font-size: ${type.small}; color: ${color.secondary}; font-variant-numeric: tabular-nums; white-space: nowrap; overflow-wrap: normal; }
-  .matching-label { color: ${color.selectionText}; }
-  .matching-track { min-height: 18px; }
-  .matching-bracket { position: absolute; bottom: 3px; height: 7px; border: 1px solid ${color.selectionText}; border-bottom: 0; }
-  .matching-bracket.point { min-width: 8px; transform: translateX(-50%); }
+  .weight-scales { --band-height: 34px; --band-overlap: 10px; --effect-top: calc(var(--band-height) - var(--band-overlap)); display: grid; grid-template-columns: minmax(6rem, 11rem) minmax(0, 1fr); column-gap: 8px; }
+  .scale-labels, .band-plot { position: relative; height: calc(var(--effect-top) + var(--band-height)); }
+  .scale-label { position: absolute; transform: translateY(-50%); line-height: 1.15; }
+  .scale-label.prompt { top: calc(var(--band-height) / 2); color: ${color.ratingFidelitySplit}; }
+  .scale-label.effect { top: calc(var(--effect-top) + var(--band-height) / 2); color: ${color.ratingQualitySplit}; }
+  .band-plot, .axis-labels { margin-inline: 16px; min-width: 0; }
+  .band-plot { isolation: isolate; }
+  .criterion-band, .overlap-band { position: absolute; height: var(--band-height); border-radius: ${size.radius}; }
+  .criterion-band.prompt { top: 0; background: ${color.ratingFidelity5}; }
+  .criterion-band.effect { top: var(--effect-top); background: ${color.ratingQuality4}; }
+  .overlap-band { top: var(--effect-top); height: var(--band-overlap); border-radius: 0; background: color-mix(in srgb, ${color.ratingFidelitySplit} 35%, ${color.ratingQuality5}); }
+  .criterion-band.point, .overlap-band.point { min-width: 10px; transform: translateX(-50%); border-radius: ${size.radiusSm}; }
+  .axis-labels { position: relative; grid-column: 2; min-height: 22px; margin-block-start: 10px; border-top: 1px solid ${color.secondary}; }
+  .axis-tick { position: absolute; top: -3px; height: 7px; border-inline-start: 1px solid ${color.secondary}; }
+  .axis-number { position: absolute; top: 5px; transform: translateX(-50%); font-size: ${type.small}; color: ${color.secondary}; font-variant-numeric: tabular-nums; white-space: nowrap; overflow-wrap: normal; }
   @media (max-width: 36rem) {
-    .weight-scales { grid-template-columns: minmax(0, 1fr); }
-    .band-axis.effect { margin-block-start: 0; }
+    .weight-scales { grid-template-columns: 6rem minmax(0, 1fr); }
+    .band-plot, .axis-labels { margin-inline: 12px; }
   }
   #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
   #refinement { flex: 1; min-height: 0; }
@@ -144,10 +135,6 @@
     <button id="refresh-results" type="button">Refresh</button>
   </div>
   <p id="results-status" role="status"></p>
-  <div class="results-legend" aria-label="Weight marker legend">
-    <span>✓ Accepted</span><span>× Rejected</span><span>? Uncertain or conflicting</span>
-    <span>○ Untested</span><span>– Not applicable</span>
-  </div>
   <div id="target-results"></div>
   <details id="results-details" hidden>
     <summary>Details</summary>
@@ -621,8 +608,6 @@
     act(item.check_pair ? {kind: "refresh", pair: item.check_pair} : {kind: "open"});
   }
 
-  const thresholdLabels = {effect: "Useful target LoRA effect", prompt: "Good enough prompt match"};
-  const gradeSymbol = {accepted: "✓", rejected: "×", uncertain: "?", untested: "○", "not applicable": "–"};
   const sweet = point => point.weight > 0 && point.effect === "accepted" && point.prompt === "accepted";
 
   function placeOnAxis(node, weight, min, max) {
@@ -655,48 +640,37 @@
     band.setAttribute("aria-hidden", "true");
   }
 
-  function ruler(grid, points, criterion, bands, overlap, min, max) {
-    add(grid, "h4", criterion === "prompt" ? "Prompt match" : "LoRA effect").className = "scale-label " + criterion;
-    const axis = add(grid, "div");
-    axis.className = "band-axis " + criterion;
-    axis.setAttribute("role", "group");
-    axis.setAttribute("aria-label", thresholdLabels[criterion]);
-    for (const span of bands) drawBand(axis, "criterion-band", span, min, max);
-    for (const span of overlap) drawBand(axis, "overlap-band", span, min, max);
-    for (const point of points) {
-      const grade = point[criterion];
-      if (grade === "untested" || grade === "not applicable") continue;
-      const marker = add(axis, "span", gradeSymbol[grade]);
-      marker.className = "band-sample " + grade;
-      marker.tabIndex = 0;
-      marker.title = point.weight + " · " + grade + (sweet(point) ? " · passed both" : "");
-      marker.setAttribute("aria-label", marker.title);
-      placeOnAxis(marker, point.weight, min, max);
-    }
-  }
-
   function testedAxis(grid, points, min, max) {
-    add(grid, "span", "Tested weight").className = "card-context";
     const ticks = add(grid, "div");
     ticks.className = "axis-labels";
-    const lanes = [];
+    ticks.setAttribute("role", "group");
+    ticks.setAttribute("aria-label", "Tested weights");
     for (const point of points) {
       if (![point.prompt, point.effect].some(grade => ["accepted", "rejected", "uncertain"].includes(grade))) continue;
-      const position = (point.weight - min) / (max - min);
-      let lane = lanes.findIndex(previous => position - previous >= .1);
-      if (lane < 0) lane = lanes.length;
-      lanes[lane] = position;
       const tick = add(ticks, "span");
       tick.className = "axis-tick";
       tick.setAttribute("aria-hidden", "true");
       placeOnAxis(tick, point.weight, min, max);
       const number = add(ticks, "span", String(point.weight));
       number.className = "axis-number";
-      number.style.setProperty("--lane", lane);
       placeOnAxis(number, point.weight, min, max);
     }
-    ticks.style.setProperty("--lanes", Math.max(1, lanes.length));
   }
+
+  function fitWeightLabels() {
+    for (const axis of targetResults.querySelectorAll(".axis-labels")) {
+      if (!axis.clientWidth) continue;
+      let right = -Infinity;
+      for (const label of axis.querySelectorAll(".axis-number")) {
+        const bounds = label.getBoundingClientRect();
+        // Keep the axis position and baseline; hide only an actual collision.
+        label.style.visibility = bounds.left < right ? "hidden" : "visible";
+        if (bounds.left >= right) right = bounds.right;
+      }
+    }
+  }
+  new ResizeObserver(fitWeightLabels).observe(targetResults);
+  document.fonts.ready.then(fitWeightLabels);
 
   function showTargets(targets, host = targetResults) {
     host.replaceChildren();
@@ -744,23 +718,24 @@
           if (start <= end) overlap.push([start, end]);
         }
       }
-      if (overlap.length) {
-        add(grid, "h4", overlap.some(([start, end]) => start < end) ? "Estimated sweet spot" : "Matching weight")
-          .className = "matching-label";
-        const track = add(grid, "div");
-        track.className = "matching-track";
-        track.setAttribute("role", "img");
-        track.setAttribute("aria-label", "Estimated overlap: " +
-          overlap.map(([start, end]) => start === end ? String(start) : start + " to " + end).join(", "));
-        for (const span of overlap) drawBand(track, "matching-bracket", span, min, max);
-      }
-      ruler(grid, points, "prompt", prompt, overlap, min, max);
-      ruler(grid, points, "effect", effect, overlap, min, max);
+      const labels = add(grid, "div");
+      labels.className = "scale-labels";
+      add(labels, "h4", "Prompt match").className = "scale-label prompt";
+      add(labels, "h4", "LoRA effect").className = "scale-label effect";
+      const plot = add(grid, "div");
+      plot.className = "band-plot";
+      plot.setAttribute("role", "img");
+      const describe = spans => spans.map(([start, end]) => start === end ? String(start) : start + " to " + end).join(", ");
+      plot.setAttribute("aria-label", "Prompt match: " + (describe(prompt) || "none") +
+        ". LoRA effect: " + (describe(effect) || "none") +
+        ". Estimated overlap: " + (describe(overlap) || "none") + ". Only axis marks were tested.");
+      for (const span of prompt) drawBand(plot, "criterion-band prompt", span, min, max);
+      for (const span of effect) drawBand(plot, "criterion-band effect", span, min, max);
+      for (const span of overlap) drawBand(plot, "overlap-band", span, min, max);
       testedAxis(grid, points, min, max);
       const removed = item.points.find(point => point.weight === null);
       if (removed) add(body, "p", "Removed (not zero) · Prompt: " + removed.prompt +
         " · Target effect: not applicable").className = "card-context";
-      if (overlap.length) add(body, "p", "Bands estimate between samples. Ticks show tested weights; intermediate weights were not tested.").className = "card-context";
       const details = add(body, "details");
       add(details, "summary", "Details");
       labeled(details, "LoRA identifier", item.target);
@@ -773,6 +748,7 @@
       labeled(details, "Recorded settings", JSON.stringify(item.settings));
       labeled(details, "Saved threshold judgments", JSON.stringify(item.judgments));
     }
+    requestAnimationFrame(fitWeightLabels);
   }
 
   function showResults(result) {
