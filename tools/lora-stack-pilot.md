@@ -37,10 +37,10 @@ Use `-r` or `--ignore-history` to start a fresh pass without applying prior vote
 
 ## Voting
 
-Review one case at a time. On desktop, the uncropped images fill the space between the compact shared context and the voting controls. Smaller windows and higher zoom can scroll. Use **Full prompt** to read the shared effective prompt in a separate scrollable panel, or click an image to inspect it at native size. Neither opens the settings. A companion at zero weight throughout the case is marked inactive; judge only effects you recognize from active companions. Target weights, which image has the target disabled or removed, and per-image settings stay hidden until explicit reveal. There are exactly two questions:
+Review one case at a time. The fixed-height context strip sits immediately above the uncropped images; smaller windows and higher zoom can scroll. Click an image to inspect it at native size. The shared prompt and active companion names do not reveal settings. Target weights, which image has the target disabled or removed, and per-image settings stay hidden until explicit reveal. There are exactly two questions:
 
-1. **Which image best follows the prompt?** Judge how well the image follows the prompt, not whether you would keep it.
-2. **Which image best preserves the intended effects of the other LoRAs?** Judge those effects independently of prompt fidelity. The answers are not combined into a score.
+1. **Which image best follows the prompt?** The strip shows the shared effective prompt. Use **Full prompt** to read it in a separate scrollable panel. Judge how well the image follows the prompt, not whether you would keep it.
+2. **Which image best preserves the intended effects of the other LoRAs?** The strip shows only active companion names, excluding the tested LoRA and zero-weight companions. Scroll the strip if a name doesn't fit. Choose **Cannot tell** if no companions are active or you can't judge their effects; the gallery never answers for you. The answers are not combined into a score.
 
 Use the keyboard or the matching buttons. Each answer or explicit skip advances the review. Shortcuts are off while typing a note or inspecting an image.
 

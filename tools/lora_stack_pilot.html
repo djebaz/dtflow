@@ -16,9 +16,13 @@
   .case { display: flex; flex-direction: column; height: 100%; gap: .5rem; }
   .context, .voting { flex: none; display: grid; gap: .35rem; }
   .context { overflow-wrap: anywhere; }
-  .prompt { display: flex; align-items: center; gap: .5rem; }
-  .prompt-preview { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .prompt button { flex: none; }
+  .question-context { flex: none; height: 3.75rem; padding: .25rem .5rem; background: #222630; border-radius: .35rem; display: flex; align-items: center; gap: .5rem; line-height: 1.25; overflow: auto; }
+  .prompt-preview { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  .question-context button { flex: none; }
+  .companion-label { flex: none; padding: .2rem .45rem; border: 1px solid #687995; border-radius: .3rem; background: #303b50; }
+  .review { min-height: 8rem; align-content: start; }
+  .answer-history { min-height: 2rem; display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .8rem; }
+  .pending-answer { min-height: 1.25em; }
   .images { flex: 1 0 10rem; min-height: 10rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: .5rem; }
   .image { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
   .image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
@@ -37,7 +41,6 @@
     main { flex: none; }
     .case { height: auto; }
     .images { flex: none; height: max(10rem, 42dvh); }
-    .prompt { flex-wrap: wrap; }
   }
 </style>
 <header>
@@ -167,24 +170,15 @@
     }
 
     const prompt = item.prompt || "(empty prompt)";
-    const promptRow = add(context, "div");
-    promptRow.className = "prompt";
-    const previewText = add(promptRow, "p");
-    previewText.className = "prompt-preview";
-    add(previewText, "strong", "Effective prompt: ");
-    previewText.append(prompt);
-    add(promptRow, "button", "Full prompt").onclick = () => {
-      promptDialog.querySelector("pre").textContent = prompt;
-      promptDialog.showModal();
-      promptDialog.scrollTop = 0;
-    };
     const targetLine = add(context, "p");
     add(targetLine, "strong", "LoRA being tested: ");
     targetLine.append(item.target);
     // Matching already guarantees that only the target entry can differ.
-    const companionLine = add(context, "p");
-    add(companionLine, "strong", "Companion LoRAs: ");
-    companionLine.append(item.companions.map(([name, inactive]) => inactive ? name + " (inactive)" : name).join(" · "));
+    const activeCompanions = item.companions.filter(([name, inactive]) => name !== item.target && !inactive);
+    const questionContext = add(section, "div");
+    questionContext.className = "question-context";
+    questionContext.setAttribute("role", "region");
+    questionContext.setAttribute("aria-label", "Question context");
     const strip = add(section, "div");
     strip.className = "images";
     for (const image of item.images) {
@@ -209,7 +203,7 @@
     const voting = add(section, "footer");
     voting.className = "voting";
     const review = add(voting, "div");
-    review.className = "voting";
+    review.className = "voting review";
     const tools = add(voting, "div");
     tools.className = "note-row";
     const label = add(tools, "label", "Optional note");
@@ -259,36 +253,58 @@
 
     function showQuestion(active, focusQuestion = false) {
       shortcuts.clear();
+      questionContext.replaceChildren();
+      questionContext.removeAttribute("tabindex");
+      questionContext.scrollLeft = questionContext.scrollTop = 0;
+      if (active === 0) {
+        const previewText = add(questionContext, "p");
+        previewText.className = "prompt-preview";
+        add(previewText, "strong", "Effective prompt: ");
+        previewText.append(prompt);
+        add(questionContext, "button", "Full prompt").onclick = () => {
+          promptDialog.querySelector("pre").textContent = prompt;
+          promptDialog.showModal();
+          promptDialog.scrollTop = 0;
+        };
+      } else if (active === 1 && activeCompanions.length) {
+        questionContext.tabIndex = 0;
+        for (const [name] of activeCompanions) {
+          add(questionContext, "strong", name).className = "companion-label";
+        }
+      } else {
+        add(questionContext, "p", active === 1 ? "No active companion LoRAs. Choose Cannot tell if you can't judge their effects." : "Use Edit answer to revisit either question.");
+      }
       review.replaceChildren();
       next.disabled = unanswered() !== -1;
+      const history = add(review, "div");
+      history.className = "answer-history";
       for (const [questionIndex, [key, wording]] of questions.entries()) {
         if (questionIndex !== active) {
           if (state.answers[key].choice !== null) {
-            const summary = add(review, "div", (questionIndex === 0 ? "Prompt fidelity: " : "Companion effects: ") + captions.get(state.answers[key].choice));
+            const summary = add(history, "div", (questionIndex === 0 ? "Prompt fidelity: " : "Companion effects: ") + captions.get(state.answers[key].choice));
             summary.className = "answer-summary";
             const edit = add(summary, "button", "Edit answer");
             edit.setAttribute("aria-label", "Edit answer: " + wording);
             edit.onclick = () => { if (!busy && !pendingRetry) showQuestion(questionIndex, true); };
           }
-          continue;
         }
-        const heading = add(review, "h3", "Question " + (questionIndex + 1) + ": " + wording);
+      }
+      if (active !== -1) {
+        const [key, wording] = questions[active];
+        if (state.answers[key].choice !== null) {
+          add(history, "span", "Current answer: " + captions.get(state.answers[key].choice));
+        }
+        const heading = add(review, "h3", "Question " + (active + 1) + ": " + wording);
         heading.tabIndex = -1;
         if (focusQuestion) heading.focus({preventScroll: true});
-        if (state.answers[key].choice !== null) {
-          add(review, "p", "Current answer: " + captions.get(state.answers[key].choice));
-        }
-        if (key === "prompt_fidelity") {
-          add(review, "p", "None fit: no image follows the prompt well enough.");
-        } else {
-          add(review, "p", "Judge active companions only. Choose Cannot tell if you don't recognize their effects.");
-        }
         const options = add(review, "div");
         options.className = "choices";
         const optionsForQuestion = key === "prompt_fidelity" ? [...choices, noneFit] : choices;
         const pending = add(review, "p");
+        pending.className = "pending-answer";
         for (const [shortcut, value, caption] of optionsForQuestion) {
           const button = add(options, "button", shortcut + " — " + caption);
+          if (value === "none_fit") button.title = "No image follows the prompt well enough.";
           const answer = () => {
             if (busy || pendingRetry) return;
             pending.textContent = "Selected: " + caption + " (waiting for save)";
