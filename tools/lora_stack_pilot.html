@@ -248,7 +248,8 @@
       ["T", "tie", "Tie"], ["U", "cannot_tell", "Cannot tell"], ["S", "skip", "Skip"],
     ];
     const noneFit = ["N", "none_fit", "None fit"];
-    const captions = new Map([...choices, noneFit].map(([, value, caption]) => [value, caption]));
+    const noneVisible = ["N", "none_visible", "None visible"];
+    const captions = new Map([...choices, noneFit, noneVisible].map(([, value, caption]) => [value, caption]));
     const unanswered = () => questions.findIndex(([key]) => state.answers[key].choice === null);
 
     function showQuestion(active, focusQuestion = false) {
@@ -299,12 +300,15 @@
         if (focusQuestion) heading.focus({preventScroll: true});
         const options = add(review, "div");
         options.className = "choices";
-        const optionsForQuestion = key === "prompt_fidelity" ? [...choices, noneFit] : choices;
+        const optionsForQuestion = [...choices];
+        if (key === "prompt_fidelity") optionsForQuestion.push(noneFit);
+        else if (activeCompanions.length) optionsForQuestion.push(noneVisible);
         const pending = add(review, "p");
         pending.className = "pending-answer";
         for (const [shortcut, value, caption] of optionsForQuestion) {
           const button = add(options, "button", shortcut + " — " + caption);
           if (value === "none_fit") button.title = "No image follows the prompt well enough.";
+          if (value === "none_visible") button.title = "You know the intended companion effects, but no image shows them well enough.";
           const answer = () => {
             if (busy || pendingRetry) return;
             pending.textContent = "Selected: " + caption + " (waiting for save)";

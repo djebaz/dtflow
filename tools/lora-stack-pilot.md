@@ -47,12 +47,13 @@ Use the keyboard or the matching buttons. Each answer or explicit skip advances 
 - **A/B/C:** Choose one of the displayed images for the current question.
 - **T — Tie:** Two or more images are equally best for the current question.
 - **N — None fit (fidelity only):** No image follows the prompt well enough, even if one is closer than the others.
+- **N — None visible (companion effects only, with at least one active companion):** You know what effects to look for, but none of the displayed images shows them well enough. This is a judgment, not a tie, uncertainty, or a skip.
 - **U — Cannot tell:** You cannot make the comparison, for example because you don't know the intended effects of the other LoRAs.
 - **S — Skip:** Leave this question unjudged and move on; this is recorded as an explicit skip.
 
 Use **Previous** to revisit a case and **Edit answer** to change one vote without changing the other. The gallery preserves saved notes, image order, and reveal state. You can close the page or stop the server after a save completes without a separate save or export step. DTFlow ratings are never updated.
 
-Vote export schema **2** records the target LoRA identifier and maps each displayed label to its output ID and recorded target weight. Zero weight is `target_weight: 0` with `target_removed: false`; an omitted target is `target_weight: null` with `target_removed: true`. An untouched answer has `choice: null` and `revealed_before_vote: null`, distinct from an explicit `"skip"`. Schema 1's `keep` answers are preference votes, not `prompt_fidelity` votes; the gallery does not import or convert older exports.
+Vote export schema **2** records the target LoRA identifier and maps each displayed label to its output ID and recorded target weight. Zero weight is `target_weight: 0` with `target_removed: false`; an omitted target is `target_weight: null` with `target_removed: true`. An untouched answer has `choice: null` and `revealed_before_vote: null`, distinct from an explicit `"skip"`. **None visible** is stored as `"none_visible"` under `other_loras`; **None fit** remains `"none_fit"` under `prompt_fidelity`. Existing schema-2 exports remain readable without conversion. Schema 1's `keep` answers are preference votes, not `prompt_fidelity` votes; the gallery does not import or convert older exports.
 
 The gallery and review database are private review material. The database holds case and output IDs, target weights (including zero versus removal), shuffled labels, notes, and answer-time reveal flags. It doesn't copy prompts or output paths into vote records. Notes are saved as entered, so don't paste private prompts or paths into them. Selected images are served in place, not copied. Use the printed loopback URL, not a hosted preview.
 

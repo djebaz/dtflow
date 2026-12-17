@@ -333,7 +333,7 @@ VOTE_STEM = "dtflow-lora-pilot-votes"
 VOTE_NAME = re.compile(rf"{VOTE_STEM}(?:-[a-z0-9-]+)?(?: ?\([0-9]+\))*\.json", re.IGNORECASE)
 VOTE_CHOICES = {
     "prompt_fidelity": {"tie", "none_fit", "cannot_tell", "skip"},
-    "other_loras": {"tie", "cannot_tell", "skip"},
+    "other_loras": {"tie", "none_visible", "cannot_tell", "skip"},
 }
 
 
@@ -640,6 +640,11 @@ def new_record(identity, case):
     }
 
 
+def case_companions(case):
+    target, variants = case
+    return [[item.name, item.weight == 0] for item in variants[0][1].stack if item.name != target]
+
+
 def case_view(case, record, revision, index, total, images):
     target, variants = case
     baseline = variants[0][1]
@@ -675,7 +680,7 @@ def case_view(case, record, revision, index, total, images):
             "id": record["case_id"],
             "target": target,
             "prompt": baseline.settings["request"]["prompt"],
-            "companions": [[item.name, item.weight == 0] for item in baseline.stack if item.name != target],
+            "companions": case_companions(case),
             "images": previews,
         },
         "state": {
@@ -766,6 +771,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         or choice not in (record["display_to_output"].keys() | VOTE_CHOICES[question])
                     ):
                         raise ValueError("Invalid answer for this question.")
+                    if choice == "none_visible" and not any(
+                        not inactive for _, inactive in case_companions(cases[identity])
+                    ):
+                        raise ValueError("None visible requires an active companion LoRA.")
                     record["answers"][question] = {"choice": choice, "revealed_before_vote": record["revealed"]}
                 elif action["kind"] == "reveal":
                     record["revealed"] = True
