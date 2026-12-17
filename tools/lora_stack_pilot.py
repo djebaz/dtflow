@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import uuid
 
 
 FIELD_MAP = {
@@ -223,16 +224,90 @@ def comparisons(rows, target):
             yield name, chosen
 
 
-def select_cases(cases, limit):
-    unique = {}
-    for target, variants in cases:
-        # A removal can be compatible with more than one historical target position.
-        identities = tuple(sorted(row.identity for _, row in variants))
-        unique.setdefault((target, identities), (target, variants))
+VOTE_STEM = "dtflow-lora-pilot-votes"
+VOTE_NAME = re.compile(rf"{VOTE_STEM}(?:-[a-z0-9-]+)?(?: ?\([0-9]+\))*\.json", re.IGNORECASE)
+VOTE_CHOICES = {
+    "prompt_fidelity": {"tie", "none_fit", "cannot_tell", "skip"},
+    "other_loras": {"tie", "cannot_tell", "skip"},
+}
 
+
+def stable_case_id(target, output_ids):
+    identity = canonical([target, sorted(output_ids)])
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+
+
+def case_id(case):
+    target, variants = case
+    return stable_case_id(target, (row.identity for _, row in variants))
+
+
+def read_votes(path):
+    """Validate a schema-2 export before using its case identities or answers."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("expected a local regular file")
+        data = json.loads(local_path(path).read_text(encoding="utf-8-sig"))
+        if type(data["schema_version"]) is not int or data["schema_version"] != 2:
+            raise ValueError("expected vote schema 2")
+        if not isinstance(data["cases"], list) or not data["cases"]:
+            raise ValueError("expected a non-empty case list")
+        seen, reviewed = set(), set()
+        for item in data["cases"]:
+            target, identity = item["target_lora"], item["case_id"]
+            if not isinstance(target, str) or not target or identity in seen:
+                raise ValueError("missing target or duplicate case ID")
+            labels = item["display_to_output"]
+            if not isinstance(labels, dict) or set(labels) not in ({"A", "B"}, {"A", "B", "C"}):
+                raise ValueError("invalid display labels")
+            output_ids = set()
+            for entry in labels.values():
+                output, weight, removed = entry["output_id"], entry["target_weight"], entry["target_removed"]
+                if not isinstance(output, str) or not output or output in output_ids:
+                    raise ValueError("invalid or duplicate output ID")
+                if type(removed) is not bool or removed != (weight is None):
+                    raise ValueError("invalid removal status")
+                if not removed and (type(weight) not in (int, float) or not math.isfinite(weight) or weight < 0):
+                    raise ValueError("invalid target weight")
+                output_ids.add(output)
+            if identity != stable_case_id(target, output_ids):
+                raise ValueError("case ID does not match target and output IDs")
+            answers = item["answers"]
+            if not isinstance(answers, dict) or answers.keys() != VOTE_CHOICES.keys():
+                raise ValueError("invalid question set")
+            for key, answer in answers.items():
+                choice, revealed = answer["choice"], answer["revealed_before_vote"]
+                if choice is None:
+                    if revealed is not None:
+                        raise ValueError("unanswered question has a reveal flag")
+                elif choice not in (labels.keys() | VOTE_CHOICES[key]) or type(revealed) is not bool:
+                    raise ValueError("invalid choice or reveal flag")
+            if not isinstance(item.get("note", ""), str):
+                raise ValueError("invalid note")
+            seen.add(identity)
+            if all(answer["choice"] is not None for answer in answers.values()):
+                reviewed.add(identity)
+        return reviewed
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        # Malformed JSON or values may contain private text; report only known-safe details.
+        reason = str(exc) if type(exc) is ValueError else "unreadable file or invalid vote structure"
+        raise ValueError(f"{path.name}: {reason}") from None
+
+
+def reviewed_cases(directory):
+    reviewed = set()
+    if directory.exists():
+        for path in sorted(directory.iterdir()):
+            if VOTE_NAME.fullmatch(path.name):
+                reviewed.update(read_votes(path))
+    return reviewed
+
+
+def select_cases(cases, limit):
     candidates = []
-    for (target, identities), case in unique.items():
-        variants = case[1]
+    for case in cases:
+        target, variants = case
+        identities = tuple(sorted(row.identity for _, row in variants))
         baseline = variants[0][1]
         request = baseline.settings["request"]
         prompt = request["prompt"], request["negative_prompt"]
@@ -274,10 +349,10 @@ def select_cases(cases, limit):
         seen_seeds.add(seed)
         seen_prompts.add(prompt)
         seen_stacks.add(companions)
-    return selected, len(unique)
+    return selected
 
 
-def require_ignored_gallery(destination):
+def require_ignored_output(destination):
     checkout = next((p for p in destination.parents if (p / ".git").exists()), None)
     if checkout is None:
         return
@@ -297,7 +372,7 @@ def require_ignored_gallery(destination):
         env=env, capture_output=True, check=False,
     )
     if tracked.stdout or ignored.returncode != 0:
-        raise ValueError("Gallery paths inside a Git checkout must be ignored and untracked.")
+        raise ValueError(f"{destination.name}: output paths inside a Git checkout must be ignored and untracked.")
 
 
 def gallery_destination(output_dir, state):
@@ -316,19 +391,18 @@ def gallery_destination(output_dir, state):
     if destination.exists() and (not destination.is_file() or destination.stat().st_nlink != 1):
         raise ValueError("The gallery file must be a regular file with no other hard links.")
     for path in {requested / "index.html", destination}:
-        require_ignored_gallery(path)
+        require_ignored_output(path)
     return destination
 
 
 def gallery(cases, destination):
     payload = []
     for target, variants in cases:
-        identity = canonical([target, sorted(row.identity for _, row in variants)])
         shuffled = list(variants)
         random.SystemRandom().shuffle(shuffled)
         payload.append(
             {
-                "id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20],
+                "id": case_id((target, variants)),
                 "target": target,
                 "settings": variants[0][1].settings,
                 "images": [
@@ -345,7 +419,16 @@ def gallery(cases, destination):
             }
         )
     # Prevent prompt text from terminating the inert JSON script element.
-    data = canonical(payload).replace("<", "\\u003c")
+    vote_name = f"{VOTE_STEM}-{uuid.uuid4().hex}.json"
+    vote_path = destination.with_name(vote_name)
+    require_ignored_output(vote_path)
+    data = canonical(
+        {
+            "cases": payload,
+            "vote_filename": vote_name,
+            "vote_directory": str(destination.parent),
+        }
+    ).replace("<", "\\u003c")
     template = Path(__file__).with_name("lora_stack_pilot.html").read_text(encoding="utf-8")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(template.replace("<!-- CASE_DATA -->", data), encoding="utf-8", newline="\n")
@@ -360,6 +443,12 @@ def main():
     parser.add_argument("--target", help="exact LoRA identifier (case-insensitive)")
     parser.add_argument("--limit", type=int, default=5, choices=range(1, 21), metavar="1–20")
     parser.add_argument(
+        "-r",
+        "--ignore-history",
+        action="store_true",
+        help="do not read local vote exports; allow previously reviewed cases",
+    )
+    parser.add_argument(
         "-o",
         "--output-dir",
         type=Path,
@@ -372,7 +461,20 @@ def main():
     try:
         state = local_path(args.state)
         destination = gallery_destination(args.output_dir, state)
-        selected, total = select_cases(comparisons(outputs(state, counts), args.target), args.limit)
+        reviewed = set() if args.ignore_history else reviewed_cases(destination.parent)
+        unique = {}
+        for case in comparisons(outputs(state, counts), args.target):
+            unique.setdefault(case_id(case), case)
+        excluded = reviewed.intersection(unique)
+        total = len(unique)
+        if args.ignore_history:
+            print("Vote history ignored; excluded 0 reviewed cases.")
+        else:
+            print(f"Excluded {len(excluded)} reviewed cases.")
+        if total and len(excluded) == total:
+            print("All eligible cases have been reviewed; no gallery written.")
+            return 0
+        selected = select_cases((case for identity, case in unique.items() if identity not in reviewed), args.limit)
         print(
             f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
             f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "

@@ -9,6 +9,7 @@
   body { color-scheme: dark; background: #17191e; color: #eceef2; font: 1rem system-ui; margin: 0 auto; padding: .5rem 1rem; height: 100dvh; max-width: 110rem; display: flex; flex-direction: column; gap: .5rem; }
   header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
   header { justify-content: space-between; }
+  #save-location { overflow-wrap: anywhere; font-size: .9rem; }
   h1, h2, h3 { font-size: 1.05rem; margin: 0; }
   p, pre { margin: 0; }
   main { flex: 1; min-height: 0; }
@@ -48,6 +49,7 @@
     <span id="status" role="status"></span>
   </nav>
 </header>
+<p id="save-location"></p>
 <main></main>
 <dialog id="image-dialog" aria-label="Full-size image inspection">
   <button type="button" autofocus>Close full-size image</button>
@@ -64,7 +66,10 @@
 <script type="application/json" id="cases"><!-- CASE_DATA --></script>
 <script>
   "use strict";
-  const cases = JSON.parse(document.querySelector("#cases").textContent);
+  const {cases, vote_filename: voteFilename, vote_directory: voteDirectory} =
+    JSON.parse(document.querySelector("#cases").textContent);
+  document.querySelector("#save-location").textContent =
+    "Save votes next to index.html in " + voteDirectory + ". If your browser saves elsewhere, move the JSON here.";
   const dialog = document.querySelector("#image-dialog");
   const promptDialog = document.querySelector("#prompt-dialog");
   const settingsDialog = document.querySelector("#settings-dialog");
@@ -267,10 +272,10 @@
     const url = URL.createObjectURL(new Blob([contents + "\n"], {type: "application/json"}));
     const link = add(document.body, "a");
     link.href = url;
-    link.download = "dtflow-lora-pilot-votes.json";
+    link.download = voteFilename;
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    document.querySelector("#status").textContent = "Download requested. Check your browser’s downloads.";
+    document.querySelector("#status").textContent = "Download requested: " + voteFilename;
   };
 </script>

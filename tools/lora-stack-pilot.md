@@ -8,7 +8,17 @@ python tools/lora_stack_pilot.py --limit 5
 
 The tool uses only the Python standard library, plus Git to check paths inside a checkout. Run it from the directory containing `.dtflow`, or supply `--state`. Use `--target` with the full LoRA identifier to narrow the results. Open `./tmp/lora-stack-pilot/index.html` directly in a local browser. The default is relative to the invocation directory; use `-o DIR` or `--output-dir DIR` to change it.
 
-The tool creates missing directories and writes directly to `DIR/index.html`. It can replace that file on a rerun but does not touch other files or votes. If no cases qualify, it writes nothing and leaves any previous gallery in place. The output must be outside `.dtflow` and the selected state directory. Inside a Git checkout, `index.html` must be ignored and untracked (the default `tmp/` path is already ignored in DTFlow).
+The tool creates missing directories and writes directly to `DIR/index.html`. It can replace that file on a rerun but does not touch other files or votes. If no cases qualify, or all eligible cases have been reviewed, it writes nothing and leaves any previous gallery in place. The output must be outside `.dtflow` and the selected state directory. Inside a Git checkout, both `index.html` and the suggested vote file must be ignored and untracked (the default `tmp/` path is already ignored in DTFlow).
+
+## Local history
+
+Each generated review session suggests a unique `dtflow-lora-pilot-votes-<session-id>.json` filename. Save it next to `index.html` in the directory shown in the gallery, or move it there if your browser downloads it elsewhere. The page cannot set the browser's download directory. Keep both files local and don't replace an earlier export.
+
+On the next run, the tool reads schema-2 pilot vote exports beside `index.html`, including `dtflow-lora-pilot-votes.json` and browser-numbered copies. It excludes cases by stable case ID before applying the diversified selection and `--limit`, and reports how many it excluded. Both questions must have a valid explicit answer in one export: **Skip** counts, but unanswered does not. Partial answers from separate exports are not combined. An unreadable or invalid pilot export stops gallery creation and is identified by filename.
+
+Use `-r` or `--ignore-history` to skip reading vote history entirely and review from the full eligible set again. This flag takes no filename; `--target` and `--limit` work as usual. Image labels are shuffled, and old answers are never loaded into the new gallery or changed.
+
+## Voting
 
 Review one case at a time. On desktop, the uncropped images fill the space between the compact shared context and the voting controls. Smaller windows and higher zoom can scroll. Use **Full prompt** to read the shared effective prompt in a separate scrollable panel, or click an image to inspect it at native size. Neither opens the settings. A companion at zero weight throughout the case is marked inactive; judge only effects you recognize from active companions. Target weights, which image has the target disabled or removed, and per-image settings stay hidden until explicit reveal. There are exactly two questions:
 
