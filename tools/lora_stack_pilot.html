@@ -5,60 +5,91 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Private LoRA stack pilot</title>
 <style>
-  body { color-scheme: dark; background: #17191e; color: #eceef2; font: 1rem system-ui; margin: 2rem auto; padding: 0 1rem; max-width: 90rem; }
-  section { border-top: 1px solid #6c7484; padding: 1rem 0 2rem; }
-  .images { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .75rem; }
-  .image { padding: .4rem; width: 100%; }
-  .image img { display: block; width: 100%; height: clamp(12rem, 55vh, 42rem); object-fit: contain; }
+  * { box-sizing: border-box; }
+  body { color-scheme: dark; background: #17191e; color: #eceef2; font: 1rem system-ui; margin: 0 auto; padding: .5rem 1rem; height: 100dvh; max-width: 110rem; display: flex; flex-direction: column; gap: .5rem; }
+  header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+  header { justify-content: space-between; }
+  h1, h2, h3 { font-size: 1.05rem; margin: 0; }
+  p, pre { margin: 0; }
+  main { flex: 1; min-height: 0; }
+  .case { display: flex; flex-direction: column; height: 100%; gap: .5rem; }
+  .context, .voting { flex: none; display: grid; gap: .35rem; }
+  .context { overflow-wrap: anywhere; }
+  .prompt { display: flex; align-items: center; gap: .5rem; }
+  .prompt-preview { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .prompt button { flex: none; }
+  .images { flex: 1 0 10rem; min-height: 10rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: .5rem; }
+  .image { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
   button, textarea { font: inherit; }
-  button { padding: .35rem; }
-  label { display: block; margin: .75rem 0; }
-  textarea { display: block; width: min(95%, 40rem); }
+  button { padding: .25rem .4rem; }
+  textarea { width: min(36rem, 100%); resize: none; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .choices, nav { display: flex; flex-wrap: wrap; gap: .5rem; }
-  dialog { max-width: 95vw; max-height: 93vh; }
+  .answer-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+  dialog { max-width: 95vw; max-height: 93dvh; overflow: auto; }
+  dialog[data-panel] { width: min(68rem, 95vw); }
+  dialog button { position: sticky; top: 0; margin-bottom: .4rem; }
   dialog img { display: block; max-width: none; }
   .error { color: #ffbaaa; }
+  @media (max-width: 48rem), (max-height: 34rem) {
+    body { height: auto; }
+    main { flex: none; }
+    .case { height: auto; }
+    .images { flex: none; height: max(10rem, 42dvh); }
+    .prompt { flex-wrap: wrap; }
+  }
 </style>
-<h1>Private LoRA stack pilot</h1>
-<p>Review one case at a time. Click an image for a scrollable, native-size view.</p>
-<p>The page and exported votes stay local. Keep both private. Export before closing or reloading this page.</p>
-<button id="export" type="button">Export votes as JSON</button>
-<span id="status" role="status"></span>
-<nav aria-label="Case navigation">
-  <button id="previous" type="button">Previous</button>
-  <button id="next" type="button">Next</button>
-</nav>
+<header>
+  <h1>Private LoRA stack pilot</h1>
+  <nav aria-label="Case navigation">
+    <button id="previous" type="button">Previous</button>
+    <button id="next" type="button">Next</button>
+    <button id="export" type="button">Export votes as JSON</button>
+    <span id="status" role="status"></span>
+  </nav>
+</header>
 <main></main>
-<dialog aria-label="Full-size image inspection">
+<dialog id="image-dialog" aria-label="Full-size image inspection">
   <button type="button" autofocus>Close full-size image</button>
   <img alt="">
+</dialog>
+<dialog id="prompt-dialog" data-panel aria-label="Full effective prompt">
+  <button type="button" autofocus>Close full prompt</button>
+  <pre></pre>
+</dialog>
+<dialog id="settings-dialog" data-panel aria-label="Revealed weights and settings">
+  <button type="button" autofocus>Close settings</button>
+  <pre></pre>
 </dialog>
 <script type="application/json" id="cases"><!-- CASE_DATA --></script>
 <script>
   "use strict";
   const cases = JSON.parse(document.querySelector("#cases").textContent);
-  const dialog = document.querySelector("dialog");
+  const dialog = document.querySelector("#image-dialog");
+  const promptDialog = document.querySelector("#prompt-dialog");
+  const settingsDialog = document.querySelector("#settings-dialog");
   const detail = dialog.querySelector("img");
   const questions = [
     ["prompt_fidelity", "Which image best follows the prompt?"],
     ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
   ];
   const states = cases.map(() => ({
-    answers: {}, note: "", revealed: false, settingsVisible: false,
+    answers: {}, note: "", revealed: false,
   }));
   const main = document.querySelector("main");
   const previous = document.querySelector("#previous");
   const next = document.querySelector("#next");
   let index = 0;
-  let shortcuts = new Map();
+  const shortcuts = new Map();
   function add(parent, tag, text) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
     parent.append(node);
     return node;
   }
-  dialog.querySelector("button").onclick = () => dialog.close();
+  for (const panel of [dialog, promptDialog, settingsDialog]) {
+    panel.querySelector("button").onclick = () => panel.close();
+  }
   previous.onclick = () => showCase(index - 1);
   next.onclick = () => showCase(index + 1);
 
@@ -70,7 +101,10 @@
     next.disabled = true;
     const section = add(main, "section");
     const complete = index === cases.length;
-    const title = add(section, "h2", complete ? "Review complete" : "Case " + (index + 1) + " of " + cases.length);
+    section.className = "case";
+    const context = add(section, "div");
+    context.className = "context";
+    const title = add(context, "h2", complete ? "Review complete" : "Case " + (index + 1) + " of " + cases.length);
     title.tabIndex = -1;
     if (complete) {
       add(section, "p", "Reviewed " + cases.length + " of " + cases.length + " cases. Export votes as JSON when ready, or go back to revise an answer.");
@@ -80,17 +114,26 @@
 
     const item = cases[index];
     const state = states[index];
-    add(section, "h3", "Effective prompt");
-    add(section, "pre", item.settings.request.prompt || "(empty prompt)");
-    add(section, "p", "LoRA being tested: " + item.target);
-    add(section, "h3", "Companion LoRAs (unchanged across images)");
+    const prompt = item.settings.request.prompt || "(empty prompt)";
+    const promptRow = add(context, "div");
+    promptRow.className = "prompt";
+    const previewText = add(promptRow, "p");
+    previewText.className = "prompt-preview";
+    add(previewText, "strong", "Effective prompt: ");
+    previewText.append(prompt);
+    add(promptRow, "button", "Full prompt").onclick = () => {
+      promptDialog.querySelector("pre").textContent = prompt;
+      promptDialog.showModal();
+      promptDialog.scrollTop = 0;
+    };
+    const targetLine = add(context, "p");
+    add(targetLine, "strong", "LoRA being tested: ");
+    targetLine.append(item.target);
     // Matching already guarantees that only the target entry can differ.
     const companions = item.images[0].stack.filter(([name]) => name !== item.target);
-    const list = add(section, "ul");
-    for (const [name, weight] of companions) {
-      add(list, "li", weight === 0 ? name + " (inactive in this case)" : name);
-    }
-    add(section, "p", "For the companion question, look for effects you recognize from the active LoRAs above. If you don't recognize them, choose Cannot tell.");
+    const companionLine = add(context, "p");
+    add(companionLine, "strong", "Companion LoRAs: ");
+    companionLine.append(companions.map(([name, weight]) => weight === 0 ? name + " (inactive)" : name).join(" · "));
     const strip = add(section, "div");
     strip.className = "images";
     for (const image of item.images) {
@@ -112,34 +155,35 @@
         dialog.scrollTop = dialog.scrollLeft = 0;
       };
     }
-    const review = add(section, "div");
-    const note = add(add(section, "label", "Optional note"), "textarea");
+    const voting = add(section, "footer");
+    voting.className = "voting";
+    const review = add(voting, "div");
+    review.className = "voting";
+    const tools = add(voting, "div");
+    tools.className = "note-row";
+    const label = add(tools, "label", "Optional note");
+    label.htmlFor = "case-note";
+    const note = add(tools, "textarea");
+    note.id = "case-note";
     note.maxLength = 400;
-    note.rows = 2;
+    note.rows = 1;
     note.value = state.note;
     note.oninput = () => { state.note = note.value; };
-    const reveal = add(section, "button", "Reveal weights and settings");
-    const settings = add(section, "pre");
-    function showSettings() {
-      settings.hidden = !state.settingsVisible;
-      if (state.settingsVisible) {
-        const {prompt, ...otherRequestSettings} = item.settings.request;
-        settings.textContent = JSON.stringify({
-          target: item.target,
-          images: item.images.map(({label, file, weight, stack}) => ({
-            label, file, target_weight: weight === null ? "removed" : weight, stack,
-          })),
-          settings: {...item.settings, request: otherRequestSettings},
-        }, null, 2);
-      }
-      reveal.textContent = settings.hidden ? "Reveal weights and settings" : "Hide weights and settings";
-    }
+    const reveal = add(tools, "button", state.revealed ? "View revealed settings" : "Reveal weights and settings");
     reveal.onclick = () => {
       state.revealed = true;
-      state.settingsVisible = !state.settingsVisible;
-      showSettings();
+      reveal.textContent = "View revealed settings";
+      const {prompt: sharedPrompt, ...otherRequestSettings} = item.settings.request;
+      settingsDialog.querySelector("pre").textContent = JSON.stringify({
+        target: item.target,
+        images: item.images.map(({label, file, weight, stack}) => ({
+          label, file, target_weight: weight === null ? "removed" : weight, stack,
+        })),
+        settings: {...item.settings, request: otherRequestSettings},
+      }, null, 2);
+      settingsDialog.showModal();
+      settingsDialog.scrollTop = 0;
     };
-    showSettings();
 
     const choices = [
       ...item.images.map(({label}) => [label, label, "Image " + label]),
@@ -156,7 +200,8 @@
       for (const [questionIndex, [key, wording]] of questions.entries()) {
         if (questionIndex !== active) {
           if (state.answers[key]) {
-            const summary = add(review, "p", wording + " " + captions.get(state.answers[key].choice) + " ");
+            const summary = add(review, "div", (questionIndex === 0 ? "Prompt fidelity: " : "Companion effects: ") + captions.get(state.answers[key].choice));
+            summary.className = "answer-summary";
             const edit = add(summary, "button", "Edit answer");
             edit.setAttribute("aria-label", "Edit answer: " + wording);
             edit.onclick = () => showQuestion(questionIndex, true);
@@ -170,7 +215,9 @@
           add(review, "p", "Current answer: " + captions.get(state.answers[key].choice));
         }
         if (key === "prompt_fidelity") {
-          add(review, "p", "Choose None fit if no image follows the prompt well enough, even if one comes closer.");
+          add(review, "p", "None fit: no image follows the prompt well enough.");
+        } else {
+          add(review, "p", "Judge active companions only. Choose Cannot tell if you don't recognize their effects.");
         }
         const options = add(review, "div");
         options.className = "choices";
@@ -193,7 +240,7 @@
   }
   document.addEventListener("keydown", event => {
     const focused = document.activeElement;
-    if (event.defaultPrevented || event.repeat || event.isComposing || dialog.open
+    if (event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")
         || event.altKey || event.ctrlKey || event.metaKey
         || focused?.isContentEditable || focused?.closest("input, select, textarea, [role='textbox'], [role='combobox']")) return;
     const answer = shortcuts.get(event.key.toUpperCase());

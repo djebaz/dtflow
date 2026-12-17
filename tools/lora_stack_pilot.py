@@ -5,7 +5,6 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
-import itertools
 import json
 import math
 import os
@@ -224,6 +223,60 @@ def comparisons(rows, target):
             yield name, chosen
 
 
+def select_cases(cases, limit):
+    unique = {}
+    for target, variants in cases:
+        # A removal can be compatible with more than one historical target position.
+        identities = tuple(sorted(row.identity for _, row in variants))
+        unique.setdefault((target, identities), (target, variants))
+
+    candidates = []
+    for (target, identities), case in unique.items():
+        variants = case[1]
+        baseline = variants[0][1]
+        request = baseline.settings["request"]
+        prompt = request["prompt"], request["negative_prompt"]
+        companions = tuple(lora for lora in baseline.stack if lora.name != target)
+        candidates.append((case, identities, request["seed"], prompt, companions))
+
+    selected = []
+    seen_targets = defaultdict(lambda: (set(), set()))
+    seen_seeds, seen_prompts, seen_stacks = set(), set(), set()
+
+    def priority(candidate):
+        (target, variants), identities, seed, prompt, companions = candidate
+        # Cover new targets first; use novelty only to break ties on case strength.
+        return (
+            target in seen_targets,
+            -len(variants),
+            seed == 0,
+            (companions in seen_stacks) + (prompt in seen_prompts) + (seed in seen_seeds),
+            identities,
+            target,
+        )
+
+    for _ in range(limit):
+        eligible = (
+            candidate
+            for candidate in candidates
+            if candidate[0][0] not in seen_targets
+            or candidate[2] not in seen_targets[candidate[0][0]][0]
+            or candidate[3] not in seen_targets[candidate[0][0]][1]
+        )
+        best = min(eligible, key=priority, default=None)
+        if best is None:
+            break
+        case, _, seed, prompt, companions = best
+        selected.append(case)
+        seeds, prompts = seen_targets[case[0]]
+        seeds.add(seed)
+        prompts.add(prompt)
+        seen_seeds.add(seed)
+        seen_prompts.add(prompt)
+        seen_stacks.add(companions)
+    return selected, len(unique)
+
+
 def require_ignored_gallery(destination):
     checkout = next((p for p in destination.parents if (p / ".git").exists()), None)
     if checkout is None:
@@ -319,31 +372,21 @@ def main():
     try:
         state = local_path(args.state)
         destination = gallery_destination(args.output_dir, state)
-        cases = sorted(
-            comparisons(outputs(state, counts), args.target),
-            key=lambda case: (
-                -len(case[1]),
-                case[1][0][1].settings["request"]["seed"] == 0,
-                case[0],
-                tuple(row.identity for _, row in case[1]),
-            ),
-        )
+        selected, total = select_cases(comparisons(outputs(state, counts), args.target), args.limit)
         print(
             f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
             f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "
             f"incomplete or unsupported metadata: {counts['incomplete']}; "
             f"outside scope: {counts['out_of_scope']}."
         )
-        # A removal can be compatible with more than one historical target position.
-        unique = {}
-        for name, variants in cases:
-            key = name, tuple(sorted(row.identity for _, row in variants))
-            unique.setdefault(key, (name, variants))
-        selected = list(itertools.islice(unique.values(), args.limit))
         if not selected:
-            print("No exact recorded-setting cases found; no gallery written.")
+            print("Selected 0 cases across 0 targets; no exact recorded-setting cases found, no gallery written.")
             return 0
-        print(f"Selected {len(selected)} of {len(unique)} cases: {gallery(selected, destination)}")
+        targets = len({target for target, _ in selected})
+        print(
+            f"Selected {len(selected)} of {total} cases across {targets} distinct targets: "
+            f"{gallery(selected, destination)}"
+        )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
