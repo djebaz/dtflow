@@ -597,10 +597,18 @@ def _capture_downloads_lora_details(shell, out):
         try:
             shell._show_downloads()
             shell._downloads_form.downloadsTabs.setCurrentWidget(shell._downloads_form.browseTab)
-            QTest.qWait(80)
+            QApplication.processEvents()
             popup.open_card(card, next(iter(photos.values())))
-            QTest.qWait(220)
-            save(popup, out, "lora-downloads-details")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                # Details caches its completed projection and renders it in the same GUI callback.
+                if popup.isVisible() and popup._cache.get(0):
+                    save(popup, out, "lora-downloads-details")
+                    break
+                QTest.qWait(10)
+            else:
+                print("WARNING: lora-downloads-details not saved: offline example content was not ready after 5s.")
+                REPORTER.wait_timeout(5)
         finally:
             popup.close()
             shell._downloads_form.downloadsTabs.setCurrentIndex(previous_tab)
