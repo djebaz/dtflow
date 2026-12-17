@@ -729,14 +729,32 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
     images = {}
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
+    config_dir = review_path.parent / "refinement-configs"
+    try:
+        require_ignored_output(config_dir)
+        config_allowed = True
+    except (ValueError, subprocess.CalledProcessError):
+        config_allowed = False
+
+    def attempts_connection():
+        path = state / "attempts.sqlite3"
+        if local_path(path) != path:
+            raise ValueError("Redirected attempts database is not supported.")
+        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+
     # Freeze one exact recorded context per target for this gallery. A grade is
     # scoped to the context identity, not to the LoRA name or discovery verdict.
-    contexts = {}
-    seen = set()
+    pending_anchors = {}
+    with closing(review_connection(review_path, read_only=True)) as db:
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+            pending_anchors = {
+                context: json.loads(data).get("anchor")
+                for context, data in db.execute(
+                    "SELECT context, data FROM refinement_threshold_pending WHERE session=?", (session,)
+                )
+            }
+    selected = {}
     for identity, (target, original) in cases.items():
-        if target in seen:
-            continue
-        seen.add(target)
         _, base = original[0]
         index = next(i for i, item in enumerate(base.stack) if item.name == target)
         asset = replace(base.stack[index], weight=0)
@@ -744,8 +762,15 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         context = hashlib.sha256(
             canonical([base.key, index, repr(asset), [repr(item) for item in stack]]).encode()
         ).hexdigest()
-        contexts[identity] = (target, base, index, asset, stack, context)
+        previous = selected.get(target)
+        prefer = context in pending_anchors and (
+            previous is None or previous[1][-1] not in pending_anchors or pending_anchors[context] == identity
+        )
+        if previous is None or prefer:
+            selected[target] = (identity, (target, base, index, asset, stack, context))
+    contexts = dict(selected.values())
 
+    by_output = {row.identity: row for row in rows}
     rows_by_settings = defaultdict(list)
     for row in rows:
         rows_by_settings[row.key].append(row)
@@ -800,6 +825,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
     def evidence(records):
         grades = {}
         for record in records.values():
+            if record.get("exploratory"):
+                continue
             values = choices[record["choice"]]
             for i, weight in enumerate(record["weights"]):
                 key = (record["criterion"], weight)
@@ -864,7 +891,11 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 pair = hashlib.sha256(
                     canonical([session, context, criterion, [variants[weight].identity for weight in weights]]).encode()
                 ).hexdigest()
-                if pair in records:
+                if pair in records or any(
+                    record["criterion"] == criterion
+                    and set(record["outputs"]) == {variants[weight].identity for weight in weights}
+                    for record in records.values()
+                ):
                     continue
                 # Resolve two missing grades if possible, otherwise extend a
                 # known boundary. Do not enumerate every possible pairing.
@@ -876,35 +907,165 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             weights.reverse()
         return pair, criterion, weights
 
+    def linked_output(attempt, base, index, weight):
+        paths = json.loads(attempt[3])
+        if not isinstance(paths, list) or len(paths) != 2:
+            return None
+        image, sidecar = (local_path(Path(path)) for path in paths)
+        root = state / "outputs"
+        if local_path(root) != root or not all(path.is_relative_to(root) for path in (image, sidecar)):
+            return None
+        if image.suffix.lower() != ".png" or not image.is_file() or not sidecar.is_file():
+            return None
+        request = json.loads(attempt[2])
+        if dict(request.get("resolution_evidence", [])).get("source") != "cli":
+            return None
+        row, _ = read_output(attempt[0], attempt[1], request, image, sidecar)
+        expected = base.stack[:index] + (replace(base.stack[index], weight=weight),) + base.stack[index + 1 :]
+        wanted = [(item.name, item.digest, item.weight) for item in expected]
+        actual = [(item.name, item.digest, item.weight) for item in row.stack]
+        if (
+            actual != wanted
+            or row.settings["request"] != base.settings["request"]
+            or row.settings["backend"] != base.settings["backend"]
+        ):
+            return None
+        return row, row.key != base.key or row.stack != expected
+
+    def reconcile(source, base, index, variant, name):
+        output = variant.get("output")
+        attempts = source.execute(
+            """SELECT attempt_id, backend_id, request_json, artifacts_json FROM attempts
+            WHERE state='succeeded' AND (? IS NULL OR attempt_id=?) AND EXISTS (
+                SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
+                WHERE json_extract(evidence.value, '$[0]')='config_file'
+                AND json_extract(evidence.value, '$[1]')=?
+            ) ORDER BY attempt_id""",
+            (output and output.rsplit(":", 1)[0], output and output.rsplit(":", 1)[0], name),
+        )
+        exploratory = None
+        for attempt in attempts:
+            try:
+                match = linked_output(attempt, base, index, variant["weight"])
+            except (KeyError, OSError, TypeError, ValueError):
+                continue
+            if match:
+                if not match[1]:
+                    return match
+                exploratory = exploratory or match
+        return exploratory
+
+    def missing_pair(variants, records):
+        grades = evidence(records)
+        attempted = {(record["criterion"], weight) for record in records.values() for weight in record["weights"]}
+        positive = sorted(weight for weight in variants if weight is not None and weight > 0)
+        for criterion in criteria:
+            numeric = positive if criterion == "effect" else sorted(weight for weight in variants if weight is not None)
+            for left, right in zip(numeric, numeric[1:], strict=False):
+                if {status(grades, criterion, left), status(grades, criterion, right)} != {"accepted", "rejected"}:
+                    continue
+                candidate = refine.intermediate(
+                    left, right, {}, {weight for key, weight in attempted if key == criterion}
+                )
+                if candidate:
+                    return criterion, [left, candidate[0]], "Test the gap between an accepted and a rejected weight."
+        if len(positive) == 1 and None in variants:
+            high = positive[0]
+            candidate = refine.intermediate(0, high, {}, {weight for _, weight in attempted})
+            if candidate:
+                mid = candidate[0]
+                if ("prompt", 0) not in attempted and 0 not in variants:
+                    return (
+                        "prompt",
+                        [0, mid],
+                        "Compare explicit zero with a lighter weight; removal is a separate control.",
+                    )
+                if ("effect", mid) not in attempted:
+                    return "effect", [high, mid], "Compare the saved positive weight with a lighter target effect."
+        return None
+
     def threshold_action(action):
         if not isinstance(action, dict):
             raise ValueError("Invalid refinement action.")
         identity, kind = action.get("case_id"), action.get("kind")
-        if not isinstance(identity, str) or identity not in contexts or kind not in ("open", "answer"):
+        if (
+            not isinstance(identity, str)
+            or identity not in contexts
+            or kind not in ("open", "refresh", "prepare", "answer")
+        ):
             raise ValueError("Open the refinement from its Results card.")
-        _, base, _, _, stack, context = contexts[identity]
-        with closing(review_connection(review_path, read_only=kind == "open")) as db, db:
-            if kind == "answer":
-                db.execute("BEGIN IMMEDIATE")
+        target, base, index, _, stack, context = contexts[identity]
+        with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
+            db.execute("BEGIN IMMEDIATE")
             records = saved_grades(db, context)
             variants = candidates(identity)
-            proposal = next_pair(context, variants, records)
-            if kind == "answer":
-                pair, choice = action.get("pair"), action.get("choice")
-                if not isinstance(pair, str) or not isinstance(choice, str) or choice not in choices:
-                    raise ValueError("Invalid refinement judgment.")
-                if pair in records:
-                    if records[pair]["choice"] != choice:
-                        raise ValueError("This pair was already judged. Return to Results and reopen refinement.")
-                else:
-                    if proposal is None or pair != proposal[0]:
-                        raise ValueError("This comparison changed. Return to Results and reopen refinement.")
-                    _, criterion, weights = proposal
+            # Handoff outputs are deliberately excluded from the discovery scan.
+            # Reuse controlled ones only within their originating threshold context.
+            for record in records.values():
+                for variant in record.get("linked", []):
+                    weight = variant["weight"]
+                    if weight not in variants:
+                        match = reconcile(source, base, index, variant, variant["config"])
+                        if match and not match[1]:
+                            variants[weight] = match[0]
+            available = {row.identity: row for row in variants.values()}
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS refinement_threshold_pending (session TEXT NOT NULL, "
+                "context TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session, context))"
+            )
+            row = db.execute(
+                "SELECT data FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+            ).fetchone()
+            plan = json.loads(row[0]) if row else None
+
+            def store(value):
+                db.execute(
+                    "INSERT INTO refinement_threshold_pending VALUES (?, ?, ?) "
+                    "ON CONFLICT(session, context) DO UPDATE SET data=excluded.data",
+                    (session, context, canonical(value)),
+                )
+
+            def locate(plan, *, frozen=False):
+                located = []
+                for variant in plan["variants"]:
+                    output, weight = variant["output"], variant["weight"]
+                    saved = available.get(output) or by_output.get(output)
+                    if saved and local_path(saved.image) == saved.image and saved.image.is_file():
+                        found = (saved, False)
+                    elif variant.get("config"):
+                        found = reconcile(source, base, index, variant, variant["config"])
+                    elif not frozen and output is None and (saved := variants.get(weight)):
+                        found = (saved, False)
+                    else:
+                        found = None
+                    if found:
+                        variant["output"] = found[0].identity
+                    located.append(found)
+                return located
+
+            if kind in ("prepare", "answer"):
+                pair = action.get("pair")
+                if not isinstance(pair, str):
+                    raise ValueError("Invalid refinement identity.")
+                if kind == "answer" and pair in records:
+                    if records[pair]["choice"] != action.get("choice"):
+                        raise ValueError("This pair already has a different judgment.")
+                elif not plan or pair != plan["pair"]:
+                    raise ValueError("This comparison changed. Reopen refinement from Results.")
+                elif kind == "answer":
+                    choice = action.get("choice")
+                    if not isinstance(choice, str) or choice not in choices:
+                        raise ValueError("Invalid refinement judgment.")
+                    located = locate(plan, frozen=True)
+                    if not plan.get("ready") or not all(located):
+                        raise ValueError("Both original comparison images must still be available.")
                     record = {
-                        "criterion": criterion,
-                        "weights": weights,
+                        "criterion": plan["criterion"],
+                        "weights": [variant["weight"] for variant in plan["variants"]],
                         "choice": choice,
-                        "outputs": [variants[weight].identity for weight in weights],
+                        "outputs": [found[0].identity for found in located],
+                        "exploratory": any(found[1] for found in located),
+                        "linked": [variant for variant in plan["variants"] if variant.get("config")],
                     }
                     db.execute(
                         "CREATE TABLE IF NOT EXISTS refinement_thresholds (session TEXT NOT NULL, "
@@ -915,42 +1076,119 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         (session, context, pair, canonical(record)),
                     )
                     records[pair] = record
+                    for variant, found in zip(plan["variants"], located, strict=True):
+                        if not found[1]:
+                            variants[variant["weight"]] = found[0]
+                            available[found[0].identity] = found[0]
+                    db.execute(
+                        "DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+                    )
+                    plan = None
+
+            card = projection(identity, records, variants)
+            if plan is None:
                 proposal = next_pair(context, variants, records)
-        result = {}
-        if proposal is None:
-            grades = evidence(records)
-            unresolved = [
-                f"{weight if weight is not None else 'removal'} ({criterion})"
-                for weight in sorted(variants, key=lambda value: (value is None, value))
-                for criterion in criteria
-                if status(grades, criterion, weight) in {"untested", "uncertain"}
-            ]
-            if unresolved:
-                result["reason"] = (
-                    "No useful pair is ready for "
-                    + ", ".join(unresolved[:3])
-                    + ". A different neighboring saved image with the same recorded controls is needed."
-                )
-            else:
-                result["reason"] = (
-                    "No unanswered neighboring weights are ready. A new boundary comparison would need "
-                    "another saved weight with the same model, companions and settings."
-                )
-        else:
-            pair, criterion, weights = proposal
+                reason = "Compare neighboring saved weights."
+                if proposal:
+                    pair, criterion, weights = proposal
+                elif proposal := missing_pair(variants, records):
+                    criterion, weights, reason = proposal
+                    pair = uuid.uuid4().hex
+                    if int(pair[-1], 16) % 2:
+                        weights.reverse()
+                else:
+                    return {
+                        "card": card,
+                        "reason": "No useful next test in this context. Another saved neighboring weight or an "
+                        "accepted/rejected boundary is needed.",
+                    }
+                plan = {
+                    "pair": pair,
+                    "anchor": identity,
+                    "criterion": criterion,
+                    "reason": reason,
+                    "variants": [
+                        {"weight": weight, "output": variants[weight].identity if weight in variants else None}
+                        for weight in weights
+                    ],
+                }
+            located = locate(plan, frozen=plan.get("ready", False))
+            if not all(located):
+                missing, commands = [], []
+                blocked = None
+                raw = source.execute(
+                    "SELECT request_json FROM attempts WHERE attempt_id=?", (base.identity.rsplit(":", 1)[0],)
+                ).fetchone()
+                pending_configs = []
+                for slot, (variant, found) in enumerate(zip(plan["variants"], located, strict=True)):
+                    if found:
+                        continue
+                    weight = variant["weight"]
+                    reference = variant["output"] is not None
+                    missing.append({"weight": weight, "reference": reference})
+                    if reference:
+                        blocked = "Restore the original saved reference, then refresh saved images."
+                        continue
+                    name = variant.get("config") or refine.config_name(plan["pair"], slot)
+                    path = config_dir / name
+                    try:
+                        if not raw or not config_allowed or local_path(path) != path:
+                            raise ValueError("The original request or a safe config destination is unavailable.")
+                        content, command = refine.config_command(
+                            json.loads(raw[0]), target, weight, base.settings["backend"], state, path
+                        )
+                        if path.exists():
+                            if not path.is_file() or path.read_bytes() != content:
+                                raise ValueError(
+                                    "A different command config already exists and will not be overwritten."
+                                )
+                            variant["config"] = name
+                            commands.append({"weight": weight, "command": command})
+                        else:
+                            pending_configs.append((variant, path, content, command))
+                    except (OSError, ValueError) as exc:
+                        blocked = blocked or str(exc)
+                if kind == "prepare" and not blocked and pending_configs:
+                    config_dir.mkdir(exist_ok=True)
+                    for variant, path, content, command in pending_configs:
+                        try:
+                            with path.open("xb") as stream:
+                                stream.write(content)
+                        except FileExistsError:
+                            if local_path(path) != path or not path.is_file() or path.read_bytes() != content:
+                                raise ValueError("A different command config exists; it was not overwritten.") from None
+                        variant["config"] = path.name
+                        commands.append({"weight": variant["weight"], "command": command})
+                    pending_configs.clear()
+                store(plan)
+                return {
+                    "card": card,
+                    "pending": plan["pair"],
+                    "reason": plan["reason"],
+                    "missing": missing,
+                    "criterion": plan["criterion"],
+                    "blocked": blocked,
+                    "commands": commands if not blocked else [],
+                    "prepare_count": len(pending_configs) if not blocked else 0,
+                    "engine": refine.engine_name(base.settings["backend"]),
+                }
+
+            plan["ready"] = True
+            store(plan)
             previews = []
-            for label, weight in zip("AB", weights, strict=True):
-                url = f"/refinement-images/{pair}/{label}.png"
-                images[url] = variants[weight].image
+            for label, found in zip("AB", located, strict=True):
+                url = f"/refinement-images/{plan['pair']}/{label}.png"
+                images[url] = found[0].image
                 previews.append({"label": label, "url": url})
-            result.update(
-                pair=pair,
-                criterion=criterion,
-                images=previews,
-                prompt=base.settings["request"]["prompt"],
-                companions=[item.name for item in stack if item.weight != 0],
-            )
-        return result
+            return {
+                "card": card,
+                "pair": plan["pair"],
+                "criterion": plan["criterion"],
+                "images": previews,
+                "exploratory": any(found[1] for found in located),
+                "prompt": base.settings["request"]["prompt"],
+                "companions": [item.name for item in stack if item.weight != 0],
+            }
 
     def open_case(position):
         with closing(review_connection(review_path)) as db, db:

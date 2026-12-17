@@ -6,7 +6,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- The private LoRA stack pilot shows separate target-effect and prompt-match weight scales for a recorded stack. Blind refinement uses saved image pairs only; highlighted Sweet spot points passed both criteria in that context. Expand Details for discovery counts, agreement and completed cases.
+- The private LoRA stack pilot shows separate target-effect and prompt-match weight scales for a recorded stack. Blind refinement uses saved image pairs and can prepare manual commands for missing variants when the original engine and assets can be preserved. Highlighted Sweet spot points passed both criteria in that context. Expand Details for discovery counts, agreement and completed cases.
 
 - Browse Civitai cards offer read-only LoRA Details before and after download. Example thumbnails sit beside their own prompts and settings, with expandable prompt previews and full settings values on hover, and photos without settings share a compact grid. Details can fill in missing settings from Civitai when you open it or switch versions, without downloading the LoRA or changing your download selection (#677, iteration 2).
 

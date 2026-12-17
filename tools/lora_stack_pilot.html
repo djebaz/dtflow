@@ -361,10 +361,18 @@
     resultsPanel.hidden = true;
     refinementPanel.hidden = false;
     const active = () => version === followupVersion && !refinementPanel.hidden;
+    let backReason;
     function back(reason) {
       leaveRefinement();
       resultsPanel.hidden = false;
-      loadResults(item.target, reason);
+      const card = [...targetResults.children].find(node => node.dataset.target === item.target);
+      if (card && reason) {
+        card.querySelector(".refinement-note")?.remove();
+        const note = add(card.querySelector(".card-body"), "p", reason);
+        note.className = "card-context refinement-note";
+        note.setAttribute("role", "status");
+      }
+      card?.querySelector("button")?.focus({preventScroll: true});
     }
     function frame(voting) {
       refinementPanel.replaceChildren();
@@ -375,7 +383,7 @@
       heading.id = "followup-heading";
       heading.tabIndex = -1;
       add(header, "button", "Back to Results").onclick = () => {
-        if (!refinementSaving) back();
+        if (!refinementSaving) back(backReason);
       };
       return heading;
     }
@@ -384,12 +392,75 @@
     status.setAttribute("role", "status");
     let working = false, retryPending = false;
     function render(result) {
+      if (result.card) {
+        const card = [...targetResults.children].find(node => node.dataset.target === item.target);
+        if (card) {
+          const replacement = document.createDocumentFragment();
+          showTargets([result.card], replacement);
+          card.replaceWith(replacement);
+        }
+      }
+      if (result.missing) {
+        backReason = result.blocked
+          ? result.engine + ": " + result.blocked
+          : "Refinement is waiting for " + result.missing.length + (result.missing.length === 1 ? " saved image." : " saved images.");
+        heading = frame(false);
+        add(refinementPanel, "h3", result.blocked ? "Command unavailable"
+          : result.commands.length ? "Commands ready" : "Images needed");
+        add(refinementPanel, "p", result.reason);
+        const missing = add(refinementPanel, "ul");
+        for (const variant of [...result.missing].sort((a, b) => (a.weight ?? -1) - (b.weight ?? -1))) {
+          const label = variant.weight === null ? "Removed target (not zero)" : "Weight " + variant.weight;
+          add(missing, "li", label + (variant.reference ? " — original reference needs restoring" : " — matching image needed"));
+        }
+        status = add(refinementPanel, "p");
+        status.setAttribute("role", "status");
+        if (result.blocked) {
+          add(refinementPanel, "p", result.engine + ": " + result.blocked);
+        }
+        if (result.commands.length) {
+          add(refinementPanel, "p", "One image per command. Run manually in PowerShell from the checkout only if you intend to generate. The original DT+ account is required; credits may be used.");
+          for (const entry of result.commands) {
+            const row = add(refinementPanel, "div");
+            add(row, "p", "Weight " + entry.weight);
+            const input = add(row, "textarea");
+            input.rows = 2;
+            input.readOnly = true;
+            input.value = entry.command;
+            input.setAttribute("aria-label", "PowerShell command for weight " + entry.weight);
+            add(row, "button", "Copy command").onclick = async () => {
+              try {
+                await navigator.clipboard.writeText(entry.command);
+                status.textContent = "Command copied.";
+              } catch {
+                input.focus();
+                input.select();
+                status.textContent = "Clipboard unavailable. The command is selected for manual copying.";
+              }
+            };
+          }
+        }
+        if (result.prepare_count) {
+          const n = result.prepare_count;
+          add(refinementPanel, "button", "Prepare " + n + (n === 1 ? " command" : " commands"))
+            .onclick = () => act({kind: "prepare", pair: result.pending});
+          add(refinementPanel, "p", "Preparing saves configs only. Nothing runs here.").className = "card-context";
+        }
+        if (!result.blocked || result.missing.some(variant => variant.reference)) {
+          add(refinementPanel, "button", "Refresh saved images").onclick = () => act({kind: "refresh"});
+        }
+        heading.focus();
+        return;
+      }
       if (!result.pair) {
         back(result.reason);
         return;
       }
+      backReason = undefined;
       heading = frame(true);
-      status = add(refinementPanel, "p", "Controlled comparison · weights hidden");
+      status = add(refinementPanel, "p", result.exploratory
+        ? "Exploratory · recorded controls differ; judgments do not count toward the Sweet spot."
+        : "Controlled comparison · weights hidden");
       status.setAttribute("role", "status");
       const prompt = result.criterion === "prompt";
       const context = makeQuestionContext(refinementPanel);
@@ -440,10 +511,11 @@
     async function act(fields, sync = () => {}) {
       if (working || !active()) return;
       working = true;
-      refinementSaving = fields.kind === "answer";
+      refinementSaving = fields.kind === "answer" || fields.kind === "prepare";
       retryPending = false;
       sync();
-      status.textContent = refinementSaving ? "Saving judgment…" : "Finding the next saved comparison…";
+      status.textContent = fields.kind === "answer" ? "Saving judgment…"
+        : fields.kind === "prepare" ? "Preparing local commands…" : "Checking saved comparisons…";
       try {
         const result = await request("/refine", JSON.stringify({case_id: item.id, ...fields}));
         if (active()) {
@@ -453,8 +525,8 @@
       } catch (error) {
         if (active()) {
           retryPending = true;
-          status.textContent = (refinementSaving ? "Save not confirmed. " : "") + error.message + " ";
-          const retry = add(status, "button", refinementSaving ? "Retry save" : "Retry");
+          status.textContent = (fields.kind === "answer" ? "Save not confirmed. " : "") + error.message + " ";
+          const retry = add(status, "button", fields.kind === "answer" ? "Retry save" : "Retry");
           retry.onclick = () => act(fields, sync);
           retry.focus();
         }
@@ -501,14 +573,14 @@
     axis.style.setProperty("--lanes", Math.max(1, lanes.length));
   }
 
-  function showTargets(targets) {
-    targetResults.replaceChildren();
+  function showTargets(targets, host = targetResults) {
+    host.replaceChildren();
     if (!targets.length) add(targetResults, "p", "No comparable saved LoRA stacks in this gallery.");
     const rank = item => item.points.some(sweet) ? 0
       : item.points.some(point => ["accepted", "rejected"].includes(point.prompt) ||
         ["accepted", "rejected"].includes(point.effect)) ? 1 : 2;
     for (const item of [...targets].sort((a, b) => rank(a) - rank(b) || a.target.localeCompare(b.target))) {
-      const card = add(targetResults, "article");
+      const card = add(host, "article");
       card.className = "target-result";
       card.dataset.target = item.target;
       const header = add(card, "header");
