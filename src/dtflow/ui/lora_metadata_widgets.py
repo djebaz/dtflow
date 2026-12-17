@@ -1,9 +1,10 @@
 """Native LoRA metadata cards with optional explicit draft actions."""
 
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -101,7 +102,71 @@ def _apply_button(label: str, value: str, action_for) -> QToolButton | None:
     return button
 
 
-def _prompt_card(label: str, text: str, action_for) -> QFrame:
+def _prompt_lines(text: str, label: QLabel, width: int, limit: int | None = None) -> list[str]:
+    """Wrap plain text at the actual width, including long unbroken tokens."""
+    lines: list[str] = []
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    for paragraph in text.split("\n"):
+        if not paragraph:
+            lines.append("")
+        else:
+            layout = QTextLayout(paragraph, label.font())
+            layout.setTextOption(option)
+            # QTextLine's offsets index UTF-16 code units, not Python code points.
+            encoded = paragraph.encode("utf-16-le")
+            layout.beginLayout()
+            while (limit is None or len(lines) < limit) and (line := layout.createLine()).isValid():
+                line.setLineWidth(width)
+                start = 2 * line.textStart()
+                lines.append(encoded[start : start + 2 * line.textLength()].decode("utf-16-le").rstrip())
+            layout.endLayout()
+        if limit is not None and len(lines) >= limit:
+            break
+    return lines
+
+
+class _ExamplePrompt(QLabel):
+    def __init__(self, text: str, toggle: QPushButton):
+        super().__init__()
+        self._full = text
+        self._toggle = toggle
+        self.setProperty("role", "metadataValue")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        toggle.setCheckable(True)
+        toggle.toggled.connect(self._refresh)
+        toggle.hide()
+        self._refresh()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            self._refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh()
+
+    def _refresh(self):
+        width = max(1, self.contentsRect().width())
+        lines = _prompt_lines(self._full, self, width, limit=4)
+        overflow = len(lines) > 3
+        expanded = overflow and self._toggle.isChecked()
+        self._toggle.setText("Show less" if expanded else "Read more")
+        self._toggle.setVisible(overflow)
+        if expanded:
+            lines = _prompt_lines(self._full, self, width)
+        elif overflow:
+            lines = lines[:3]
+            lines[-1] = self.fontMetrics().elidedText(lines[-1] + "…", Qt.TextElideMode.ElideRight, width)
+        self.setText("\n".join(lines))
+
+
+def _prompt_card(label: str, text: str, action_for, *, compact: bool = False) -> QFrame:
     card = QFrame()
     card.setProperty("role", "metadataPrompt")
     column = _column(card, (7, 5, 7, 6), 3)
@@ -121,8 +186,73 @@ def _prompt_card(label: str, text: str, action_for) -> QFrame:
     if apply := _apply_button(label, text, action_for):
         header.addWidget(apply, 0, Qt.AlignmentFlag.AlignTop)
     column.addLayout(header)
-    column.addWidget(metadata_label(text))
+    if compact:
+        toggle = QPushButton("Read more", card)
+        column.addWidget(_ExamplePrompt(text, toggle))
+        column.addWidget(toggle, 0, Qt.AlignmentFlag.AlignLeft)
+    else:
+        column.addWidget(metadata_label(text))
     return card
+
+
+class _ExampleSettingLabel(QLabel):
+    def __init__(self, text: str, role: str):
+        super().__init__()
+        self._full = " ".join(text.split())
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setProperty("role", role)
+        self.setAccessibleName(text)
+        self.setToolTip("<qt>" + escape(text).replace("\n", "<br>") + "</qt>")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(self._full)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = self.contentsRect().width()
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, width))
+
+
+def _example_settings(rows: list[tuple[str, str]]) -> QWidget:
+    host = QWidget()
+    host.setProperty("role", "metadataContents")
+    column = _column(host)
+    column.addWidget(_heading("Example settings", "settings"))
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(12)
+    grid.setVerticalSpacing(4)
+    grid.setColumnStretch(0, 1)
+    grid.setColumnStretch(1, 1)
+    order = {
+        label: index
+        for index, label in enumerate(
+            (
+                "Sampler",
+                "Steps",
+                "Guidance / CFG",
+                "Seed",
+                "Checkpoint",
+                "Checkpoint resource",
+                "LoRAs in prompt",
+                "LoRA/resource models",
+                "Width",
+                "Height",
+                "Size",
+                "Image dimensions",
+            )
+        )
+    }
+    for index, (label, value) in enumerate(sorted(rows, key=lambda row: order.get(row[0], len(order)))):
+        pair = QWidget()
+        line = QHBoxLayout(pair)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(4)
+        key = _ExampleSettingLabel(label + ":", "metadataCaption")
+        key.setFixedWidth(min(86, key.sizeHint().width()))
+        line.addWidget(key)
+        line.addWidget(_ExampleSettingLabel(value, "metadataValue"), 1)
+        grid.addWidget(pair, index // 2, index % 2)
+    column.addLayout(grid)
+    return host
 
 
 def _settings(
@@ -202,13 +332,13 @@ def section_widget(
         settings = []
         for label, value in section.rows:
             if label in ("Positive prompt", "Negative prompt"):
-                column.addWidget(_prompt_card(label, value, action_for))
+                column.addWidget(_prompt_card(label, value, action_for, compact=framed))
             elif label.startswith("Negative prompt ("):
-                column.addWidget(_prompt_card(label, value, None))
+                column.addWidget(_prompt_card(label, value, None, compact=framed))
             else:
                 settings.append((label, value))
         if settings:
-            column.addWidget(_settings(tuple(settings), action_for, spacious=framed))
+            column.addWidget(_example_settings(settings) if framed else _settings(tuple(settings), action_for))
         return host
     chips = dict(section.chips)
     for index, (label, value) in enumerate(section.rows):
