@@ -43,9 +43,9 @@
 <header>
   <h1>Private LoRA stack pilot</h1>
   <nav aria-label="Case navigation">
-    <button id="previous" type="button">Previous</button>
-    <button id="next" type="button">Next</button>
-    <button id="save" type="button" disabled>Save votes</button>
+    <button id="previous" type="button" disabled>Previous</button>
+    <button id="next" type="button" disabled>Next</button>
+    <button id="retry" type="button" hidden>Retry</button>
     <span id="status" role="status"></span>
   </nav>
 </header>
@@ -66,14 +66,13 @@
 <script type="application/json" id="cases"><!-- CASE_DATA --></script>
 <script>
   "use strict";
-  const {cases, save_token: saveToken, vote_directory: voteDirectory} =
+  const {save_token: saveToken, vote_directory: voteDirectory} =
     JSON.parse(document.querySelector("#cases").textContent);
-  const save = document.querySelector("#save");
+  const retry = document.querySelector("#retry");
   const status = document.querySelector("#status");
   const localGallery = location.protocol === "http:" && location.hostname === "127.0.0.1";
-  save.disabled = !localGallery;
   document.querySelector("#save-location").textContent =
-    "Votes are saved locally beside index.html in " + voteDirectory + ".";
+    "Each answer is saved automatically in " + voteDirectory + ".";
   if (!localGallery) {
     status.textContent = "Run the pilot and open its printed 127.0.0.1 URL instead of opening this file directly.";
   }
@@ -85,13 +84,12 @@
     ["prompt_fidelity", "Which image best follows the prompt?"],
     ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
   ];
-  const states = cases.map(() => ({
-    answers: {}, note: "", revealed: false,
-  }));
   const main = document.querySelector("main");
   const previous = document.querySelector("#previous");
   const next = document.querySelector("#next");
-  let index = 0;
+  let busy = false;
+  let pendingRetry = null;
+  let navigate = () => {};
   const shortcuts = new Map();
   function add(parent, tag, text) {
     const node = document.createElement(tag);
@@ -102,31 +100,73 @@
   for (const panel of [dialog, promptDialog, settingsDialog]) {
     panel.querySelector("button").onclick = () => panel.close();
   }
-  previous.onclick = () => showCase(index - 1);
-  next.onclick = () => showCase(index + 1);
+  retry.onclick = () => pendingRetry?.();
+  previous.onclick = () => navigate(-1);
+  next.onclick = () => navigate(1);
 
-  function showCase(position, focus = true) {
-    index = position;
+  async function request(url, body) {
+    const headers = {"X-DTFlow-Session": saveToken};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(url, {
+      method: body === undefined ? "GET" : "POST", headers, body,
+      mode: "same-origin", redirect: "error", cache: "no-store",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "The local server could not complete the request.");
+    return result;
+  }
+
+  async function run(operation, progress, onSuccess) {
+    if (busy) return;
+    busy = true;
+    pendingRetry = null;
+    retry.hidden = true;
+    status.textContent = progress;
+    let result;
+    try {
+      result = await operation();
+    } catch (error) {
+      status.textContent = error.message + " Your current answers are still on this page.";
+      pendingRetry = () => run(operation, progress, onSuccess);
+      retry.hidden = false;
+      return;
+    } finally {
+      busy = false;
+    }
+    status.textContent = "";
+    onSuccess(result);
+  }
+
+  function loadCase(position) {
+    const url = position === undefined ? "/case" : "/case?index=" + position;
+    run(() => request(url), "Opening case…", showCase);
+  }
+
+  function showCase(view) {
+    const {index, total, case: item, state} = view;
     shortcuts.clear();
     main.replaceChildren();
+    detail.removeAttribute("src");
+    settingsDialog.querySelector("pre").textContent = "";
     previous.disabled = index === 0;
     next.disabled = true;
+    navigate = offset => {
+      if (!busy && !pendingRetry) loadCase(index + offset);
+    };
     const section = add(main, "section");
-    const complete = index === cases.length;
+    const complete = item === null;
     section.className = "case";
     const context = add(section, "div");
     context.className = "context";
-    const title = add(context, "h2", complete ? "Review complete" : "Case " + (index + 1) + " of " + cases.length);
+    const title = add(context, "h2", complete ? "Review complete" : "Case " + (index + 1) + " of " + total);
     title.tabIndex = -1;
     if (complete) {
-      add(section, "p", "Reviewed " + cases.length + " of " + cases.length + " cases. Save votes when ready, or go back to revise an answer.");
-      if (focus) title.focus();
+      add(section, "p", "All answers in this pass are saved. Go back to revise an answer, or stop the local server with Ctrl+C.");
+      title.focus();
       return;
     }
 
-    const item = cases[index];
-    const state = states[index];
-    const prompt = item.settings.request.prompt || "(empty prompt)";
+    const prompt = item.prompt || "(empty prompt)";
     const promptRow = add(context, "div");
     promptRow.className = "prompt";
     const previewText = add(promptRow, "p");
@@ -142,10 +182,9 @@
     add(targetLine, "strong", "LoRA being tested: ");
     targetLine.append(item.target);
     // Matching already guarantees that only the target entry can differ.
-    const companions = item.images[0].stack.filter(([name]) => name !== item.target);
     const companionLine = add(context, "p");
     add(companionLine, "strong", "Companion LoRAs: ");
-    companionLine.append(companions.map(([name, weight]) => weight === 0 ? name + " (inactive)" : name).join(" · "));
+    companionLine.append(item.companions.map(([name, inactive]) => inactive ? name + " (inactive)" : name).join(" · "));
     const strip = add(section, "div");
     strip.className = "images";
     for (const image of item.images) {
@@ -180,22 +219,35 @@
     note.maxLength = 400;
     note.rows = 1;
     note.value = state.note;
-    note.oninput = () => { state.note = note.value; };
+    const savedNote = add(tools, "button", "Save note");
     const reveal = add(tools, "button", state.revealed ? "View revealed settings" : "Reveal weights and settings");
-    reveal.onclick = () => {
-      state.revealed = true;
+    function saveAction(action, message, done) {
+      if (busy || pendingRetry) return;
+      const body = JSON.stringify({case_id: item.id, revision: state.revision, note: note.value, ...action});
+      note.readOnly = true;
+      run(() => request("/save-votes", body), message, result => {
+        note.readOnly = false;
+        Object.assign(state, result.state);
+        done(result);
+      });
+    }
+    savedNote.onclick = () => saveAction({kind: "note"}, "Saving note…", () => {
+      status.textContent = "Note saved.";
+    });
+    navigate = offset => {
+      if (busy || pendingRetry) return;
+      if (note.value !== state.note) {
+        saveAction({kind: "note"}, "Saving note…", () => loadCase(index + offset));
+      } else {
+        loadCase(index + offset);
+      }
+    };
+    reveal.onclick = () => saveAction({kind: "reveal"}, "Recording reveal…", result => {
       reveal.textContent = "View revealed settings";
-      const {prompt: sharedPrompt, ...otherRequestSettings} = item.settings.request;
-      settingsDialog.querySelector("pre").textContent = JSON.stringify({
-        target: item.target,
-        images: item.images.map(({label, file, weight, stack}) => ({
-          label, file, target_weight: weight === null ? "removed" : weight, stack,
-        })),
-        settings: {...item.settings, request: otherRequestSettings},
-      }, null, 2);
+      settingsDialog.querySelector("pre").textContent = JSON.stringify(result.details, null, 2);
       settingsDialog.showModal();
       settingsDialog.scrollTop = 0;
-    };
+    });
 
     const choices = [
       ...item.images.map(({label}) => [label, label, "Image " + label]),
@@ -203,7 +255,7 @@
     ];
     const noneFit = ["N", "none_fit", "None fit"];
     const captions = new Map([...choices, noneFit].map(([, value, caption]) => [value, caption]));
-    const unanswered = () => questions.findIndex(([key]) => !state.answers[key]);
+    const unanswered = () => questions.findIndex(([key]) => state.answers[key].choice === null);
 
     function showQuestion(active, focusQuestion = false) {
       shortcuts.clear();
@@ -211,19 +263,19 @@
       next.disabled = unanswered() !== -1;
       for (const [questionIndex, [key, wording]] of questions.entries()) {
         if (questionIndex !== active) {
-          if (state.answers[key]) {
+          if (state.answers[key].choice !== null) {
             const summary = add(review, "div", (questionIndex === 0 ? "Prompt fidelity: " : "Companion effects: ") + captions.get(state.answers[key].choice));
             summary.className = "answer-summary";
             const edit = add(summary, "button", "Edit answer");
             edit.setAttribute("aria-label", "Edit answer: " + wording);
-            edit.onclick = () => showQuestion(questionIndex, true);
+            edit.onclick = () => { if (!busy && !pendingRetry) showQuestion(questionIndex, true); };
           }
           continue;
         }
         const heading = add(review, "h3", "Question " + (questionIndex + 1) + ": " + wording);
         heading.tabIndex = -1;
         if (focusQuestion) heading.focus({preventScroll: true});
-        if (state.answers[key]) {
+        if (state.answers[key].choice !== null) {
           add(review, "p", "Current answer: " + captions.get(state.answers[key].choice));
         }
         if (key === "prompt_fidelity") {
@@ -234,13 +286,18 @@
         const options = add(review, "div");
         options.className = "choices";
         const optionsForQuestion = key === "prompt_fidelity" ? [...choices, noneFit] : choices;
+        const pending = add(review, "p");
         for (const [shortcut, value, caption] of optionsForQuestion) {
           const button = add(options, "button", shortcut + " — " + caption);
           const answer = () => {
-            state.answers[key] = {choice: value, revealed_before_vote: state.revealed};
-            const remaining = unanswered();
-            if (remaining === -1) showCase(index + 1);
-            else showQuestion(remaining, true);
+            if (busy || pendingRetry) return;
+            pending.textContent = "Selected: " + caption + " (waiting for save)";
+            saveAction({kind: "answer", question: key, choice: value}, "Saving answer…", () => {
+              pending.textContent = "Saved: " + caption;
+              const remaining = unanswered();
+              if (remaining === -1) loadCase(index + 1);
+              else showQuestion(remaining, true);
+            });
           };
           button.onclick = answer;
           shortcuts.set(shortcut, answer);
@@ -248,11 +305,11 @@
       }
     }
     showQuestion(unanswered());
-    if (focus) title.focus();
+    title.focus();
   }
   document.addEventListener("keydown", event => {
     const focused = document.activeElement;
-    if (event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")
+    if (busy || pendingRetry || event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")
         || event.altKey || event.ctrlKey || event.metaKey
         || focused?.isContentEditable || focused?.closest("input, select, textarea, [role='textbox'], [role='combobox']")) return;
     const answer = shortcuts.get(event.key.toUpperCase());
@@ -261,43 +318,5 @@
       answer();
     }
   });
-  showCase(0, false);
-
-  function voteJSON() {
-    const records = cases.map((item, position) => ({
-      case_id: item.id,
-      target_lora: item.target,
-      display_to_output: Object.fromEntries(item.images.map(({label, id, weight}) => [
-        label, {output_id: id, target_weight: weight, target_removed: weight === null},
-      ])),
-      answers: Object.fromEntries(questions.map(([key]) => [
-        key, states[position].answers[key] ?? {choice: null, revealed_before_vote: null},
-      ])),
-      note: states[position].note,
-    }));
-    return JSON.stringify({schema_version: 2, cases: records}, null, 2) + "\n";
-  }
-
-  save.onclick = async () => {
-    if (save.disabled) return;
-    save.disabled = true;
-    status.textContent = "Saving votes…";
-    try {
-      const response = await fetch("/save-votes", {
-        method: "POST",
-        mode: "same-origin",
-        redirect: "error",
-        headers: {"Content-Type": "application/json", "X-DTFlow-Session": saveToken},
-        body: voteJSON(),
-      });
-      const result = await response.json();
-      status.textContent = response.status === 201 && typeof result.path === "string"
-        ? "Saved votes: " + result.path
-        : (result.error || "Could not save votes.") + " Your answers are still on this page.";
-    } catch {
-      status.textContent = "Could not confirm the save. Check the local server. Your answers are still on this page.";
-    } finally {
-      save.disabled = false;
-    }
-  };
+  if (localGallery) loadCase();
 </script>

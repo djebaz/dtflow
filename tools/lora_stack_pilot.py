@@ -412,53 +412,31 @@ def reviewed_cases(directory):
     return reviewed
 
 
-def select_cases(cases, limit):
-    candidates = []
-    for case in cases:
-        target, variants = case
-        identities = tuple(sorted(row.identity for _, row in variants))
-        baseline = variants[0][1]
-        request = baseline.settings["request"]
-        prompt = request["prompt"], request["negative_prompt"]
-        companions = tuple(lora for lora in baseline.stack if lora.name != target)
-        candidates.append((case, identities, request["seed"], prompt, companions))
+def order_cases(cases):
+    def priority(item):
+        identity, (_, variants) = item
+        return -len(variants), variants[0][1].settings["request"]["seed"] == 0, identity
 
-    selected = []
-    seen_targets = defaultdict(lambda: (set(), set()))
-    seen_seeds, seen_prompts, seen_stacks = set(), set(), set()
-
-    def priority(candidate):
-        (target, variants), identities, seed, prompt, companions = candidate
-        # Cover new targets first; use novelty only to break ties on case strength.
-        return (
-            target in seen_targets,
-            -len(variants),
-            seed == 0,
-            (companions in seen_stacks) + (prompt in seen_prompts) + (seed in seen_seeds),
-            identities,
-            target,
+    first, varied, repeats = [], [], []
+    seen = {}
+    for identity, (target, variants) in sorted(cases.items(), key=priority):
+        row = variants[0][1]
+        request = row.settings["request"]
+        features = (
+            tuple(lora for lora in row.stack if lora.name != target),
+            (request["prompt"], request["negative_prompt"]),
+            request["seed"],
         )
-
-    for _ in range(limit):
-        eligible = (
-            candidate
-            for candidate in candidates
-            if candidate[0][0] not in seen_targets
-            or candidate[2] not in seen_targets[candidate[0][0]][0]
-            or candidate[3] not in seen_targets[candidate[0][0]][1]
-        )
-        best = min(eligible, key=priority, default=None)
-        if best is None:
-            break
-        case, _, seed, prompt, companions = best
-        selected.append(case)
-        seeds, prompts = seen_targets[case[0]]
-        seeds.add(seed)
-        prompts.add(prompt)
-        seen_seeds.add(seed)
-        seen_prompts.add(prompt)
-        seen_stacks.add(companions)
-    return selected
+        if target not in seen:
+            seen[target] = tuple({value} for value in features)
+            first.append(identity)
+        else:
+            prior = seen[target]
+            queue = varied if any(value not in values for value, values in zip(features, prior)) else repeats
+            queue.append(identity)
+            for value, values in zip(features, prior):
+                values.add(value)
+    return first + varied + repeats
 
 
 def require_ignored_output(destination):
@@ -570,115 +548,203 @@ def gallery_destination(output_dir, state):
     return destination
 
 
-def gallery(cases, destination, token):
-    payload = []
-    images = {}
-    for target, variants in cases:
-        shuffled = list(variants)
-        random.SystemRandom().shuffle(shuffled)
-        entries = []
-        for i, (weight, row) in enumerate(shuffled):
-            route = f"/images/{len(images) + 1}.png"
-            images[route] = row.image
-            entries.append(
-                {
-                    "label": chr(65 + i),
-                    "id": row.identity,
-                    "url": route,
-                    "file": row.image.name,
-                    "weight": weight,
-                    "stack": [[item.name, item.weight, item.digest] for item in row.stack],
-                }
-            )
-        payload.append(
-            {
-                "id": case_id((target, variants)),
-                "target": target,
-                "settings": variants[0][1].settings,
-                "images": entries,
-            }
+REVIEW_DB_NAME = "lora-stack-pilot-review.sqlite3"
+REVIEW_DB_VERSION = 1
+REVIEW_DB_APP = 0x44544652  # DTFR
+
+
+def review_connection(path, *, create=False):
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        candidate = path.with_name(path.name + suffix)
+        if candidate.is_symlink() or candidate.resolve() != candidate:
+            raise ValueError("Redirected review state is not supported.")
+        if candidate.exists() and (not candidate.is_file() or candidate.stat().st_nlink != 1):
+            raise ValueError("Review state must use regular, unlinked files.")
+        if create:
+            require_ignored_output(candidate)
+    mode = "rwc" if create else "rw"
+    return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5)
+
+
+def prepare_review(path, session, cases, reviewed, limit, fresh):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(review_connection(path, create=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        app = db.execute("PRAGMA application_id").fetchone()[0]
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if (app, version) == (0, 0) and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+            db.execute(f"PRAGMA application_id={REVIEW_DB_APP}")
+            db.execute(f"PRAGMA user_version={REVIEW_DB_VERSION}")
+            db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, queue TEXT NOT NULL)")
+            db.execute("""CREATE TABLE votes (
+                session TEXT NOT NULL, case_id TEXT NOT NULL, data TEXT NOT NULL,
+                revision INTEGER NOT NULL, complete INTEGER NOT NULL,
+                last_action TEXT, PRIMARY KEY (session, case_id)
+            )""")
+            db.execute("CREATE INDEX votes_completed ON votes (complete, case_id)")
+        elif (app, version) != (REVIEW_DB_APP, REVIEW_DB_VERSION):
+            raise ValueError("Unrecognized review database; existing state was left untouched.")
+        saved = db.execute("SELECT queue FROM sessions WHERE id=?", (session,)).fetchone()
+        own = dict(db.execute("SELECT case_id, complete FROM votes WHERE session=?", (session,)))
+        if not fresh:
+            reviewed.update(row[0] for row in db.execute(
+                "SELECT DISTINCT case_id FROM votes WHERE complete=1 AND session!=?", (session,)
+            ))
+        allowed = {key: case for key, case in cases.items() if key not in reviewed or key in own}
+        prior = json.loads(saved[0]) if saved else []
+        queue = [key for key in prior if key in allowed]
+        unavailable = sum(key not in cases for key in prior)
+        prior_ids = set(queue)
+        queue.extend(key for key in order_cases(allowed) if key not in prior_ids)
+        queue = queue[:limit]
+        db.execute(
+            "INSERT INTO sessions VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET queue=excluded.queue",
+            (session, canonical(queue)),
         )
-    # Prevent prompt text from terminating the inert JSON script element.
-    data = canonical(
-        {
-            "cases": payload,
-            "save_token": token,
-            "vote_directory": str(destination.parent),
-        }
-    ).replace("<", "\\u003c")
+    return queue, sum(key not in allowed for key in cases), unavailable, any(not own.get(key) for key in queue)
+
+
+def gallery(destination, token):
+    data = canonical({"save_token": token, "vote_directory": str(destination.parent)}).replace("<", "\\u003c")
     template = Path(__file__).with_name("lora_stack_pilot.html").read_text(encoding="utf-8")
-    destination.parent.mkdir(parents=True, exist_ok=True)
     html = template.replace("<!-- CASE_DATA -->", data).encode("utf-8")
     destination.write_bytes(html)
-    expected = [
-        {
-            "case_id": item["id"],
-            "target_lora": item["target"],
-            "display_to_output": {
-                image["label"]: {
-                    "output_id": image["id"],
-                    "target_weight": image["weight"],
-                    "target_removed": image["weight"] is None,
-                }
-                for image in item["images"]
-            },
-        }
-        for item in payload
-    ]
-    return html, images, expected
+    return html
 
 
-def validate_submission(data, expected):
-    if not isinstance(data, dict) or data.keys() != {"schema_version", "cases"}:
-        raise ValueError
-    if type(data["schema_version"]) is not int or data["schema_version"] != 2:
-        raise ValueError
-    if not isinstance(data["cases"], list) or len(data["cases"]) != len(expected):
-        raise ValueError
-    records = []
-    for item, case in zip(data["cases"], expected, strict=True):
-        if not isinstance(item, dict) or item.keys() != case.keys() | {"answers", "note"}:
-            raise ValueError
-        if any(item[key] != value for key, value in case.items()):
-            raise ValueError
-        labels = item["display_to_output"]
-        for entry in labels.values():
-            weight = entry["target_weight"]
-            if type(entry["target_removed"]) is not bool or (weight is not None and type(weight) not in (int, float)):
-                raise ValueError
-        validate_answers(item["answers"], labels)
-        if not isinstance(item["note"], str) or len(item["note"]) > 400:
-            raise ValueError
-        records.append({**case, "answers": item["answers"], "note": item["note"]})
-    return {"schema_version": 2, "cases": records}
+def new_record(identity, case):
+    target, variants = case
+    shuffled = list(variants)
+    random.SystemRandom().shuffle(shuffled)
+    return {
+        "case_id": identity,
+        "target_lora": target,
+        "display_to_output": {
+            chr(65 + i): {"output_id": row.identity, "target_weight": weight, "target_removed": weight is None}
+            for i, (weight, row) in enumerate(shuffled)
+        },
+        "answers": {key: {"choice": None, "revealed_before_vote": None} for key in VOTE_CHOICES},
+        "note": "",
+        "revealed": False,
+    }
 
 
-def publish_votes(directory, votes):
-    if directory.resolve() != directory or not directory.is_dir():
-        raise ValueError("The gallery directory is no longer available.")
-    suffix = uuid.uuid4().hex
-    final = directory / f"{VOTE_STEM}-{suffix}.json"
-    pending = directory / f".dtflow-lora-pilot-{suffix}.tmp"
-    for path in (final, pending):
-        require_ignored_output(path)
-    # The temporary filename is never recognized by history. Publish only after
-    # the complete write, using an operation that refuses an existing destination.
-    stream = pending.open("x", encoding="utf-8", newline="\n")
-    try:
-        with stream:
-            stream.write(canonical(votes) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        if os.name == "nt":
-            pending.rename(final)  # Windows rename fails if the destination exists.
-        else:
-            os.link(pending, final)
-    finally:
-        pending.unlink(missing_ok=True)
-    return final
+def case_view(case, record, revision, index, total, images):
+    target, variants = case
+    baseline = variants[0][1]
+    by_id = {row.identity: (weight, row) for weight, row in variants}
+    labels = record["display_to_output"]
+    if target != record["target_lora"] or {entry["output_id"] for entry in labels.values()} != by_id.keys():
+        raise ValueError("Saved case no longer matches the current output set.")
+    previews, details = [], []
+    for label, saved in sorted(labels.items()):
+        weight, row = by_id[saved["output_id"]]
+        if weight != saved["target_weight"] or (weight is None) != saved["target_removed"]:
+            raise ValueError("Saved case no longer matches the current target weights.")
+        url = f"/images/{record['case_id']}/{label}.png"
+        images[url] = row.image
+        previews.append({"label": label, "url": url})
+        if record["revealed"]:
+            details.append({
+                "label": label, "file": row.image.name, "target_weight": weight if weight is not None else "removed",
+                "stack": [[item.name, item.weight, item.digest] for item in row.stack],
+            })
+    settings = None
+    if record["revealed"]:
+        request = {key: value for key, value in baseline.settings["request"].items() if key != "prompt"}
+        settings = {"target": target, "images": details, "settings": {**baseline.settings, "request": request}}
+    return {
+        "index": index,
+        "total": total,
+        "case": {
+            "id": record["case_id"], "target": target, "prompt": baseline.settings["request"]["prompt"],
+            "companions": [[item.name, item.weight == 0] for item in baseline.stack if item.name != target],
+            "images": previews,
+        },
+        "state": {
+            "answers": record["answers"], "note": record["note"], "revealed": record["revealed"], "revision": revision,
+        },
+        "details": settings,
+    }
 
 
-def serve_gallery(destination, html, images, expected, token):
+def stored_record(db, session, identity):
+    stored = db.execute(
+        "SELECT data, revision, complete, last_action FROM votes WHERE session=? AND case_id=?",
+        (session, identity),
+    ).fetchone()
+    return (json.loads(stored[0]), *stored[1:]) if stored else None
+
+
+def serve_gallery(review_path, session, queue, cases, html, token):
+    images = {}
+    positions = {key: i for i, key in enumerate(queue)}
+
+    def open_case(position):
+        with closing(review_connection(review_path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if position is None:
+                complete = {row[0] for row in db.execute(
+                    "SELECT case_id FROM votes WHERE session=? AND complete=1", (session,)
+                )}
+                position = next((i for i, key in enumerate(queue) if key not in complete), len(queue))
+            if position == len(queue):
+                return {"index": position, "total": len(queue), "case": None}
+            identity = queue[position]
+            saved = stored_record(db, session, identity)
+            if saved is None:
+                record = new_record(identity, cases[identity])
+                db.execute("INSERT INTO votes VALUES (?, ?, ?, 0, 0, NULL)", (session, identity, canonical(record)))
+                revision = 0
+            else:
+                record, revision, _, _ = saved
+            return case_view(cases[identity], record, revision, position, len(queue), images)
+
+    def save_action(action):
+        keys = {"case_id", "revision", "kind", "note"}
+        if not isinstance(action, dict) or action.get("kind") not in ("answer", "reveal", "note"):
+            raise ValueError("Invalid review action.")
+        if action["kind"] == "answer":
+            keys |= {"question", "choice"}
+        if (
+            action.keys() != keys or not isinstance(action["case_id"], str)
+            or action["case_id"] not in positions or type(action["revision"]) is not int
+            or not isinstance(action["note"], str) or len(action["note"]) > 400
+        ):
+            raise ValueError("Review action does not match this queue.")
+        identity = action["case_id"]
+        encoded = canonical(action)
+        with closing(review_connection(review_path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            saved = stored_record(db, session, identity)
+            if saved is None:
+                raise ValueError("Open the case before voting.")
+            record, revision, _, last_action = saved
+            # A lost response can be retried verbatim. An older or different
+            # request must never replace a newer answer from another tab.
+            if encoded != last_action:
+                if action["revision"] != revision:
+                    raise ValueError("This case changed in another tab. Reload to see the saved answers.")
+                if action["kind"] == "answer":
+                    question, choice = action["question"], action["choice"]
+                    if (
+                        not isinstance(question, str) or question not in VOTE_CHOICES
+                        or not isinstance(choice, str)
+                        or choice not in (record["display_to_output"].keys() | VOTE_CHOICES[question])
+                    ):
+                        raise ValueError("Invalid answer for this question.")
+                    record["answers"][question] = {"choice": choice, "revealed_before_vote": record["revealed"]}
+                elif action["kind"] == "reveal":
+                    record["revealed"] = True
+                record["note"] = action["note"]
+                revision += 1
+                complete = all(answer["choice"] is not None for answer in record["answers"].values())
+                db.execute(
+                    "UPDATE votes SET data=?, revision=?, complete=?, last_action=? WHERE session=? AND case_id=?",
+                    (canonical(record), revision, int(complete), encoded, session, identity),
+                )
+            return case_view(cases[identity], record, revision, positions[identity], len(queue), images)
+
     class Server(ThreadingHTTPServer):
         allow_reuse_address = False
         allow_reuse_port = False
@@ -717,12 +783,32 @@ def serve_gallery(destination, html, images, expected, token):
                 and self.headers.get("Sec-Fetch-Site") in (None, "none", "same-origin")
             )
 
+        def valid_token(self):
+            supplied = self.headers.get_all("X-DTFlow-Session", [])
+            return len(supplied) == 1 and secrets.compare_digest(supplied[0].encode("utf-8"), token.encode("ascii"))
+
         def do_GET(self):
             if not self.allowed_request():
                 self.reply(403, error="Open the printed loopback URL directly.")
             elif self.path in ("/", "/index.html"):
                 self.start_response(200, "text/html; charset=utf-8", len(html))
                 self.wfile.write(html)
+            elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
+                if not self.valid_token():
+                    self.reply(403, error="Reopen the current gallery URL.")
+                    return
+                position = int(route[1]) if route[1] is not None else None
+                if position is not None and position > len(queue):
+                    self.reply(404, error="Case not found.")
+                    return
+                try:
+                    case = open_case(position)
+                except ValueError as exc:
+                    self.reply(409, error=str(exc))
+                except (OSError, sqlite3.Error):
+                    self.reply(500, error="Could not open the saved review. Check the output directory and retry.")
+                else:
+                    self.reply(200, **case)
             elif (path := images.get(self.path)) is not None:
                 try:
                     if local_path(path) != path or not path.is_file():
@@ -744,10 +830,7 @@ def serve_gallery(destination, html, images, expected, token):
             if self.path != "/save-votes":
                 self.reply(404, error="Not found.")
                 return
-            supplied = self.headers.get_all("X-DTFlow-Session", [])
-            if len(supplied) != 1 or not secrets.compare_digest(
-                supplied[0].encode("utf-8"), token.encode("ascii")
-            ):
+            if not self.valid_token():
                 self.reply(403, error="Gallery session expired. Reopen the current gallery URL.")
                 return
             lengths = self.headers.get_all("Content-Length", [])
@@ -760,26 +843,26 @@ def serve_gallery(destination, html, images, expected, token):
                 self.reply(400, error="Expected a bounded JSON request.")
                 return
             size = int(lengths[0])
-            if not 0 < size <= 128 * 1024:
-                self.reply(413, error="Vote request exceeds the 128 KiB limit.")
+            if not 0 < size <= 8192:
+                self.reply(413, error="Vote request exceeds the 8 KiB limit.")
                 return
             try:
                 raw = self.rfile.read(size)
                 if len(raw) != size:
                     raise ValueError
-                votes = validate_submission(json.loads(raw), expected)
+                action = json.loads(raw)
             except (OSError, ValueError, TypeError, RecursionError):
                 self.reply(400, error="Votes do not match this gallery or the answers are invalid.")
                 return
             try:
-                saved = publish_votes(destination.parent, votes)
+                saved = save_action(action)
             except ValueError as exc:
                 self.reply(409, error=str(exc))
                 return
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, sqlite3.Error):
                 self.reply(500, error="Could not write votes. Check the output directory and its permissions.")
                 return
-            self.reply(201, path=str(saved))
+            self.reply(200, **saved)
 
     with Server(("127.0.0.1", 0), Handler) as server:
         host = f"127.0.0.1:{server.server_port}"
@@ -797,7 +880,7 @@ def main():
         "--state", type=Path, default=Path(".dtflow"), help="DTFlow state directory (default: ./.dtflow)"
     )
     parser.add_argument("--target", help="exact LoRA identifier (case-insensitive)")
-    parser.add_argument("--limit", type=int, default=5, choices=range(1, 21), metavar="1–20")
+    parser.add_argument("--limit", type=int, metavar="N", help="cap the review queue (default: no cap)")
     parser.add_argument(
         "-r",
         "--ignore-history",
@@ -813,6 +896,8 @@ def main():
         help="write or replace DIR/index.html (default: ./tmp/lora-stack-pilot/)",
     )
     args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive")
     counts = Counter()
     try:
         state = local_path(args.state)
@@ -844,32 +929,39 @@ def main():
         unique = {}
         for case in comparisons(rows, args.target):
             unique.setdefault(case_id(case), case)
-        excluded = reviewed.intersection(unique)
         total = len(unique)
-        print(f"Excluded {len(excluded)} reviewed cases.", flush=True)
-        if total and len(excluded) == total:
-            print("All eligible cases have been reviewed; no gallery written.")
-            return 0
-        selected = select_cases((case for identity, case in unique.items() if identity not in reviewed), args.limit)
         print(
             f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
             f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "
             f"incomplete or unsupported metadata: {counts['incomplete']}; "
             f"outside scope: {counts['out_of_scope']}."
         )
-        if not selected:
+        if not unique:
             print("Selected 0 cases across 0 targets; no exact recorded-setting cases found, no gallery written.")
             return 0
-        targets = len({target for target, _ in selected})
+        session = uuid.uuid4().hex if args.ignore_history else hashlib.sha256(
+            canonical([os.path.normcase(str(state)), (args.target or "").casefold(), args.limit]).encode("utf-8")
+        ).hexdigest()
+        review_path = destination.with_name(REVIEW_DB_NAME)
+        queue, excluded, unavailable, unfinished = prepare_review(
+            review_path, session, unique, reviewed, args.limit, args.ignore_history
+        )
+        print(f"Excluded {excluded} reviewed cases.", flush=True)
+        if unavailable:
+            print(f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True)
+        if not unfinished:
+            print("No unfinished cases in this review queue; no gallery written.")
+            return 0
+        targets = len({unique[key][0] for key in queue})
         print("Writing gallery…", flush=True)
         token = secrets.token_urlsafe(32)
-        html, images, expected = gallery(selected, destination, token)
+        html = gallery(destination, token)
         print(
-            f"Selected {len(selected)} of {total} cases across {targets} distinct targets.\n"
+            f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\n"
             f"Gallery file: {destination}",
             flush=True,
         )
-        serve_gallery(destination, html, images, expected, token)
+        serve_gallery(review_path, session, queue, unique, html, token)
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
