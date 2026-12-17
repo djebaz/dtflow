@@ -40,8 +40,26 @@
   [role="tab"][aria-selected="true"] { border-color: #9ab4eb; background: #303b50; }
   #results { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: .75rem; }
   #results-content, #result-cases { display: grid; gap: .5rem; }
-  #target-results { display: grid; gap: .75rem; }
-  .target-result { display: grid; gap: .35rem; padding: .65rem; background: #222630; overflow-wrap: anywhere; }
+  #target-results { display: grid; gap: .85rem; }
+  .target-result { display: grid; gap: .7rem; padding: 1rem; background: #232833; border: 1px solid #485263; border-radius: .65rem; overflow-wrap: anywhere; min-width: 0; }
+  .target-result h3 { font-size: 1.2rem; font-weight: 650; }
+  #results h2 { font-size: 1.35rem; }
+  .weight-finding { font-size: clamp(1.7rem, 3vw, 2rem); font-weight: 700; line-height: 1.12; }
+  .weight-finding.quiet { color: #d3dae7; font-weight: 550; }
+  .card-context { font-size: .875rem; color: #c3ccdc; }
+  .outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+  .outcome { padding: .6rem .75rem; border-radius: .4rem; display: grid; gap: .2rem; align-content: start; }
+  .effect { background: #3a3050; }
+  .fidelity { background: #253e5b; }
+  .outcome h4 { font-size: .875rem; margin: 0; }
+  .outcome-value { font-size: 1.65rem; font-weight: 650; line-height: 1.1; }
+  .outcome-value.quiet { font-size: .95rem; font-weight: 500; }
+  .card-action { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
+  .primary-action { color: #f5f8ff; background: #345b96; border: 1px solid #8eabe0; border-radius: .4rem; padding: .45rem .75rem; font-weight: 650; }
+  #results :focus-visible, #followup-dialog :focus-visible { outline: 2px solid #c4d7ff; outline-offset: 3px; }
+  .target-result details { border-top: 1px solid #485263; padding-top: .5rem; }
+  .target-result summary { cursor: pointer; }
+  @media (max-width: 36rem) { .outcomes { grid-template-columns: minmax(0, 1fr); } }
   #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
   #followup-content { display: grid; gap: .5rem; }
   .followup-images { display: flex; flex-wrap: wrap; gap: .5rem; }
@@ -78,7 +96,7 @@
 <main id="vote" role="tabpanel" aria-labelledby="vote-tab"></main>
 <section id="results" role="tabpanel" aria-labelledby="results-tab" hidden>
   <div class="results-controls">
-    <h2>Saved vote results</h2>
+    <h2>Which weight should I try?</h2>
     <button id="refresh-results" type="button">Refresh</button>
   </div>
   <p id="results-status" role="status"></p>
@@ -248,94 +266,180 @@
   function openFollowup(item) {
     const version = ++followupVersion;
     followupContent.replaceChildren();
-    followupHeading.textContent = item.target + " · case " + item.id;
+    followupHeading.textContent = "Refine weight · " + item.target;
     followupDialog.showModal();
     followupDialog.scrollTop = 0;
-    if (item.step === "prepare") {
-      const settings = item.proposed_settings;
-      add(followupContent, "p", "Proposed test · one image · no cost estimate available from this pilot.");
-      labeled(followupContent, "Change only:", "target weight to " + weightText(item.proposed_weight) + ".");
-      labeled(followupContent, "Ordered LoRA stack:", stackText(settings.stack));
-      labeled(followupContent, "Hold fixed:", settings.backend + " · " + settings.model_id + " · seed " +
-        settings.seed + " · " + settings.width_px + " × " + settings.height_px + " · " +
-        settings.steps + " steps · guidance " + settings.guidance + " · " + settings.sampler_id +
-        ". Keep the original prompts, companion weights, asset versions and all other generation controls.");
-      add(followupContent, "p", "No draft was created. The pilot has no supported handoff that can restore these recorded controls and prepared-asset bindings in an editable DTFlow draft.");
-      add(followupContent, "p", "In DTFlow Images, use settings from a matching original with the target still present. Verify the original backend, prompts, seed, asset versions and controls, change only the target weight, and use Queues → Use Generate settings. Set the plan to one image with the same seed. Leave it unsubmitted.");
-      return;
-    }
-    const message = add(followupContent, "p", "Opening completed images…");
+    const message = add(followupContent, "p");
     message.setAttribute("role", "status");
-    request("/results/review/" + item.id).then(result => {
-      if (version !== followupVersion || !followupDialog.open) return;
-      message.textContent = "Disclosed review only. No vote is recorded and these images are not a new blind case.";
-      const strip = add(followupContent, "div");
-      strip.className = "followup-images";
-      for (const variant of result.images) {
-        const figure = add(strip, "figure");
-        const picks = [];
-        if (result.answers.prompt_fidelity === variant.label) picks.push("Fidelity pick");
-        if (result.answers.other_loras === variant.label) picks.push("Companion-effects pick");
-        const caption = [variant.label, weightText(variant.weight), variant.context, ...picks].join(" · ");
-        const image = add(figure, "img");
-        image.alt = caption;
-        image.onerror = () => add(figure, "p", "Image unavailable.").classList.add("error");
-        image.src = variant.url;
-        add(figure, "figcaption", caption);
-        if (variant.stack) labeled(figure, "Ordered LoRA stack:", stackText(variant.stack));
+    const content = add(followupContent, "div");
+    let working = false;
+    const act = async (kind, fields = {}) => {
+      if (working) return;
+      working = true;
+      content.inert = true;
+      message.textContent = "Reading saved refinement…";
+      try {
+        const result = await request("/refine", JSON.stringify({case_id: item.id, kind, ...fields}));
+        if (result.answered === 2 && kind === "answer") {
+          if (version === followupVersion && followupDialog.open) followupDialog.close();
+          if (main.hidden) await loadResults(item.target);
+          return;
+        }
+        if (version !== followupVersion || !followupDialog.open) return;
+        content.replaceChildren();
+        message.textContent = result.exploratory
+          ? "Exploratory: recorded controls differ. These votes do not support a weight recommendation."
+          : "";
+        if (result.answered === 2) {
+          add(content, "p", "Both refinement answers are saved separately from discovery.");
+          return;
+        }
+        if (result.missing.length) {
+          add(content, "p", "Blind refinement opens only when all reference and comparison images are available.");
+          for (const variant of result.missing) {
+            add(content, "p", (variant.reference ? "Missing saved reference: " : "Needed variant: ") +
+              weightText(variant.weight) + (variant.weight === 0 ? " (explicit zero, not removal)" : "") +
+              (variant.reference ? ". Restore the original image." :
+                variant.weight === 0 ? ". Provides a numeric baseline without removing the target." :
+                ". Tests an intermediate weight while holding the original controls fixed."));
+          }
+          if (result.blocked) add(content, "p", result.blocked);
+          if (result.commands.length) {
+            add(content, "p", "Run only if you intend to generate. Use PowerShell from the DTFlow checkout with the original DT+ account. One image per command; credits may be used. Saved outputs are checked against the original controls before use.");
+            for (const command of result.commands) {
+              const row = add(content, "div");
+              const textbox = add(row, "textarea");
+              textbox.value = command;
+              textbox.readOnly = true;
+              textbox.rows = 3;
+              textbox.setAttribute("aria-label", "PowerShell generation command");
+              const copy = add(row, "button", "Copy");
+              copy.onclick = async () => {
+                try {
+                  await navigator.clipboard.writeText(command);
+                  copy.textContent = "✓ Copied";
+                  setTimeout(() => { copy.textContent = "Copy"; }, 1400);
+                } catch {
+                  textbox.focus();
+                  textbox.select();
+                  message.textContent = "Copy was unavailable. The command is selected for manual copying.";
+                }
+              };
+            }
+          }
+          if (!result.commands.length && result.missing.every(variant => !variant.reference)) {
+            add(content, "button", "Prepare commands").onclick = () => act("prepare");
+          }
+          add(content, "button", "Refresh saved images").onclick = () => act("open");
+          return;
+        }
+        add(content, "h3", result.answered === 0
+          ? "Which image gives the most useful intended effect of the target LoRA?"
+          : "Which image best follows the prompt?");
+        const strip = add(content, "div");
+        strip.className = "followup-images";
+        for (const variant of result.images) {
+          const figure = add(strip, "figure");
+          const image = add(figure, "img");
+          image.alt = "Image " + variant.label;
+          image.onerror = () => {
+            add(figure, "p", "Image unavailable. Refresh before answering.").classList.add("error");
+            choices.hidden = true;
+          };
+          image.src = variant.url;
+          add(figure, "figcaption", image.alt);
+        }
+        const choices = add(content, "div");
+        choices.className = "choices";
+        for (const [choice, caption] of [
+          ...result.images.map(({label}) => [label, "Image " + label]),
+          ["tie", "Tie"], ["cannot_tell", "Cannot tell"], ["skip", "Skip"],
+        ]) {
+          add(choices, "button", caption).onclick = () => act("answer", {index: result.answered, choice});
+        }
+        add(content, "button", "Refresh saved images").onclick = () => act("open");
+      } catch (error) {
+        if (version === followupVersion && followupDialog.open) {
+          message.textContent = error.message;
+          if (!content.childElementCount) add(content, "button", "Retry").onclick = () => act(kind, fields);
+        }
+      } finally {
+        working = false;
+        content.inert = false;
       }
-    }).catch(error => {
-      if (version === followupVersion && followupDialog.open) message.textContent = error.message;
-    });
+    };
+    act("open");
   }
 
   function showTargets(targets) {
     targetResults.replaceChildren();
-    if (!targets.length) add(targetResults, "p", "No completed targets in this pass yet.");
+    if (!targets.length) add(targetResults, "p", "No targets found in this pass.");
+    function outcome(row, label, value, tone) {
+      const area = add(row, "section");
+      area.className = "outcome " + tone;
+      add(area, "h4", label);
+      add(area, "p", value ?? "No image picked").className = "outcome-value" +
+        (value === null || typeof value !== "number" && value !== "Removed" ? " quiet" : "");
+    }
     for (const item of targets) {
       const card = add(targetResults, "article");
       card.className = "target-result";
-      add(card, "h3", item.target);
-      const describe = role => Object.hasOwn(item.weights, role)
-        ? (role === "removed" ? "target removed" : "weight " + weightText(item.weights[role]))
-        : resultLabels[role];
-      const picks = [item.answers.prompt_fidelity, item.answers.other_loras];
-      const tested = Object.values(item.weights).map(weightText).join(" / ");
-      const stack = item.stack === null ? "not recoverable" : stackText(item.stack) || "none";
-      labeled(card, "What we know:", "Case " + item.id + " · tested " + tested + " · companions: " + stack +
-        ". " + (item.blind ? "Before reveal" : "Other completed") + " — fidelity: " + describe(picks[0]) +
-        "; companion effects: " + describe(picks[1]) + ".");
-      if (!item.step) {
-        let unresolved = "No directional trade-off established by two different image picks before reveal.";
-        if (item.blind && item.comparison === "different_image") {
-          unresolved = item.stack === null ? "The picks differ, but the original controls and stack could not be verified."
-            : "The picks differ, but no companions were active in this case.";
+      card.dataset.target = item.target;
+      const name = item.target.split(/[\\/]/).at(-1).replace(/\.(ckpt|safetensors)$/i, "").replaceAll("_", " ");
+      const header = add(card, "header");
+      add(header, "h3", name || item.target);
+      const active = item.stack?.filter(([, weight]) => weight !== 0);
+      if (item.id) add(header, "p", !active ? "Companion stack unavailable"
+        : !active.length ? "No active companions"
+        : "With " + active.length + " active companion" + (active.length === 1 ? "" : "s")).className = "card-context";
+
+      const refinement = item.refinement;
+      const [effect, fidelity] = refinement?.weights ?? [null, null];
+      const recommended = refinement?.controlled && typeof effect === "number" && effect === fidelity;
+      const discoveryWeight = role => item.blind && item.weights && Object.hasOwn(item.weights, role)
+        ? item.weights[role] ?? "Removed" : null;
+      const prompt = discoveryWeight(item.answers?.prompt_fidelity);
+      const companion = discoveryWeight(item.answers?.other_loras);
+      const split = refinement ? refinement.controlled && effect !== null && fidelity !== null && effect !== fidelity
+        : item.blind && prompt !== null && companion !== null && prompt !== companion;
+      const verdict = recommended ? "Try weight " + effect
+        : split ? "Two weights, two different strengths" : "No weight recommendation yet";
+      add(card, "p", verdict).className = "weight-finding" + (!recommended && !split ? " quiet" : "");
+      const row = add(card, "div");
+      row.className = "outcomes";
+      if (!refinement && split) outcome(row, "Companion effects", companion, "effect");
+      else outcome(row, "Target LoRA effect", refinement ? effect : "Not rated yet", "effect");
+      outcome(row, "Prompt fidelity", refinement ? fidelity : prompt, "fidelity");
+
+      const actions = add(card, "div");
+      actions.className = "card-action";
+      const context = refinement && !refinement.controlled ? "Exploratory: recorded controls differed."
+        : recommended ? "Both questions picked this weight. Nearby weights are not validated."
+        : !refinement && split ? "Target effect not rated yet."
+        : !item.can_refine ? "A completed comparison with its original images is needed."
+        : refinement ? "No single numeric weight won both questions." : "One comparison, not a general recommendation.";
+      add(actions, "p", context).className = "card-context";
+      const action = add(actions, "button",
+        item.can_refine && !item.needs_images ? "Refine weight" : "View missing variants");
+      action.className = "primary-action";
+      action.onclick = () => {
+        if (item.can_refine) openFollowup(item);
+        else {
+          ++followupVersion;
+          followupHeading.textContent = "Missing references";
+          followupContent.replaceChildren();
+          add(followupContent, "p", "Complete an original comparison and keep its saved images available before refining this LoRA.");
+          followupDialog.showModal();
         }
-        labeled(card, "What's unresolved:", unresolved);
-        labeled(card, "What to do next:", "No test suggested.");
-        continue;
+      };
+      const details = add(card, "details");
+      add(details, "summary", "Details");
+      labeled(details, "LoRA identifier", item.target);
+      if (item.id) {
+        labeled(details, "Case ID", item.id);
+        labeled(details, "Companion stack", item.stack ? stackText(item.stack) || "None" : "Unknown");
+        labeled(details, "Tested weights", Object.values(item.weights).map(weightText).join(" / "));
       }
-      const weight = weightText(item.proposed_weight);
-      const unresolved = {
-        tested: "Weight " + weight + " was tested, but the votes don't tell us whether it was an acceptable compromise.",
-        removal: "The votes don't establish an acceptable compromise. Removal isn't a numeric weight.",
-        no_editable_midpoint: "The votes don't establish a compromise, and no editable midpoint is available.",
-        matching: "The saved votes don't establish whether weight " + weight + " is an acceptable compromise.",
-        exploratory: "Weight " + weight + " hasn't been tested under these recorded controls.",
-        prepare: "No existing image at an intermediate weight was found under these recorded controls.",
-      };
-      labeled(card, "What's unresolved:", unresolved[item.step]);
-      const next = {
-        tested: "Inspect the tested intermediate alongside the two picks.",
-        removal: "Inspect the original comparison; don't interpolate from removal.",
-        no_editable_midpoint: "Inspect the original comparison.",
-        matching: "Review the existing weight " + weight + " image with matching recorded controls.",
-        exploratory: "Inspect the weight " + weight + " example for ideas only; its different controls cannot resolve this case.",
-        prepare: "Inspect the proposed settings for one image at weight " + weight + " with the original controls held fixed.",
-      };
-      labeled(card, "What to do next:", next[item.step]);
-      const action = add(add(card, "div"), "button", item.step === "prepare" ? "Prepare test" : "Review existing images");
-      action.onclick = () => openFollowup(item);
     }
   }
 
@@ -373,7 +477,7 @@
     showTargets(result.targets);
   }
 
-  async function loadResults() {
+  async function loadResults(focusTarget) {
     const version = ++resultsVersion;
     resultsStatus.textContent = "Reading saved votes…";
     targetResults.hidden = resultsDetails.hidden = true;
@@ -382,6 +486,10 @@
       if (version !== resultsVersion) return;
       showResults(result);
       targetResults.hidden = resultsDetails.hidden = false;
+      if (typeof focusTarget === "string") {
+        const card = [...targetResults.children].find(node => node.dataset.target === focusTarget);
+        card?.querySelector("button")?.focus();
+      }
       resultsStatus.textContent = "Current " + (result.fresh ? "fresh (-r)" : "ordinary") + " review pass (" +
         result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded.";
     } catch (error) {
@@ -424,7 +532,7 @@
     };
   }
   resultsTab.disabled = !localGallery;
-  refreshResults.onclick = loadResults;
+  refreshResults.onclick = () => loadResults();
   targetFilter.onchange = companionFilter.onchange = () => showCompleted(true);
   moreResults.onclick = () => { caseLimit += 20; showCompleted(); };
 

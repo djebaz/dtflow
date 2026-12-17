@@ -1,7 +1,6 @@
 """Read-only vote analysis for one private LoRA stack pilot pass."""
 
 from collections import Counter, defaultdict
-from decimal import Decimal
 import json
 
 
@@ -14,14 +13,12 @@ class Followups:
 
     def __init__(self, rows, targets):
         self.matching = defaultdict(dict)
-        self.same_asset = {}
         for row in rows:
             for index, item in enumerate(row.stack):
-                if item.name not in targets or item.weight <= 0:
+                if item.name not in targets:
                     continue
-                context, asset = self.keys(row, index)
+                context, _ = self.keys(row, index)
                 self.keep_first(self.matching[context], item.weight, row)
-                self.keep_first(self.same_asset, (asset, item.weight), row)
 
     @staticmethod
     def keep_first(mapping, key, row):
@@ -33,37 +30,6 @@ class Followups:
         item = row.stack[index]
         asset = (item.name, item.wire, item.digest)
         return (row.key, row.stack[:index], row.stack[index + 1 :], asset), asset
-
-    def plan(self, case, fidelity, companions):
-        """One next step for two different image picks in a completed blind case."""
-        target, variants = case
-        baseline = variants[0][1]
-        index = next(i for i, item in enumerate(baseline.stack) if item.name == target)
-        if fidelity is None or companions is None:
-            # Removal is not an explicit zero and must not anchor interpolation.
-            return "removal", None, None
-        low, high = sorted((fidelity, companions))
-        tested = [weight for weight, _ in variants if weight is not None and low < weight < high]
-        midpoint = (Decimal(str(low)) + Decimal(str(high))) / 2
-        if tested:
-            return "tested", tested[0], None
-
-        context, asset = self.keys(baseline, index)
-        matching = self.matching.get(context, {})
-        between = [weight for weight in matching if low < weight < high]
-        if between:
-            weight = min(between, key=lambda value: (abs(Decimal(str(value)) - midpoint), value))
-            return "matching", weight, matching[weight]
-        # Propose one midpoint only if the desktop's editable range and precision can represent it.
-        if midpoint > 3:
-            return "no_editable_midpoint", None, None
-        weight = float(midpoint.quantize(Decimal("0.01")))
-        if not (low < weight < high and 0 < weight <= 3):
-            return "no_editable_midpoint", None, None
-        exploratory = self.same_asset.get((asset, weight))
-        if exploratory is not None:
-            return "exploratory", weight, exploratory
-        return "prepare", weight, None
 
 
 def _role(image, highest):
