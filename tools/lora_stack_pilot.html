@@ -40,26 +40,41 @@
   [role="tab"][aria-selected="true"] { border-color: #9ab4eb; background: #303b50; }
   #results { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: .75rem; }
   #results-content, #result-cases { display: grid; gap: .5rem; }
-  #target-results { display: grid; gap: .85rem; }
-  .target-result { display: grid; gap: .7rem; padding: 1rem; background: #232833; border: 1px solid #485263; border-radius: .65rem; overflow-wrap: anywhere; min-width: 0; }
-  .target-result h3 { font-size: 1.2rem; font-weight: 650; }
-  #results h2 { font-size: 1.35rem; }
-  .weight-finding { font-size: clamp(1.7rem, 3vw, 2rem); font-weight: 700; line-height: 1.12; }
-  .weight-finding.quiet { color: #d3dae7; font-weight: 550; }
-  .card-context { font-size: .875rem; color: #c3ccdc; }
-  .outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+  #target-results { display: grid; gap: .7rem; min-width: 0; }
+  .results-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .65rem; flex-wrap: wrap; border-top: 1px solid #465063; padding-top: .7rem; }
+  #results h2 { font-size: clamp(1.8rem, 3.2vw, 2.65rem); line-height: 1.1; }
+  #results-status { color: #c3ccdc; }
+  .target-result { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr) auto; align-items: center; gap: .65rem 1rem; padding: .8rem 1.15rem; background: #222730; border: 1px solid #495264; border-radius: .65rem; overflow-wrap: anywhere; min-width: 0; }
+  .target-result.supported { border-color: #9ab8e9; }
+  .target-result.compact { grid-template-columns: minmax(0, .85fr) minmax(0, 1.8fr) auto; }
+  .card-name h3 { font-size: 1.25rem; font-weight: 650; line-height: 1.17; }
+  .card-name, .card-verdict, .outcomes { min-width: 0; }
+  .card-context { font-size: .875rem; color: #c3ccdc; margin-top: .2rem; }
+  .weight-finding { font-size: 1.12rem; font-weight: 700; line-height: 1.22; }
+  .supported .weight-finding { font-size: 1.65rem; }
+  .compact .weight-finding { color: #e2e8f4; font-weight: 550; }
+  .outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; border-inline-start: 1px solid #495264; padding-inline-start: .9rem; }
   .outcome { padding: .6rem .75rem; border-radius: .4rem; display: grid; gap: .2rem; align-content: start; }
-  .effect { background: #3a3050; }
-  .fidelity { background: #253e5b; }
+  .effect { background: #433256; }
+  .fidelity { background: #29486c; }
+  .companion { background: #39484d; border: 1px solid #79918e; }
   .outcome h4 { font-size: .875rem; margin: 0; }
-  .outcome-value { font-size: 1.65rem; font-weight: 650; line-height: 1.1; }
+  .outcome-value { font-size: 1.85rem; font-weight: 700; line-height: 1.1; }
   .outcome-value.quiet { font-size: .95rem; font-weight: 500; }
-  .card-action { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
-  .primary-action { color: #f5f8ff; background: #345b96; border: 1px solid #8eabe0; border-radius: .4rem; padding: .45rem .75rem; font-weight: 650; }
+  .primary-action { justify-self: end; color: #f5f8ff; background: #345b96; border: 1px solid #8eabe0; border-radius: .4rem; padding: .55rem .8rem; font-weight: 650; }
   #results :focus-visible, #followup-dialog :focus-visible { outline: 2px solid #c4d7ff; outline-offset: 3px; }
-  .target-result details { border-top: 1px solid #485263; padding-top: .5rem; }
-  .target-result summary { cursor: pointer; }
-  @media (max-width: 36rem) { .outcomes { grid-template-columns: minmax(0, 1fr); } }
+  .target-result details { grid-column: 1 / -1; border-top: 1px solid #485263; padding-top: .45rem; }
+  .target-result summary { cursor: pointer; font-size: .875rem; }
+  @media (max-width: 64rem) {
+    .target-result, .target-result.compact { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+    .outcomes { padding-inline-start: 0; border: 0; }
+    .compact .card-verdict { grid-column: 2; }
+  }
+  @media (max-width: 36rem) {
+    .target-result, .target-result.compact, .outcomes { grid-template-columns: minmax(0, 1fr); }
+    .compact .card-verdict { grid-column: auto; }
+    .primary-action { justify-self: start; }
+  }
   #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
   #followup-content { display: grid; gap: .5rem; }
   .followup-images { display: flex; flex-wrap: wrap; gap: .5rem; }
@@ -95,7 +110,7 @@
 <p id="save-location"></p>
 <main id="vote" role="tabpanel" aria-labelledby="vote-tab"></main>
 <section id="results" role="tabpanel" aria-labelledby="results-tab" hidden>
-  <div class="results-controls">
+  <div class="results-heading">
     <h2>Which weight should I try?</h2>
     <button id="refresh-results" type="button">Refresh</button>
   </div>
@@ -129,7 +144,7 @@
 </dialog>
 <dialog id="followup-dialog" data-panel aria-labelledby="followup-heading">
   <button type="button" autofocus>Close follow-up</button>
-  <h2 id="followup-heading"></h2>
+<h2 id="followup-heading" tabindex="-1"></h2>
   <div id="followup-content"></div>
 </dialog>
 <script type="application/json" id="cases"><!-- CASE_DATA --></script>
@@ -263,52 +278,69 @@
     line.append(content);
   }
 
+  function displayTarget(target) {
+    return target.split(/[\\/]/).at(-1).replace(/\.(ckpt|safetensors)$/i, "").replaceAll("_", " ") || target;
+  }
+
   function openFollowup(item) {
     const version = ++followupVersion;
     followupContent.replaceChildren();
-    followupHeading.textContent = "Refine weight · " + item.target;
+    followupHeading.textContent = "Refine weight · " + displayTarget(item.target);
     followupDialog.showModal();
     followupDialog.scrollTop = 0;
     const message = add(followupContent, "p");
     message.setAttribute("role", "status");
     const content = add(followupContent, "div");
-    let working = false;
+    let working = false, testId;
     const act = async (kind, fields = {}) => {
       if (working) return;
       working = true;
       content.inert = true;
       message.textContent = "Reading saved refinement…";
       try {
-        const result = await request("/refine", JSON.stringify({case_id: item.id, kind, ...fields}));
+        const result = await request("/refine", JSON.stringify({case_id: item.id, kind, test_id: testId, ...fields}));
+        testId = result.test_id;
         if (result.answered === 2 && kind === "answer") {
           if (version === followupVersion && followupDialog.open) followupDialog.close();
-          if (main.hidden) await loadResults(item.target);
+          if (version === followupVersion && main.hidden) await loadResults(item.target);
           return;
         }
         if (version !== followupVersion || !followupDialog.open) return;
         content.replaceChildren();
-        message.textContent = result.exploratory
-          ? "Exploratory: recorded controls differ. These votes do not support a weight recommendation."
-          : "";
+        content.inert = false;
+        message.textContent = "";
         if (result.answered === 2) {
-          add(content, "p", "Both refinement answers are saved separately from discovery.");
+          followupHeading.textContent = "No useful next test";
+          add(content, "p", result.reason ?? "Both refinement answers are saved separately from discovery.");
+          followupHeading.focus();
           return;
         }
         if (result.missing.length) {
+          followupHeading.textContent = result.blocked ? "Command unavailable"
+            : result.commands.length ? "Commands ready" : "Images needed";
           if (result.blocked) {
-            add(content, "h3", "Command unavailable for this engine");
-            add(content, "p", result.engine + ": " + result.blocked);
+            const configFields = result.blocked.startsWith("The CLI configuration cannot preserve:");
+            add(content, "p", result.engine + ": " + (configFields
+              ? "Some original settings can't be carried over by the command." : result.blocked));
+            const details = add(content, "details");
+            add(details, "summary", "Technical details");
+            labeled(details, "Recorded engine", result.engine);
+            add(details, "p", result.blocked);
           }
-          add(content, "p", "Blind refinement opens only when all reference and comparison images are available.");
+          const list = add(content, "ul");
           for (const variant of result.missing) {
-            add(content, "p", (variant.reference ? "Missing saved reference: " : "Needed variant: ") +
+            add(list, "li", (variant.reference ? "Missing reference: " : "Weight ") +
               weightText(variant.weight) + (variant.weight === 0 ? " (explicit zero, not removal)" : "") +
               (variant.reference ? ". Restore the original image." :
                 variant.weight === 0 ? ". Provides a numeric baseline without removing the target." :
                 ". Tests an intermediate weight while holding the original controls fixed."));
           }
           if (result.blocked) {
-            add(content, "p", "Restore any missing original image or LoRA receipt, then refresh. If this engine cannot reproduce the case, choose another comparison. No command was prepared.");
+            add(content, "p", "Restore the missing originals or LoRAs, then refresh. If this engine can't reproduce the case, use another comparison.");
+          }
+          if (result.can_explore) {
+            add(content, "p", "Saved examples are available at these weights, but their recorded controls differ.");
+            add(content, "button", "Use existing images · exploratory").onclick = () => act("explore");
           }
           if (result.commands.length) {
             add(content, "p", "Run only if you intend to generate. Use PowerShell from the DTFlow checkout with the original DT+ account. One image per command; credits may be used. Saved outputs are checked against the original controls before use.");
@@ -336,12 +368,18 @@
           if (!result.blocked && !result.commands.length && result.missing.every(variant => !variant.reference)) {
             add(content, "button", "Prepare commands").onclick = () => act("prepare");
           }
-          add(content, "button", "Refresh saved images").onclick = () => act("open");
+          add(content, "button", "Refresh saved images").onclick = () => act("refresh");
+          followupHeading.focus();
           return;
         }
-        add(content, "h3", result.answered === 0
+        followupHeading.textContent = "Refine weight · " + displayTarget(item.target);
+        message.textContent = result.exploratory
+          ? "Exploratory: recorded controls differ. These votes cannot support a weight recommendation."
+          : "Matching recorded controls · weights hidden";
+        const question = add(content, "h3", result.answered === 0
           ? "Which image gives the most useful intended effect of the target LoRA?"
           : "Which image best follows the prompt?");
+        question.tabIndex = -1;
         const strip = add(content, "div");
         strip.className = "followup-images";
         for (const variant of result.images) {
@@ -363,7 +401,8 @@
         ]) {
           add(choices, "button", caption).onclick = () => act("answer", {index: result.answered, choice});
         }
-        add(content, "button", "Refresh saved images").onclick = () => act("open");
+        add(content, "button", "Refresh saved images").onclick = () => act("refresh");
+        question.focus();
       } catch (error) {
         if (version === followupVersion && followupDialog.open) {
           message.textContent = error.message;
@@ -377,6 +416,34 @@
     act("open");
   }
 
+  function targetFinding(item) {
+    const refinement = item.refinement?.controlled ? item.refinement : null;
+    const discoveryWeight = role => item.blind && item.weights && Object.hasOwn(item.weights, role)
+      ? item.weights[role] ?? "Removed" : null;
+    const fidelity = refinement ? refinement.weights[1] : discoveryWeight(item.answers?.prompt_fidelity);
+    const effect = refinement ? refinement.weights[0] : discoveryWeight(item.answers?.other_loras);
+    const supported = refinement && typeof effect === "number" && effect === fidelity;
+    const effectLabel = refinement ? "Target LoRA effect" : "Companion effects";
+    const effectShort = refinement ? "target effect" : "companions";
+    const named = value => value === "Removed" ? "Removal" : String(value);
+    let verdict = "No weight recommendation yet";
+    let context = item.can_refine ? "" : "An original completed comparison is needed.";
+    if (supported) {
+      verdict = "Try " + effect;
+      context = "Both questions picked this tested weight.";
+    } else if (fidelity !== null && effect !== null && fidelity !== effect) {
+      verdict = named(fidelity) + " for fidelity · " + named(effect) + " for " + effectShort;
+    } else if (fidelity !== null) {
+      verdict = named(fidelity) + " led on prompt fidelity";
+    } else if (effect !== null) {
+      verdict = named(effect) + " led on " + effectShort;
+    }
+    const partial = fidelity !== null || effect !== null;
+    if (partial && !refinement) context = "Target effect not rated in discovery.";
+    if (item.refinement && !item.refinement.controlled) context = "Exploratory votes do not support a recommendation.";
+    return {fidelity, effect, effectLabel, verdict, context, rank: supported ? 0 : partial ? 1 : 2};
+  }
+
   function showTargets(targets) {
     targetResults.replaceChildren();
     if (!targets.length) add(targetResults, "p", "No targets found in this pass.");
@@ -384,55 +451,42 @@
       const area = add(row, "section");
       area.className = "outcome " + tone;
       add(area, "h4", label);
-      add(area, "p", value ?? "No image picked").className = "outcome-value" +
-        (value === null || typeof value !== "number" && value !== "Removed" ? " quiet" : "");
+      add(area, "p", value ?? "No image picked").className = "outcome-value" + (value === null ? " quiet" : "");
     }
-    for (const item of targets) {
+    const cards = targets.map(item => ({item, ...targetFinding(item)}));
+    cards.sort((a, b) => a.rank - b.rank || a.item.target.localeCompare(b.item.target));
+    for (const {item, fidelity, effect, effectLabel, verdict, context, rank} of cards) {
       const card = add(targetResults, "article");
-      card.className = "target-result";
+      card.className = "target-result" + (rank === 0 ? " supported" : rank === 2 ? " compact" : "");
       card.dataset.target = item.target;
-      const name = item.target.split(/[\\/]/).at(-1).replace(/\.(ckpt|safetensors)$/i, "").replaceAll("_", " ");
-      const header = add(card, "header");
-      add(header, "h3", name || item.target);
+      const name = displayTarget(item.target);
+      const identity = add(card, "div");
+      identity.className = "card-name";
+      add(identity, "h3", name);
       const active = item.stack?.filter(([, weight]) => weight !== 0);
-      if (item.id) add(header, "p", !active ? "Companion stack unavailable"
+      if (item.id) add(identity, "p", !active ? "Companion stack unavailable"
         : !active.length ? "No active companions"
         : "With " + active.length + " active companion" + (active.length === 1 ? "" : "s")).className = "card-context";
 
-      const refinement = item.refinement;
-      const [effect, fidelity] = refinement?.weights ?? [null, null];
-      const recommended = refinement?.controlled && typeof effect === "number" && effect === fidelity;
-      const discoveryWeight = role => item.blind && item.weights && Object.hasOwn(item.weights, role)
-        ? item.weights[role] ?? "Removed" : null;
-      const prompt = discoveryWeight(item.answers?.prompt_fidelity);
-      const companion = discoveryWeight(item.answers?.other_loras);
-      const split = refinement ? refinement.controlled && effect !== null && fidelity !== null && effect !== fidelity
-        : item.blind && prompt !== null && companion !== null && prompt !== companion;
-      const verdict = recommended ? "Try weight " + effect
-        : split ? "Two weights, two different strengths" : "No weight recommendation yet";
-      add(card, "p", verdict).className = "weight-finding" + (!recommended && !split ? " quiet" : "");
-      const row = add(card, "div");
-      row.className = "outcomes";
-      if (!refinement && split) outcome(row, "Companion effects", companion, "effect");
-      else outcome(row, "Target LoRA effect", refinement ? effect : "Not rated yet", "effect");
-      outcome(row, "Prompt fidelity", refinement ? fidelity : prompt, "fidelity");
-
-      const actions = add(card, "div");
-      actions.className = "card-action";
-      const context = refinement && !refinement.controlled ? "Exploratory: recorded controls differed."
-        : recommended ? "Both questions picked this weight. Nearby weights are not validated."
-        : !refinement && split ? "Target effect not rated yet."
-        : !item.can_refine ? "A completed comparison with its original images is needed."
-        : refinement ? "No single numeric weight won both questions." : "One comparison, not a general recommendation.";
-      add(actions, "p", context).className = "card-context";
-      const action = add(actions, "button",
-        item.can_refine && !item.needs_images ? "Refine weight" : "View missing variants");
+      if (rank !== 2) {
+        const row = add(card, "div");
+        row.className = "outcomes";
+        outcome(row, "Prompt fidelity", fidelity, "fidelity");
+        if (effect === null && effectLabel === "Companion effects") outcome(row, "Target LoRA effect", "Not rated", "effect");
+        else outcome(row, effectLabel, effect, effectLabel === "Companion effects" ? "companion" : "effect");
+      }
+      const finding = add(card, "div");
+      finding.className = "card-verdict";
+      add(finding, "p", verdict).className = "weight-finding";
+      if (context) add(finding, "p", context).className = "card-context";
+      const action = add(card, "button", "Refine weight");
       action.className = "primary-action";
+      action.setAttribute("aria-label", "Refine weight: " + name);
       action.onclick = () => {
         if (item.can_refine) openFollowup(item);
         else {
           ++followupVersion;
-          followupHeading.textContent = "Missing references";
+          followupHeading.textContent = "Images needed";
           followupContent.replaceChildren();
           add(followupContent, "p", "Complete an original comparison and keep its saved images available before refining this LoRA.");
           followupDialog.showModal();
@@ -443,8 +497,15 @@
       labeled(details, "LoRA identifier", item.target);
       if (item.id) {
         labeled(details, "Case ID", item.id);
+        labeled(details, "Discovery sample", item.blind ? "Both answers saved before reveal" : "Other completed case");
         labeled(details, "Companion stack", item.stack ? stackText(item.stack) || "None" : "Unknown");
-        labeled(details, "Tested weights", Object.values(item.weights).map(weightText).join(" / "));
+        labeled(details, "Discovery weights", Object.values(item.weights).map(weightText).join(" / "));
+        if (item.settings) {
+          const settings = item.settings;
+          labeled(details, "Recorded settings", settings.engine + " · " + settings.model_id + " · seed " +
+            settings.seed + " · " + settings.width_px + " × " + settings.height_px + " · " + settings.sampler_id);
+        }
+        labeled(details, "Completed refinements", String(item.refinement_count ?? 0));
       }
     }
   }

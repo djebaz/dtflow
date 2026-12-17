@@ -13,12 +13,14 @@ class Followups:
 
     def __init__(self, rows, targets):
         self.matching = defaultdict(dict)
+        self.examples = {}
         for row in rows:
             for index, item in enumerate(row.stack):
                 if item.name not in targets:
                     continue
                 context, _ = self.keys(row, index)
                 self.keep_first(self.matching[context], item.weight, row)
+                self.keep_first(self.examples, (row.settings["backend"], item.name, item.digest, item.weight), row)
 
     @staticmethod
     def keep_first(mapping, key, row):

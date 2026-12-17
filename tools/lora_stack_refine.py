@@ -3,6 +3,7 @@
 from contextlib import closing
 from dataclasses import fields, replace
 from decimal import Decimal
+from itertools import pairwise
 import json
 import re
 import sqlite3
@@ -16,6 +17,10 @@ ENGINES = {"drawthings-cloud": ("DT+ Cloud", "cloud"), "drawthings-grpc": ("Draw
 
 def engine_name(backend):
     return ENGINES.get(backend, (backend, None))[0]
+
+
+def config_name(test_id, index):
+    return f"{PREFIX}{test_id}-{index + 1}.json"
 
 
 def check_cloud_bindings(state, bindings):
@@ -67,18 +72,63 @@ def variant_plan(case, catalog, hints):
         middle = float((Decimal(str(high)) / 2).quantize(Decimal("0.01")))
         if 0 < middle < high and middle <= 3:
             return [(high, baseline), (0, matching.get(0)), (middle, matching.get(middle))]
-    if len(variants) == 2 and all(value is not None for value in hints) and hints[0] != hints[1]:
+    if all(value is not None for value in hints) and hints[0] != hints[1]:
         low, high = sorted(hints)
-        midpoint = (Decimal(str(low)) + Decimal(str(high))) / 2
-        existing = [value for value in matching if low < value < high]
-        if existing:
-            weight = min(existing, key=lambda value: (abs(Decimal(str(value)) - midpoint), value))
-            return [*variants, (weight, matching[weight])]
-        if midpoint <= 3:
-            weight = float(midpoint.quantize(Decimal("0.01")))
-            if low < weight < high:
-                return [*variants, (weight, None)]
+        candidate = intermediate(low, high, matching, set())
+        if candidate:
+            return [(high, weights[high]), (low, weights[low]), candidate]
     return variants
+
+
+def intermediate(low, high, matching, tested):
+    midpoint = (Decimal(str(low)) + Decimal(str(high))) / 2
+    existing = [value for value in matching if low < value < high and value not in tested]
+    if existing:
+        weight = min(existing, key=lambda value: (abs(Decimal(str(value)) - midpoint), value))
+        return weight, matching[weight]
+    bounds = sorted({low, high, *(value for value in tested if value is not None and low < value < high)})
+    for left, right in sorted(pairwise(bounds), key=lambda gap: (-(gap[1] - gap[0]), gap[0])):
+        mid = (Decimal(str(left)) + Decimal(str(right))) / 2
+        if mid <= 3:
+            weight = float(mid.quantize(Decimal("0.01")))
+            if left < weight < right:
+                return weight, None
+    return None
+
+
+def picks(test):
+    return [
+        test["variants"][test["order"][ord(choice) - ord("A")]] if choice in ("A", "B", "C") else None
+        for choice in test["answers"]
+    ]
+
+
+def next_plan(case, catalog, test):
+    """Keep the useful anchors, and add at most one new weight to a controlled comparison."""
+    if test["exploratory"]:
+        return None, "Exploratory results can't define a controlled follow-up."
+    selected = picks(test)
+    if any(item is None or item["weight"] is None for item in selected):
+        return None, "The last comparison did not pick two numeric reference weights."
+    low, high = sorted(selected, key=lambda item: item["weight"])
+    if low["weight"] == high["weight"]:
+        lower = [item for item in test["variants"] if item["weight"] is not None and item["weight"] < high["weight"]]
+        if not lower:
+            return None, "Both questions picked the lightest numeric weight in the comparison."
+        low = max(lower, key=lambda item: item["weight"])
+    target, variants = case
+    baseline = variants[0][1]
+    index = next(i for i, item in enumerate(baseline.stack) if item.name == target)
+    context, _ = catalog.keys(baseline, index)
+    tested = {item["weight"] for run in [*test.get("history", []), test] for item in run["variants"]}
+    candidate = intermediate(low["weight"], high["weight"], catalog.matching.get(context, {}), tested)
+    if candidate is None:
+        return (
+            None,
+            "No distinct unused weight or matching saved image fits between these references at the pilot's precision.",
+        )
+    weight, row = candidate
+    return [dict(high), dict(low), {"weight": weight, "output": row.identity if row else None}], None
 
 
 def config_command(raw, target, weight, backend, state, path):

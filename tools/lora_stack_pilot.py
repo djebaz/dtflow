@@ -807,6 +807,12 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             base = case[1][0][1] if case else None
             stack = [[lora.name, lora.weight] for lora in base.stack if lora.name != target] if base else None
             item = {**entry, "step": None, "stack": stack}
+            if base is not None:
+                request = base.settings["request"]
+                item["settings"] = {
+                    "engine": refine.engine_name(base.settings["backend"]),
+                    **{key: request[key] for key in ("model_id", "seed", "width_px", "height_px", "sampler_id")},
+                }
             if directional and case is not None:
                 item["step"] = "directional"
             item["can_refine"] = case is not None
@@ -820,16 +826,18 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         row is None or not row.image.is_file() for _, row in refine.variant_plan(case, catalog, hints)
                     )
                 )
-            if test and len(test["answers"]) == 2:
-                weights = []
-                for choice in test["answers"]:
-                    index = ord(choice) - ord("A") if choice in ("A", "B", "C") else -1
-                    if index < 0:
-                        weights.append(None)
-                    else:
-                        weight = test["variants"][test["order"][index]]["weight"]
-                        weights.append("Removed" if weight is None else weight)
-                item["refinement"] = {"weights": weights, "controlled": not test["exploratory"]}
+            if test:
+                complete = [run for run in [*test.get("history", []), test] if len(run["answers"]) == 2]
+                finding = next(
+                    (run for run in reversed(complete) if not run["exploratory"]), complete[-1] if complete else None
+                )
+                if finding:
+                    weights = [
+                        None if pick is None else "Removed" if pick["weight"] is None else pick["weight"]
+                        for pick in refine.picks(finding)
+                    ]
+                    item["refinement"] = {"weights": weights, "controlled": not finding["exploratory"]}
+                item["refinement_count"] = len(complete)
             if previous is None or item["step"] is not None or test:
                 targets[target] = item
         for target in {case[0] for case in cases.values()} - targets.keys():
@@ -841,7 +849,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             raise ValueError("Invalid refinement action.")
         kind, identity = action.get("kind"), action.get("case_id")
         if (
-            kind not in ("open", "prepare", "answer")
+            kind not in ("open", "refresh", "prepare", "explore", "answer")
             or not isinstance(identity, str)
             or not re.fullmatch(r"[a-f0-9]{20}", identity)
         ):
@@ -866,7 +874,32 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             ).fetchone()
             if stored:
                 test = json.loads(stored[0])
+                if kind != "open" and action.get("test_id") != test["id"]:
+                    raise ValueError("This refinement changed in another tab. Close it and reopen the card.")
+                if kind == "open" and len(test["answers"]) == 2:
+                    plan, reason = refine.next_plan(case, catalog, test)
+                    if plan is None:
+                        return {"answered": 2, "reason": reason, "test_id": test["id"]}
+                    history = test.pop("history", [])
+                    # Previously linked generations remain tied to their old config names.
+                    for index, variant in enumerate(test["variants"]):
+                        if variant["output"] not in by_output:
+                            variant.setdefault("config", refine.config_name(test["id"], index))
+                    for variant in plan[:2]:
+                        previous = next(item for item in test["variants"] if item["output"] == variant["output"])
+                        if "config" in previous:
+                            variant["config"] = previous["config"]
+                    test = {
+                        "id": uuid.uuid4().hex,
+                        "variants": plan,
+                        "answers": [],
+                        "order": None,
+                        "exploratory": False,
+                        "history": [*history, test],
+                    }
             else:
+                if kind != "open":
+                    raise ValueError("Open the refinement from its card first.")
                 labels, answers = record["display_to_output"], record["answers"]
                 hints = [
                     labels.get(answers[q]["choice"], {}).get("target_weight")
@@ -916,21 +949,25 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             raw = source.execute(
                 "SELECT request_json FROM attempts WHERE attempt_id=?", (baseline.identity.rsplit(":", 1)[0],)
             ).fetchone()
-            located, missing, commands = [], [], []
+            located, missing, commands, existing_commands = [], [], [], []
             blocked = None
             planned_outputs = {variant["output"] for variant in test["variants"]}
             for weight, row in original:
-                if row.identity not in planned_outputs and (
-                    local_path(row.image) != row.image or not row.image.is_file()
+                if (
+                    not test.get("history")
+                    and row.identity not in planned_outputs
+                    and (local_path(row.image) != row.image or not row.image.is_file())
                 ):
                     missing.append({"weight": weight, "reference": True})
                     blocked = "Restore the missing saved reference; this pilot will not regenerate it."
+            target_asset = next(item for item in baseline.stack if item.name == target)
+            alternatives = {}
             for index, variant in enumerate(test["variants"]):
                 weight, output = variant["weight"], variant["output"]
-                name = f"{refine.PREFIX}{test['id']}-{index + 1}.json"
+                name = variant.get("config", refine.config_name(test["id"], index))
                 row = by_output.get(output)
                 found = (
-                    (row, False)
+                    (row, variant.get("exploratory", False))
                     if row is not None and local_path(row.image) == row.image and row.image.is_file()
                     else None
                 )
@@ -960,6 +997,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 if output is not None:
                     blocked = "Restore the missing saved reference; this pilot will not regenerate it."
                     continue
+                example = catalog.examples.get((baseline.settings["backend"], target, target_asset.digest, weight))
+                if example is not None and local_path(example.image) == example.image and example.image.is_file():
+                    alternatives[index] = example
                 path = config_dir / name
                 try:
                     if not raw or not config_allowed or local_path(path) != path:
@@ -967,10 +1007,22 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     content, command = refine.config_command(
                         json.loads(raw[0]), target, weight, baseline.settings["backend"], state, path
                     )
+                    if path.exists() and (not path.is_file() or path.read_bytes() != content):
+                        raise ValueError("A different config already exists and will not be overwritten.")
                     if kind == "prepare":
                         commands.append((path, content, command))
+                    elif path.is_file() and path.read_bytes() == content:
+                        existing_commands.append(command)
                 except ValueError as exc:
                     blocked = str(exc)
+            can_explore = bool(missing) and len(alternatives) == len(missing) and test["order"] is None
+            if kind == "explore" and can_explore:
+                for index, row in alternatives.items():
+                    located[index] = (row, True)
+                    test["variants"][index]["exploratory"] = True
+                missing.clear()
+                blocked = None
+                can_explore = False
             if commands and not blocked:
                 config_dir.mkdir(exist_ok=True)
                 for path, content, _ in commands:
@@ -983,8 +1035,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             if not missing and test["order"] is None:
                 test["order"] = random.SystemRandom().sample(range(len(located)), len(located))
                 test["exploratory"] = any(found[1] for found in located)
-                for variant, found in zip(test["variants"], located, strict=True):
+                for index, (variant, found) in enumerate(zip(test["variants"], located, strict=True)):
                     variant["output"] = found[0].identity
+                    if variant["output"] not in by_output:
+                        variant.setdefault("config", refine.config_name(test["id"], index))
             test["missing"] = bool(missing)
             answers = test["answers"]
             if kind == "answer":
@@ -1013,9 +1067,16 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             "missing": missing,
             "answered": len(answers),
             "exploratory": test["exploratory"],
-            "commands": [command for _, _, command in commands] if not blocked else [],
+            "commands": (
+                [command for _, _, command in commands]
+                or (existing_commands if len(existing_commands) == len(missing) else [])
+                if missing and not blocked
+                else []
+            ),
             "blocked": blocked,
             "engine": refine.engine_name(baseline.settings["backend"]),
+            "test_id": test["id"],
+            "can_explore": can_explore,
         }
 
     def open_case(position):
