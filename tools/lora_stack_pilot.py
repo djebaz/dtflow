@@ -593,18 +593,24 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
                 row[0]
                 for row in db.execute("SELECT DISTINCT case_id FROM votes WHERE complete=1 AND session!=?", (session,))
             )
-        allowed = {key: case for key, case in cases.items() if key not in reviewed or key in own}
+        pending = {key: case for key, case in cases.items() if key not in reviewed and not own.get(key)}
         prior = json.loads(saved[0]) if saved else []
-        queue = [key for key in prior if key in allowed]
         unavailable = sum(key not in cases for key in prior)
+        # A partial row never overrides completed history. Completed rows in
+        # the current batch can still be revisited while that batch is active.
+        queue = [key for key in prior if key in cases and (key in pending or own.get(key))]
+        if limit is not None and not any(key in pending for key in queue):
+            # Start the next capped batch without charging old completions to its limit.
+            queue.clear()
         prior_ids = set(queue)
-        queue.extend(key for key in order_cases(allowed) if key not in prior_ids)
+        queue.extend(key for key in order_cases(pending) if key not in prior_ids)
         queue = queue[:limit]
         db.execute(
             "INSERT INTO sessions VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET queue=excluded.queue",
             (session, canonical(queue)),
         )
-    return queue, sum(key not in allowed for key in cases), unavailable, any(not own.get(key) for key in queue)
+    excluded = sum(key not in pending and key not in prior_ids for key in cases)
+    return queue, excluded, unavailable, any(key in pending for key in queue)
 
 
 def gallery(destination, token):

@@ -31,6 +31,8 @@ Each explicit answer or skip is saved in a local SQLite transaction before the n
 
 Queue progress lives in `lora-stack-pilot-review.sqlite3` beside `index.html`, separate from the rebuildable scan cache and old exports. Reload to resume at the first unfinished case with the same labels and reveal history. To resume after stopping the server, rerun with the same state directory, output directory, `--target`, and `--limit`, then use the newly printed URL. Normal runs count completed cases from other local passes and from existing schema-2 vote JSONs beside `index.html`, without modifying those exports. Both questions must be explicitly answered in the same record or export: **Skip** counts; unanswered does not. Partial answers from separate passes or exports are never combined. An unreadable or invalid pilot export stops normal gallery creation and is identified by filename.
 
+On a normal restart, completed history takes precedence over an opened or partially answered case; its saved row stays intact. A capped batch with unfinished cases keeps its order and labels and lets you revisit its completed cases. After finishing a capped batch, rerun the same command to review the next batch from the remaining cases. Finished batches do not consume the next limit, and their votes stay in the database.
+
 Use `-r` or `--ignore-history` to start a fresh pass without applying prior votes to selection. This flag takes no filename; `--target` and `--limit` work as usual. Reloading the browser resumes that active pass. Running the CLI again with `-r` starts a **different** pass without overwriting the earlier one.
 
 ## Voting
@@ -57,6 +59,9 @@ The gallery and review database are private review material. The database holds 
 ### Windows browser smoke check
 
 Open the loopback URL in Chrome or Edge and answer one question. Reload and verify that the second question is active and the image labels are unchanged. Reveal settings, reload, and answer or skip the second question; verify that the next case opens only after saving. Go back and edit one answer, checking that the other remains. Stop with **Ctrl+C** and try voting from the still-open page: the pending choice should remain visible without advancing. Relaunch with the same normal settings and check that it restores the first unfinished case, including any previously saved labels and disclosure history. For `-r`, verify reload within the active pass, not a new CLI invocation.
+
+- **Completed history overrides an unfinished row.** In an unused ignored output directory, open the first case in a normal `--limit 1` run and stop after one answer. Run the same command with `-r`, confirm that it opens the same case, and answer or skip both questions. Stop and rerun the original normal command: it must not offer that case as unfinished. The original partial row and the separate completed row must both remain in the review database.
+- **Completed batch frees the next slot.** In a separate unused ignored output directory with at least two eligible cases, run normally with `--limit 1` and finish the first case. Stop and rerun the same command; it must open a distinct case. Repeat until no eligible cases remain; then the CLI should report completion without starting a server.
 
 ## What makes a case eligible
 
