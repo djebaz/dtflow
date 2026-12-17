@@ -41,7 +41,7 @@
   const dialog = document.querySelector("dialog");
   const detail = dialog.querySelector("img");
   const questions = [
-    ["keep", "Which image would you keep?"],
+    ["prompt_fidelity", "Which image best follows the prompt?"],
     ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
   ];
   const states = cases.map(() => ({
@@ -136,7 +136,8 @@
       ...item.images.map(({label}) => [label, label, "Image " + label]),
       ["T", "tie", "Tie"], ["U", "cannot_tell", "Cannot tell"], ["S", "skip", "Skip"],
     ];
-    const captions = new Map(choices.map(([, value, caption]) => [value, caption]));
+    const noneFit = ["N", "none_fit", "None fit"];
+    const captions = new Map([...choices, noneFit].map(([, value, caption]) => [value, caption]));
     const unanswered = () => questions.findIndex(([key]) => !state.answers[key]);
 
     function showQuestion(active, focusQuestion = false) {
@@ -159,9 +160,13 @@
         if (state.answers[key]) {
           add(review, "p", "Current answer: " + captions.get(state.answers[key].choice));
         }
+        if (key === "prompt_fidelity") {
+          add(review, "p", "Choose None fit if no image follows the prompt well enough, even if one comes closer.");
+        }
         const options = add(review, "div");
         options.className = "choices";
-        for (const [shortcut, value, caption] of choices) {
+        const optionsForQuestion = key === "prompt_fidelity" ? [...choices, noneFit] : choices;
+        for (const [shortcut, value, caption] of optionsForQuestion) {
           const button = add(options, "button", shortcut + " — " + caption);
           const answer = () => {
             state.answers[key] = {choice: value, revealed_before_vote: state.revealed};
@@ -193,13 +198,16 @@
   document.querySelector("#export").onclick = () => {
     const records = cases.map((item, position) => ({
       case_id: item.id,
-      display_to_output: Object.fromEntries(item.images.map(image => [image.label, image.id])),
+      target_lora: item.target,
+      display_to_output: Object.fromEntries(item.images.map(({label, id, weight}) => [
+        label, {output_id: id, target_weight: weight, target_removed: weight === null},
+      ])),
       answers: Object.fromEntries(questions.map(([key]) => [
-        key, states[position].answers[key] ?? {choice: "skip", revealed_before_vote: null},
+        key, states[position].answers[key] ?? {choice: null, revealed_before_vote: null},
       ])),
       note: states[position].note,
     }));
-    const contents = JSON.stringify({schema_version: 1, cases: records}, null, 2);
+    const contents = JSON.stringify({schema_version: 2, cases: records}, null, 2);
     const url = URL.createObjectURL(new Blob([contents + "\n"], {type: "application/json"}));
     const link = add(document.body, "a");
     link.href = url;

@@ -10,11 +10,24 @@ The tool uses only the Python standard library, plus Git to check paths inside a
 
 The tool creates missing directories and writes directly to `DIR/index.html`. It can replace that file on a rerun but does not touch other files or votes. If no cases qualify, it writes nothing and leaves any previous gallery in place. The output must be outside `.dtflow` and the selected state directory. Inside a Git checkout, `index.html` must be ignored and untracked (the default `tmp/` path is already ignored in DTFlow).
 
-Review one case at a time. The shared effective prompt appears above the images without revealing the weights or other settings. Click an image to inspect it at native size. Vote with the displayed **A/B/C** labels, **T** for Tie, **U** for Cannot tell, or **S** to skip; the same options are clickable. Shortcuts are off while typing a note or inspecting an image. The overall preference and other-LoRA questions are separate, and each choice or explicit skip advances the review.
+Review one case at a time. The shared effective prompt appears above the images; weights and other settings stay hidden until reveal. Click an image to inspect it at native size. There are exactly two questions:
+
+1. **Which image best follows the prompt?** Judge how well the image follows the prompt, not whether you would keep it.
+2. **Which image best preserves the intended effects of the other LoRAs?** Judge those effects independently of prompt fidelity. The answers are not combined into a score.
+
+Use the keyboard or the matching buttons. Each answer or explicit skip advances the review. Shortcuts are off while typing a note or inspecting an image.
+
+- **A/B/C:** Choose one of the displayed images for the current question.
+- **T — Tie:** Two or more images are equally best for the current question.
+- **N — None fit (fidelity only):** No image follows the prompt well enough, even if one is closer than the others.
+- **U — Cannot tell:** You cannot make the comparison, for example because you don't know the intended effects of the other LoRAs.
+- **S — Skip:** Leave this question unjudged and move on; this is recorded as an explicit skip.
 
 Use **Previous** to revisit a case and **Edit answer** to change one vote without changing the other. The gallery preserves notes, image order, and reveal state during navigation, and records whether settings had already been revealed for each current answer. On the completion screen, choose **Export votes as JSON** before closing or reloading. The browser saves it to its configured downloads location or asks where to save it; DTFlow ratings are never updated.
 
-The gallery is private review material, not sanitized export: its HTML contains the original local image URLs, prompts, and recorded settings even before reveal. Reveal is a display control, not a security boundary. The vote file contains output IDs and anything entered in the notes. Don't share either file; remove the gallery and vote file when finished if no longer needed. Images are referenced in place, not copied. Use a local file tab, not a hosted preview.
+Vote export schema **2** records the target LoRA identifier and maps each displayed label to its output ID and recorded target weight. Zero weight is `target_weight: 0` with `target_removed: false`; an omitted target is `target_weight: null` with `target_removed: true`. An untouched answer has `choice: null` and `revealed_before_vote: null`, distinct from an explicit `"skip"`. Schema 1's `keep` answers are preference votes, not `prompt_fidelity` votes; the gallery does not import or convert older exports.
+
+The gallery is private review material, not sanitized export: its HTML contains the original local image URLs, prompts, and recorded settings even before reveal. Reveal is a display control, not a security boundary. Vote JSON does not copy prompts or paths from the gallery; notes are exported as entered, so don't paste private prompts or paths into them. Don't share either file; remove the gallery and vote file when finished if no longer needed. Images are referenced in place, not copied. Use a local file tab, not a hosted preview.
 
 ## What makes a case eligible
 
