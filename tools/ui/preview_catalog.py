@@ -57,18 +57,19 @@ WORKER_ORDER = (
     "splash",
 )  # also the order they run in one process
 # Rough seconds of render work: (window build + setup, per selected state). Used only to balance processes.
+# Calibrated against the saved capture intervals by window group from Ubuntu Preview ALL run 50104416326.
+# Intervals include prerequisite work and contention, so these are weights, not runtime guarantees.
 WORKER_COST = {
-    # (startup seconds, seconds per state), measured on a Windows PC from the full -s run (2026-11-04).
     "workspace": (6.0, 0.40),
-    "connection": (3.0, 0.41),
-    "generate": (3.0, 0.37),
-    "lora": (3.0, 0.35),  # Canonical Prepare overlay; no provider work.
-    "queues": (3.0, 0.42),
-    "main": (6.0, 0.41),
-    "scripts": (6.0, 0.90),
-    "workflows": (6.0, 0.8),  # initial planning estimate, not a measured benchmark
-    "gallery": (6.0, 0.98),
-    "images-windows": (6.0, 0.66),
+    "connection": (3.0, 0.10),
+    "generate": (2.0, 0.05),
+    "lora": (2.0, 0.07),
+    "queues": (3.0, 0.14),
+    "main": (6.0, 0.57),
+    "scripts": (5.0, 0.13),
+    "workflows": (3.0, 0.27),
+    "gallery": (3.0, 0.20),
+    "images-windows": (3.0, 0.15),
     "splash": (0.1, 0.1),
 }
 
@@ -119,6 +120,9 @@ def plan_processes(selection, jobs):
                     break
             if improved:
                 break
+    # Keep the gallery worker first in two-process runs for continuity in capture timing reports.
+    if len(bins) == 2:
+        bins.sort(key=lambda group: "gallery" not in group)
     return ["+".join(sorted(group, key=WORKER_ORDER.index)) for group in bins if group]
 
 
