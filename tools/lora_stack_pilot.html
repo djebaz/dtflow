@@ -73,7 +73,7 @@
   .scale-label { color: var(--criterion); }
   .axis, .axis-labels { position: relative; margin-inline: 16px; }
   .axis { min-height: calc(22px * var(--lanes)); }
-  .axis::before { content: ""; position: absolute; inset: auto 0 9px; border-top: 1px dashed ${color.borderStrong}; }
+  .axis::before { content: ""; position: absolute; inset: auto 0 9px; border-top: 1px solid var(--criterion); opacity: .6; }
   .axis-labels { min-height: 18px; }
   .axis-tick, .weight-mark { position: absolute; transform: translateX(-50%); }
   .axis-tick { top: 0; color: ${color.secondary}; font-size: ${type.small}; font-variant-numeric: tabular-nums; white-space: nowrap; overflow-wrap: normal; }
@@ -87,6 +87,11 @@
   .weight-mark.uncertain { color: ${color.warning}; }
   .weight-mark.sweet { outline: 1px solid ${color.focus}; outline-offset: 1px; background: ${color.selection}; }
   .weight-mark:focus-visible { outline: 2px solid ${color.focus}; }
+  .weight-stem { position: absolute; bottom: 9px; height: calc(22px * var(--lane)); border-inline-start: 1px solid var(--criterion); opacity: .55; }
+  .matching-label { color: ${color.selectionText}; }
+  .matching-track { position: relative; min-height: 20px; margin-inline: 16px; }
+  .matching-bracket { position: absolute; bottom: 9px; height: 7px; border: 1px solid ${color.selectionBorder}; border-bottom: 0; border-top-style: dashed; }
+  .matching-point { position: absolute; bottom: 5px; width: 8px; height: 8px; transform: translateX(-50%); border: 1px solid ${color.focus}; border-radius: 50%; background: ${color.selection}; }
   #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
   #refinement { flex: 1; min-height: 0; }
   #refinement:not(.case) { overflow: auto; display: grid; align-content: start; gap: .55rem; }
@@ -636,6 +641,13 @@
       let lane = lanes.findIndex(previous => position - previous >= .15);
       if (lane < 0) lane = lanes.length;
       lanes[lane] = position;
+      if (lane) {
+        const stem = add(axis, "span");
+        stem.className = "weight-stem";
+        stem.setAttribute("aria-hidden", "true");
+        stem.style.setProperty("--lane", lane);
+        placeOnAxis(stem, point.weight, min, max);
+      }
       const marker = add(axis, "span", gradeSymbol[grade] + " " + point.weight);
       marker.className = "weight-mark " + grade.replaceAll(" ", "-") + (sweet(point) ? " sweet" : "");
       marker.tabIndex = 0;
@@ -645,6 +657,34 @@
       placeOnAxis(marker, point.weight, min, max);
     }
     axis.style.setProperty("--lanes", Math.max(1, lanes.length));
+  }
+
+  function matchingZone(grid, points, min, max) {
+    const confirmed = points.filter(sweet);
+    add(grid, "h4", confirmed.length === 1 ? "Matching weight" : "Matching zone").className = "matching-label";
+    const track = add(grid, "div");
+    track.className = "matching-track";
+    track.setAttribute("role", "img");
+    track.setAttribute("aria-label", "Weights that passed both: " + confirmed.map(point => point.weight).join(", "));
+    let previous;
+    for (const point of points) {
+      if (!sweet(point)) {
+        previous = undefined;
+        continue;
+      }
+      if (previous !== undefined) {
+        const bracket = add(track, "span");
+        bracket.className = "matching-bracket";
+        placeOnAxis(bracket, previous, min, max);
+        bracket.style.width = (100 * (point.weight - previous) / (max - min)) + "%";
+      }
+      previous = point.weight;
+    }
+    for (const point of confirmed) {
+      const mark = add(track, "span");
+      mark.className = "matching-point";
+      placeOnAxis(mark, point.weight, min, max);
+    }
   }
 
   function showTargets(targets, host = targetResults) {
@@ -696,10 +736,11 @@
       }
       ruler(grid, item.points, "effect", min, max);
       ruler(grid, item.points, "prompt", min, max);
+      if (confirmed.length) matchingZone(grid, item.points, min, max);
       const removed = item.points.find(point => point.weight === null);
       if (removed) add(body, "p", "Removed (not zero) · Prompt: " + removed.prompt +
         " · Target effect: not applicable").className = "card-context";
-      if (confirmed.length) add(body, "p", "Only the marked weights passed both. Gaps are not inferred.").className = "card-context";
+      if (confirmed.length) add(body, "p", "Only the marked weights passed both. Dashed brackets group neighboring passes; weights in between are not verified.").className = "card-context";
       const details = add(body, "details");
       add(details, "summary", "Details");
       labeled(details, "LoRA identifier", item.target);
