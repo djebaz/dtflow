@@ -10,20 +10,25 @@
   .images { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .75rem; }
   .image { padding: .4rem; width: 100%; }
   .image img { display: block; width: 100%; height: clamp(12rem, 55vh, 42rem); object-fit: contain; }
-  button, select, textarea { font: inherit; }
-  button, select { padding: .35rem; }
+  button, textarea { font: inherit; }
+  button { padding: .35rem; }
   label { display: block; margin: .75rem 0; }
   textarea { display: block; width: min(95%, 40rem); }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .choices, nav { display: flex; flex-wrap: wrap; gap: .5rem; }
   dialog { max-width: 95vw; max-height: 93vh; }
   dialog img { display: block; max-width: none; }
   .error { color: #ffbaaa; }
 </style>
 <h1>Private LoRA stack pilot</h1>
-<p>Compare the shuffled images before revealing the settings. Click an image for a scrollable, native-size view. Vote only on effects you recognize; overall preference is a separate question.</p>
+<p>Review one case at a time. Click an image for a scrollable, native-size view.</p>
 <p>The page and exported votes stay local. Keep both private. Export before closing or reloading this page.</p>
 <button id="export" type="button">Export votes as JSON</button>
 <span id="status" role="status"></span>
+<nav aria-label="Case navigation">
+  <button id="previous" type="button">Previous</button>
+  <button id="next" type="button">Next</button>
+</nav>
 <main></main>
 <dialog aria-label="Full-size image inspection">
   <button type="button" autofocus>Close full-size image</button>
@@ -39,7 +44,14 @@
     ["keep", "Which image would you keep?"],
     ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
   ];
-  const records = [];
+  const states = cases.map(() => ({
+    answers: {}, note: "", revealed: false, settingsVisible: false,
+  }));
+  const main = document.querySelector("main");
+  const previous = document.querySelector("#previous");
+  const next = document.querySelector("#next");
+  let index = 0;
+  let shortcuts = new Map();
   function add(parent, tag, text) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -47,9 +59,29 @@
     return node;
   }
   dialog.querySelector("button").onclick = () => dialog.close();
-  for (const [index, item] of cases.entries()) {
-    const section = add(document.querySelector("main"), "section");
-    add(section, "h2", "Case " + (index + 1));
+  previous.onclick = () => showCase(index - 1);
+  next.onclick = () => showCase(index + 1);
+
+  function showCase(position, focus = true) {
+    index = position;
+    shortcuts.clear();
+    main.replaceChildren();
+    previous.disabled = index === 0;
+    next.disabled = true;
+    const section = add(main, "section");
+    const complete = index === cases.length;
+    const title = add(section, "h2", complete ? "Review complete" : "Case " + (index + 1) + " of " + cases.length);
+    title.tabIndex = -1;
+    if (complete) {
+      add(section, "p", "Reviewed " + cases.length + " of " + cases.length + " cases. Export votes as JSON when ready, or go back to revise an answer.");
+      if (focus) title.focus();
+      return;
+    }
+
+    const item = cases[index];
+    const state = states[index];
+    add(section, "h3", "Effective prompt");
+    add(section, "pre", item.settings.request.prompt || "(empty prompt)");
     const strip = add(section, "div");
     strip.className = "images";
     for (const image of item.images) {
@@ -60,7 +92,7 @@
       preview.alt = "Image " + image.label;
       preview.addEventListener("error", () => {
         button.disabled = true;
-        const warning = add(section, "p", "Image " + image.label + " could not load. Skip this case.");
+        const warning = add(section, "p", "Image " + image.label + " could not load. Consider skipping both questions.");
         warning.className = "error";
       });
       preview.src = image.url;
@@ -71,50 +103,103 @@
         dialog.scrollTop = dialog.scrollLeft = 0;
       };
     }
-    let revealed = false;
-    const answers = {};
-    for (const [key, wording] of questions) {
-      const label = add(section, "label", wording + " ");
-      const select = add(label, "select");
-      const choices = [
-        ["skip", "Skip"], ...item.images.map(image => [image.label, image.label]),
-        ["tie", "Tie"], ["cannot_tell", "Cannot tell"],
-      ];
-      for (const [value, caption] of choices) add(select, "option", caption).value = value;
-      answers[key] = {choice: "skip", revealed_before_vote: null};
-      select.onchange = () => {
-        answers[key] = {choice: select.value, revealed_before_vote: revealed};
-      };
-    }
+    const review = add(section, "div");
     const note = add(add(section, "label", "Optional note"), "textarea");
     note.maxLength = 400;
     note.rows = 2;
+    note.value = state.note;
+    note.oninput = () => { state.note = note.value; };
     const reveal = add(section, "button", "Reveal weights and settings");
     const settings = add(section, "pre");
-    settings.hidden = true;
-    reveal.onclick = () => {
-      if (!revealed) {
-        revealed = true;
+    function showSettings() {
+      settings.hidden = !state.settingsVisible;
+      if (state.settingsVisible) {
+        const {prompt, ...otherRequestSettings} = item.settings.request;
         settings.textContent = JSON.stringify({
           target: item.target,
           images: item.images.map(({label, file, weight, stack}) => ({
             label, file, target_weight: weight === null ? "removed" : weight, stack,
           })),
-          settings: item.settings,
+          settings: {...item.settings, request: otherRequestSettings},
         }, null, 2);
       }
-      settings.hidden = !settings.hidden;
       reveal.textContent = settings.hidden ? "Reveal weights and settings" : "Hide weights and settings";
+    }
+    reveal.onclick = () => {
+      state.revealed = true;
+      state.settingsVisible = !state.settingsVisible;
+      showSettings();
     };
-    records.push(() => ({
+    showSettings();
+
+    const choices = [
+      ...item.images.map(({label}) => [label, label, "Image " + label]),
+      ["T", "tie", "Tie"], ["U", "cannot_tell", "Cannot tell"], ["S", "skip", "Skip"],
+    ];
+    const captions = new Map(choices.map(([, value, caption]) => [value, caption]));
+    const unanswered = () => questions.findIndex(([key]) => !state.answers[key]);
+
+    function showQuestion(active, focusQuestion = false) {
+      shortcuts.clear();
+      review.replaceChildren();
+      next.disabled = unanswered() !== -1;
+      for (const [questionIndex, [key, wording]] of questions.entries()) {
+        if (questionIndex !== active) {
+          if (state.answers[key]) {
+            const summary = add(review, "p", wording + " " + captions.get(state.answers[key].choice) + " ");
+            const edit = add(summary, "button", "Edit answer");
+            edit.setAttribute("aria-label", "Edit answer: " + wording);
+            edit.onclick = () => showQuestion(questionIndex, true);
+          }
+          continue;
+        }
+        const heading = add(review, "h3", "Question " + (questionIndex + 1) + ": " + wording);
+        heading.tabIndex = -1;
+        if (focusQuestion) heading.focus({preventScroll: true});
+        if (state.answers[key]) {
+          add(review, "p", "Current answer: " + captions.get(state.answers[key].choice));
+        }
+        const options = add(review, "div");
+        options.className = "choices";
+        for (const [shortcut, value, caption] of choices) {
+          const button = add(options, "button", shortcut + " — " + caption);
+          const answer = () => {
+            state.answers[key] = {choice: value, revealed_before_vote: state.revealed};
+            const remaining = unanswered();
+            if (remaining === -1) showCase(index + 1);
+            else showQuestion(remaining, true);
+          };
+          button.onclick = answer;
+          shortcuts.set(shortcut, answer);
+        }
+      }
+    }
+    showQuestion(unanswered());
+    if (focus) title.focus();
+  }
+  document.addEventListener("keydown", event => {
+    const focused = document.activeElement;
+    if (event.defaultPrevented || event.repeat || event.isComposing || dialog.open
+        || event.altKey || event.ctrlKey || event.metaKey
+        || focused?.isContentEditable || focused?.closest("input, select, textarea, [role='textbox'], [role='combobox']")) return;
+    const answer = shortcuts.get(event.key.toUpperCase());
+    if (answer) {
+      event.preventDefault();
+      answer();
+    }
+  });
+  showCase(0, false);
+
+  document.querySelector("#export").onclick = () => {
+    const records = cases.map((item, position) => ({
       case_id: item.id,
       display_to_output: Object.fromEntries(item.images.map(image => [image.label, image.id])),
-      answers,
-      note: note.value,
+      answers: Object.fromEntries(questions.map(([key]) => [
+        key, states[position].answers[key] ?? {choice: "skip", revealed_before_vote: null},
+      ])),
+      note: states[position].note,
     }));
-  }
-  document.querySelector("#export").onclick = () => {
-    const contents = JSON.stringify({schema_version: 1, cases: records.map(record => record())}, null, 2);
+    const contents = JSON.stringify({schema_version: 1, cases: records}, null, 2);
     const url = URL.createObjectURL(new Blob([contents + "\n"], {type: "application/json"}));
     const link = add(document.body, "a");
     link.href = url;
