@@ -886,7 +886,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 replayed_next = (
                     kind == "next" and test.get("history") and action.get("test_id") == test["history"][-1]["id"]
                 )
-                if kind != "open" and action.get("test_id") != test["id"] and not replayed_next:
+                if kind not in ("open", "inspect") and action.get("test_id") != test["id"] and not replayed_next:
                     raise ValueError("This refinement changed in another tab. Close it and reopen the card.")
                 if not replayed_next and kind in ("open", "next", "inspect") and refine.pending_question(test) is None:
                     plan, reason = refine.next_plan(case, catalog, test)
