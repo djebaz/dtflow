@@ -600,11 +600,40 @@ def _capture_downloads_lora_details(shell, out):
             QApplication.processEvents()
             popup.open_card(card, next(iter(photos.values())))
             deadline = time.monotonic() + 5
+            viewport = popup._scroll.viewport()
             while time.monotonic() < deadline:
-                # Details caches its completed projection and renders it in the same GUI callback.
-                if popup.isVisible() and popup._cache.get(0):
-                    save(popup, out, "lora-downloads-details")
-                    break
+                prompt = next(
+                    (
+                        frame
+                        for frame in popup.findChildren(QFrame)
+                        if frame.property("role") == "metadataPrompt" and frame.isVisible()
+                    ),
+                    None,
+                )
+                if prompt is not None and not prompt.size().isEmpty():
+                    # The prompt can be mounted below the fold. Bring the examples into the capture.
+                    popup._scroll.ensureWidgetVisible(prompt, 0, 100)
+                    bounds = QRect(prompt.mapTo(viewport, QPoint()), prompt.size())
+                    example_photos = [
+                        label
+                        for label in viewport.findChildren(QLabel)
+                        if label.accessibleName().startswith("Photo for ") and label.isVisible()
+                    ]
+                    if (
+                        viewport.rect().contains(bounds)
+                        and any(
+                            not label.pixmap().isNull()
+                            and viewport.rect().intersects(QRect(label.mapTo(viewport, QPoint()), label.size()))
+                            for label in example_photos
+                        )
+                        and all(
+                            label.text() != "Example photo loads when visible"
+                            for label in example_photos
+                            if viewport.rect().intersects(QRect(label.mapTo(viewport, QPoint()), label.size()))
+                        )
+                    ):
+                        save(popup, out, "lora-downloads-details")
+                        break
                 QTest.qWait(10)
             else:
                 print("WARNING: lora-downloads-details not saved: offline example content was not ready after 5s.")
