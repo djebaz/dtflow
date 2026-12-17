@@ -73,6 +73,8 @@
   .scale-label.effect { top: calc(var(--effect-top) + var(--band-height) / 2); color: ${color.ratingQualitySplit}; }
   .band-plot, .axis-labels { margin-inline: 16px; min-width: 0; }
   .band-plot { isolation: isolate; }
+  .prompt-preferences { position: absolute; inset: 0 0 auto; height: var(--band-height); opacity: .4; }
+  .prompt-halo { position: absolute; inset-block: 0; background: linear-gradient(90deg, transparent, ${color.ratingFidelity5} var(--halo-center), transparent); }
   .criterion-band, .overlap-band { position: absolute; height: var(--band-height); border-radius: ${size.radius}; }
   .criterion-band.prompt { top: 0; background: ${color.ratingFidelity5}; }
   .criterion-band.effect { top: var(--effect-top); background: ${color.ratingQuality4}; }
@@ -641,6 +643,32 @@
     band.setAttribute("aria-hidden", "true");
   }
 
+  function drawPromptPreferences(plot, preferences, stops, min, max) {
+    if (!preferences.length) return;
+    // Composite the halos in an isolated layer so even neighboring or repeated
+    // preferences cannot reach the opacity of a confirmed band.
+    const layer = add(plot, "div");
+    layer.className = "prompt-preferences";
+    layer.setAttribute("aria-hidden", "true");
+    const radius = (max - min) * .1;
+    for (const [weight, count] of preferences) {
+      if (stops.includes(weight)) continue;
+      let start = Math.max(min, weight - radius);
+      let end = Math.min(max, weight + radius);
+      for (const stop of stops) {
+        if (stop < weight) start = Math.max(start, stop);
+        if (stop > weight) end = Math.min(end, stop);
+      }
+      if (end <= start) continue;
+      const halo = add(layer, "span");
+      halo.className = "prompt-halo";
+      placeOnAxis(halo, start, min, max);
+      halo.style.width = (100 * (end - start) / (max - min)) + "%";
+      halo.style.setProperty("--halo-center", (100 * (weight - start) / (end - start)) + "%");
+      halo.style.opacity = 1 - .5 ** count;
+    }
+  }
+
   function testedAxis(grid, points, min, max) {
     const ticks = add(grid, "div");
     ticks.className = "axis-labels";
@@ -729,7 +757,10 @@
       const describe = spans => spans.map(([start, end]) => start === end ? String(start) : start + " to " + end).join(", ");
       plot.setAttribute("aria-label", "Prompt match: " + (describe(prompt) || "none") +
         ". LoRA effect: " + (describe(effect) || "none") +
-        ". Estimated overlap: " + (describe(overlap) || "none") + ". Only axis marks were tested.");
+        ". Estimated overlap: " + (describe(overlap) || "none") + ". Only axis marks were tested." +
+        " Faint blue shows discovery preference, not confirmed acceptability.");
+      plot.title = "Faint blue: discovery prompt preference. Solid bands: refinement acceptability.";
+      drawPromptPreferences(plot, item.prompt_preferences ?? [], item.prompt_preference_stops ?? [], min, max);
       for (const span of prompt) drawBand(plot, "criterion-band prompt", span, min, max);
       for (const span of effect) drawBand(plot, "criterion-band effect", span, min, max);
       for (const span of overlap) drawBand(plot, "overlap-band", span, min, max);

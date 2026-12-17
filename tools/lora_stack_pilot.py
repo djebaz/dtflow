@@ -755,6 +755,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 )
             }
     selected = {}
+    case_contexts = {}
     for identity, (target, original) in cases.items():
         _, base = original[0]
         index = next(i for i, item in enumerate(base.stack) if item.name == target)
@@ -763,6 +764,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         context = hashlib.sha256(
             canonical([base.key, index, repr(asset), [repr(item) for item in stack]]).encode()
         ).hexdigest()
+        case_contexts[identity] = context
         previous = selected.get(target)
         prefer = context in pending_anchors and (
             previous is None or previous[1][-1] not in pending_anchors or pending_anchors[context] == identity
@@ -788,6 +790,21 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         if saved != expected:
             return None
         return sum(not inactive for _, inactive in case_companions(case))
+
+    def discovery_preferences(db, only_context=None):
+        counts = defaultdict(Counter)
+        for identity, data in db.execute("SELECT case_id, data FROM votes WHERE session=?", (session,)):
+            context = case_contexts.get(identity)
+            if context is None or (only_context is not None and context != only_context):
+                continue
+            record = json.loads(data)
+            answer = record["answers"]["prompt_fidelity"]
+            if answer["revealed_before_vote"] is not False:
+                continue
+            picked = record["display_to_output"].get(answer["choice"])
+            if picked is not None and not picked["target_removed"] and companion_count(identity, record) is not None:
+                counts[context][picked["target_weight"]] += 1
+        return counts
 
     criteria = ("prompt", "effect")
     choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
@@ -860,7 +877,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             return "rejected"
         return "untested" if marks is None else "uncertain"
 
-    def projection(identity, records, variants):
+    def projection(identity, records, variants, preferences):
         target, base, _, _, stack, _ = contexts[identity]
         grades = evidence(records)
         weights = set(variants) | {weight for _, weight in grades}
@@ -875,6 +892,12 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             "model": base.settings["request"]["model_id"],
             "settings": base.settings,
             "points": points,
+            "prompt_preferences": sorted(preferences.items()),
+            "prompt_preference_stops": sorted(
+                weight
+                for (criterion, weight), marks in grades.items()
+                if criterion == "prompt" and weight is not None and False in marks
+            ),
             "judgments": list(records.values()),
         }
 
@@ -908,6 +931,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
+            preferences = discovery_preferences(db)
             plans = {}
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
                 plans = {
@@ -921,7 +945,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 records, variants = saved_grades(db, context), candidates(identity)
                 targets.append(
                     {
-                        **projection(identity, records, variants),
+                        **projection(identity, records, variants, preferences.get(context, {})),
                         **readiness(identity, variants, records, plans.get(context)),
                     }
                 )
@@ -1217,7 +1241,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         )
                         plan = None
 
-            card = projection(identity, records, variants)
+            preferences = discovery_preferences(db, context)
+            card = projection(identity, records, variants, preferences.get(context, {}))
             if plan is None:
                 weights = next_pair(variants, records)
                 reason = "Compare neighboring saved weights."
