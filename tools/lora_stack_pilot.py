@@ -992,10 +992,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 or observed["request"].get(key) != original["request"].get(key)
             )
             raise ValueError("The saved request differs from the original in: " + ", ".join(fields) + ".")
+        # Build is technical provenance, not a comparison control.
         differences = [
             label
             for key, label in (
-                ("build", "DTFlow build"),
                 ("server", "server identity"),
                 ("metadata_schema", "metadata schema"),
                 ("effective", "effective controls"),
@@ -1142,9 +1142,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     if found:
                         variant["output"] = found[0].identity
                         report.update(
-                            state="Linked",
+                            state="Image ready",
                             message=(
-                                "Image linked for exploratory voting; differs in " + ", ".join(found[2]) + "."
+                                "Exploratory only; differs in " + ", ".join(found[2]) + "."
                                 if found[1]
                                 else "Image linked."
                             ),

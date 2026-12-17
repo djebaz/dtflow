@@ -97,7 +97,7 @@
   .handoff-slot .copy-icon { margin-inline-start: auto; }
   .copy-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 3px; }
   .copy-icon svg { width: 16px; height: 16px; }
-  .handoff-state[data-state="Linked"] { color: ${color.success}; }
+  .handoff-state[data-state="Image ready"] { color: ${color.success}; }
   .handoff-state[data-state="Not linked"] { color: ${color.warning}; }
   .handoff-command { user-select: text; padding: 6px; background: ${color.input}; }
 
@@ -498,7 +498,7 @@
           start.onclick = () => act({kind: "start", pair: result.pending});
         } else if (!result.blocked || result.missing.some(variant => variant.reference)) {
           add(actions, "button", "Check for saved images").onclick = () => {
-            for (const badge of refinementPanel.querySelectorAll(".handoff-state:not([data-state='Linked'])")) {
+            for (const badge of refinementPanel.querySelectorAll(".handoff-state:not([data-state='Image ready'])")) {
               badge.textContent = "Checking";
               badge.dataset.state = "Checking";
             }
