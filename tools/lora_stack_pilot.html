@@ -436,15 +436,17 @@
           let timer;
           paint(false);
           button.onclick = async () => {
+            clearTimeout(timer);
+            paint(false);
+            button.disabled = true;
             try {
               await navigator.clipboard.writeText(text);
-              if (!active()) return;
+              if (!active() || !button.isConnected) return;
               paint(true);
-              clearTimeout(timer);
               timer = setTimeout(() => paint(false), 1400);
               status.textContent = "Copied to clipboard.";
             } catch {
-              if (!active()) return;
+              if (!active() || !button.isConnected) return;
               fallback.parentElement.open = true;
               const range = document.createRange();
               range.selectNodeContents(fallback);
@@ -452,6 +454,8 @@
               selection.removeAllRanges();
               selection.addRange(range);
               status.textContent = "Clipboard unavailable. The command text is selected for manual copying.";
+            } finally {
+              button.disabled = false;
             }
           };
         }
