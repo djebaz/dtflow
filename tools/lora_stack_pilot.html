@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Private LoRA stack pilot</title>
+<style>
+  * { box-sizing: border-box; }
+  body { color-scheme: dark; background: #17191e; color: #eceef2; font: 1rem system-ui; margin: 0 auto; padding: .5rem 1rem; height: 100dvh; max-width: 110rem; display: flex; flex-direction: column; gap: .5rem; }
+  header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+  header { justify-content: space-between; }
+  #save-location { overflow-wrap: anywhere; font-size: .9rem; }
+  h1, h2, h3 { font-size: 1.05rem; margin: 0; }
+  p, pre { margin: 0; }
+  main { flex: 1; min-height: 0; }
+  .case { display: flex; flex-direction: column; height: 100%; gap: .5rem; }
+  .context, .voting { flex: none; display: grid; gap: .35rem; }
+  .context { overflow-wrap: anywhere; }
+  .prompt { display: flex; align-items: center; gap: .5rem; }
+  .prompt-preview { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .prompt button { flex: none; }
+  .images { flex: 1 0 10rem; min-height: 10rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: .5rem; }
+  .image { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+  button, textarea { font: inherit; }
+  button { padding: .25rem .4rem; }
+  textarea { width: min(36rem, 100%); resize: none; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .answer-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+  dialog { max-width: 95vw; max-height: 93dvh; overflow: auto; }
+  dialog[data-panel] { width: min(68rem, 95vw); }
+  dialog button { position: sticky; top: 0; margin-bottom: .4rem; }
+  dialog img { display: block; max-width: none; }
+  .error { color: #ffbaaa; }
+  @media (max-width: 48rem), (max-height: 34rem) {
+    body { height: auto; }
+    main { flex: none; }
+    .case { height: auto; }
+    .images { flex: none; height: max(10rem, 42dvh); }
+    .prompt { flex-wrap: wrap; }
+  }
+</style>
+<header>
+  <h1>Private LoRA stack pilot</h1>
+  <nav aria-label="Case navigation">
+    <button id="previous" type="button" disabled>Previous</button>
+    <button id="next" type="button" disabled>Next</button>
+    <button id="retry" type="button" hidden>Retry</button>
+    <span id="status" role="status"></span>
+  </nav>
+</header>
+<p id="save-location"></p>
+<main></main>
+<dialog id="image-dialog" aria-label="Full-size image inspection">
+  <button type="button" autofocus>Close full-size image</button>
+  <img alt="">
+</dialog>
+<dialog id="prompt-dialog" data-panel aria-label="Full effective prompt">
+  <button type="button" autofocus>Close full prompt</button>
+  <pre></pre>
+</dialog>
+<dialog id="settings-dialog" data-panel aria-label="Revealed weights and settings">
+  <button type="button" autofocus>Close settings</button>
+  <pre></pre>
+</dialog>
+<script type="application/json" id="cases"><!-- CASE_DATA --></script>
+<script>
+  "use strict";
+  const {save_token: saveToken, vote_directory: voteDirectory} =
+    JSON.parse(document.querySelector("#cases").textContent);
+  const retry = document.querySelector("#retry");
+  const status = document.querySelector("#status");
+  const localGallery = location.protocol === "http:" && location.hostname === "127.0.0.1";
+  document.querySelector("#save-location").textContent =
+    "Each answer is saved automatically in " + voteDirectory + ".";
+  if (!localGallery) {
+    status.textContent = "Run the pilot and open its printed 127.0.0.1 URL instead of opening this file directly.";
+  }
+  const dialog = document.querySelector("#image-dialog");
+  const promptDialog = document.querySelector("#prompt-dialog");
+  const settingsDialog = document.querySelector("#settings-dialog");
+  const detail = dialog.querySelector("img");
+  const questions = [
+    ["prompt_fidelity", "Which image best follows the prompt?"],
+    ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
+  ];
+  const main = document.querySelector("main");
+  const previous = document.querySelector("#previous");
+  const next = document.querySelector("#next");
+  let busy = false;
+  let pendingRetry = null;
+  let navigate = () => {};
+  const shortcuts = new Map();
+  function add(parent, tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    parent.append(node);
+    return node;
+  }
+  for (const panel of [dialog, promptDialog, settingsDialog]) {
+    panel.querySelector("button").onclick = () => panel.close();
+  }
+  retry.onclick = () => pendingRetry?.();
+  previous.onclick = () => navigate(-1);
+  next.onclick = () => navigate(1);
+
+  async function request(url, body) {
+    const headers = {"X-DTFlow-Session": saveToken};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(url, {
+      method: body === undefined ? "GET" : "POST", headers, body,
+      mode: "same-origin", redirect: "error", cache: "no-store",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "The local server could not complete the request.");
+    return result;
+  }
+
+  async function run(operation, progress, onSuccess) {
+    if (busy) return;
+    busy = true;
+    pendingRetry = null;
+    retry.hidden = true;
+    status.textContent = progress;
+    let result;
+    try {
+      result = await operation();
+    } catch (error) {
+      status.textContent = error.message + " Your current answers are still on this page.";
+      pendingRetry = () => run(operation, progress, onSuccess);
+      retry.hidden = false;
+      return;
+    } finally {
+      busy = false;
+    }
+    status.textContent = "";
+    onSuccess(result);
+  }
+
+  function loadCase(position) {
+    const url = position === undefined ? "/case" : "/case?index=" + position;
+    run(() => request(url), "Opening case…", showCase);
+  }
+
+  function showCase(view) {
+    const {index, total, case: item, state} = view;
+    shortcuts.clear();
+    main.replaceChildren();
+    detail.removeAttribute("src");
+    settingsDialog.querySelector("pre").textContent = "";
+    previous.disabled = index === 0;
+    next.disabled = true;
+    navigate = offset => {
+      if (!busy && !pendingRetry) loadCase(index + offset);
+    };
+    const section = add(main, "section");
+    const complete = item === null;
+    section.className = "case";
+    const context = add(section, "div");
+    context.className = "context";
+    const title = add(context, "h2", complete ? "Review complete" : "Case " + (index + 1) + " of " + total);
+    title.tabIndex = -1;
+    if (complete) {
+      add(section, "p", "All answers in this pass are saved. Go back to revise an answer, or stop the local server with Ctrl+C.");
+      title.focus();
+      return;
+    }
+
+    const prompt = item.prompt || "(empty prompt)";
+    const promptRow = add(context, "div");
+    promptRow.className = "prompt";
+    const previewText = add(promptRow, "p");
+    previewText.className = "prompt-preview";
+    add(previewText, "strong", "Effective prompt: ");
+    previewText.append(prompt);
+    add(promptRow, "button", "Full prompt").onclick = () => {
+      promptDialog.querySelector("pre").textContent = prompt;
+      promptDialog.showModal();
+      promptDialog.scrollTop = 0;
+    };
+    const targetLine = add(context, "p");
+    add(targetLine, "strong", "LoRA being tested: ");
+    targetLine.append(item.target);
+    // Matching already guarantees that only the target entry can differ.
+    const companionLine = add(context, "p");
+    add(companionLine, "strong", "Companion LoRAs: ");
+    companionLine.append(item.companions.map(([name, inactive]) => inactive ? name + " (inactive)" : name).join(" · "));
+    const strip = add(section, "div");
+    strip.className = "images";
+    for (const image of item.images) {
+      const button = add(strip, "button");
+      button.className = "image";
+      add(button, "span", "Inspect " + image.label);
+      const preview = add(button, "img");
+      preview.alt = "Image " + image.label;
+      preview.addEventListener("error", () => {
+        button.disabled = true;
+        const warning = add(section, "p", "Image " + image.label + " could not load. Consider skipping both questions.");
+        warning.className = "error";
+      });
+      preview.src = image.url;
+      button.onclick = () => {
+        detail.src = image.url;
+        detail.alt = "Image " + image.label + " at original size";
+        dialog.showModal();
+        dialog.scrollTop = dialog.scrollLeft = 0;
+      };
+    }
+    const voting = add(section, "footer");
+    voting.className = "voting";
+    const review = add(voting, "div");
+    review.className = "voting";
+    const tools = add(voting, "div");
+    tools.className = "note-row";
+    const label = add(tools, "label", "Optional note");
+    label.htmlFor = "case-note";
+    const note = add(tools, "textarea");
+    note.id = "case-note";
+    note.maxLength = 400;
+    note.rows = 1;
+    note.value = state.note;
+    const savedNote = add(tools, "button", "Save note");
+    const reveal = add(tools, "button", state.revealed ? "View revealed settings" : "Reveal weights and settings");
+    function saveAction(action, message, done) {
+      if (busy || pendingRetry) return;
+      const body = JSON.stringify({case_id: item.id, revision: state.revision, note: note.value, ...action});
+      note.readOnly = true;
+      run(() => request("/save-votes", body), message, result => {
+        note.readOnly = false;
+        Object.assign(state, result.state);
+        done(result);
+      });
+    }
+    savedNote.onclick = () => saveAction({kind: "note"}, "Saving note…", () => {
+      status.textContent = "Note saved.";
+    });
+    navigate = offset => {
+      if (busy || pendingRetry) return;
+      if (note.value !== state.note) {
+        saveAction({kind: "note"}, "Saving note…", () => loadCase(index + offset));
+      } else {
+        loadCase(index + offset);
+      }
+    };
+    reveal.onclick = () => saveAction({kind: "reveal"}, "Recording reveal…", result => {
+      reveal.textContent = "View revealed settings";
+      settingsDialog.querySelector("pre").textContent = JSON.stringify(result.details, null, 2);
+      settingsDialog.showModal();
+      settingsDialog.scrollTop = 0;
+    });
+
+    const choices = [
+      ...item.images.map(({label}) => [label, label, "Image " + label]),
+      ["T", "tie", "Tie"], ["U", "cannot_tell", "Cannot tell"], ["S", "skip", "Skip"],
+    ];
+    const noneFit = ["N", "none_fit", "None fit"];
+    const captions = new Map([...choices, noneFit].map(([, value, caption]) => [value, caption]));
+    const unanswered = () => questions.findIndex(([key]) => state.answers[key].choice === null);
+
+    function showQuestion(active, focusQuestion = false) {
+      shortcuts.clear();
+      review.replaceChildren();
+      next.disabled = unanswered() !== -1;
+      for (const [questionIndex, [key, wording]] of questions.entries()) {
+        if (questionIndex !== active) {
+          if (state.answers[key].choice !== null) {
+            const summary = add(review, "div", (questionIndex === 0 ? "Prompt fidelity: " : "Companion effects: ") + captions.get(state.answers[key].choice));
+            summary.className = "answer-summary";
+            const edit = add(summary, "button", "Edit answer");
+            edit.setAttribute("aria-label", "Edit answer: " + wording);
+            edit.onclick = () => { if (!busy && !pendingRetry) showQuestion(questionIndex, true); };
+          }
+          continue;
+        }
+        const heading = add(review, "h3", "Question " + (questionIndex + 1) + ": " + wording);
+        heading.tabIndex = -1;
+        if (focusQuestion) heading.focus({preventScroll: true});
+        if (state.answers[key].choice !== null) {
+          add(review, "p", "Current answer: " + captions.get(state.answers[key].choice));
+        }
+        if (key === "prompt_fidelity") {
+          add(review, "p", "None fit: no image follows the prompt well enough.");
+        } else {
+          add(review, "p", "Judge active companions only. Choose Cannot tell if you don't recognize their effects.");
+        }
+        const options = add(review, "div");
+        options.className = "choices";
+        const optionsForQuestion = key === "prompt_fidelity" ? [...choices, noneFit] : choices;
+        const pending = add(review, "p");
+        for (const [shortcut, value, caption] of optionsForQuestion) {
+          const button = add(options, "button", shortcut + " — " + caption);
+          const answer = () => {
+            if (busy || pendingRetry) return;
+            pending.textContent = "Selected: " + caption + " (waiting for save)";
+            saveAction({kind: "answer", question: key, choice: value}, "Saving answer…", () => {
+              pending.textContent = "Saved: " + caption;
+              const remaining = unanswered();
+              if (remaining === -1) loadCase(index + 1);
+              else showQuestion(remaining, true);
+            });
+          };
+          button.onclick = answer;
+          shortcuts.set(shortcut, answer);
+        }
+      }
+    }
+    showQuestion(unanswered());
+    title.focus();
+  }
+  document.addEventListener("keydown", event => {
+    const focused = document.activeElement;
+    if (busy || pendingRetry || event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")
+        || event.altKey || event.ctrlKey || event.metaKey
+        || focused?.isContentEditable || focused?.closest("input, select, textarea, [role='textbox'], [role='combobox']")) return;
+    const answer = shortcuts.get(event.key.toUpperCase());
+    if (answer) {
+      event.preventDefault();
+      answer();
+    }
+  });
+  if (localGallery) loadCase();
+</script>
