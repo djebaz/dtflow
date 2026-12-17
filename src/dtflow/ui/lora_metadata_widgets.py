@@ -3,7 +3,7 @@
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
@@ -176,18 +176,49 @@ def _prompt_card(label: str, text: str, action_for, *, compact: bool = False) ->
     header.addWidget(_heading(label, "document"), 1)
     copy = QToolButton(card)
     copy.setProperty("role", "metadataAction")
-    copy.setIcon(QIcon(str(_ICONS / "copy.svg")))
+    copy_icon = QIcon(str(_ICONS / "copy.svg"))
+    copy.setIcon(copy_icon)
     copy.setIconSize(QSize(16, 16))
     copy.setFixedSize(24, 24)
-    copy.setToolTip(f"Copy {label.lower()}")
-    copy.setAccessibleName(f"Copy {label.lower()}")
-    copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+    copy_label = f"Copy {label.lower()}"
+    copy.setToolTip(copy_label)
+    copy.setAccessibleName(copy_label)
+    if compact:
+        copied_icon = QIcon(str(_ICONS.parent / "controls" / "check.svg"))
+        restore = QTimer(copy)
+        restore.setSingleShot(True)
+
+        def reset_copy() -> None:
+            copy.setIcon(copy_icon)
+            copy.setToolTip(copy_label)
+            copy.setAccessibleName(copy_label)
+
+        def copy_with_feedback() -> None:
+            clipboard = QApplication.clipboard()
+            clipboard.setText(text)
+            if clipboard.text() != text:
+                restore.stop()
+                reset_copy()
+                return
+            copy.setIcon(copied_icon)
+            copied_label = f"Copied {label.lower()}"
+            copy.setToolTip(copied_label)
+            copy.setAccessibleName(copied_label)
+            restore.start(1200)
+
+        restore.timeout.connect(reset_copy)
+        copy.clicked.connect(copy_with_feedback)
+    else:
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
     header.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
     if apply := _apply_button(label, text, action_for):
         header.addWidget(apply, 0, Qt.AlignmentFlag.AlignTop)
     column.addLayout(header)
     if compact:
         toggle = QPushButton("Read more", card)
+        toggle.setProperty("role", "metadataPromptDisclosure")
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         column.addWidget(_ExamplePrompt(text, toggle))
         column.addWidget(toggle, 0, Qt.AlignmentFlag.AlignLeft)
     else:

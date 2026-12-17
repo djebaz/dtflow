@@ -3144,6 +3144,24 @@ QToolButton[role="metadataAction"] {
 QToolButton[role="metadataAction"]:hover { background: ${color.buttonHover}; }
 QToolButton[role="metadataAction"]:pressed { background: ${color.buttonPressed}; }
 QToolButton[role="metadataAction"]:focus { border-color: ${color.focus}; }
+QFrame#loraDetailsPopup QPushButton[role="metadataPromptDisclosure"] {
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: ${size.inputRadius};
+  padding: 1px 3px;
+  min-height: 0;
+  color: ${color.secondary};
+  font-size: ${type.small};
+  font-weight: normal;
+  text-decoration: underline;
+}
+QFrame#loraDetailsPopup QPushButton[role="metadataPromptDisclosure"]:hover,
+QFrame#loraDetailsPopup QPushButton[role="metadataPromptDisclosure"]:focus {
+  color: ${color.text};
+}
+QFrame#loraDetailsPopup QPushButton[role="metadataPromptDisclosure"]:focus {
+  border-color: ${color.focus};
+}
 QLabel[iconKey="info"] { image: url(../images/gallery/info.svg); }
 
 /* Full LoRA Details uses the same native metadata visual language as expanded hints. */
