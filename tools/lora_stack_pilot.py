@@ -432,9 +432,11 @@ def order_cases(cases):
             first.append(identity)
         else:
             prior = seen[target]
-            queue = varied if any(value not in values for value, values in zip(features, prior)) else repeats
+            queue = (
+                varied if any(value not in values for value, values in zip(features, prior, strict=True)) else repeats
+            )
             queue.append(identity)
-            for value, values in zip(features, prior):
+            for value, values in zip(features, prior, strict=True):
                 values.add(value)
     return first + varied + repeats
 
@@ -587,9 +589,10 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
         saved = db.execute("SELECT queue FROM sessions WHERE id=?", (session,)).fetchone()
         own = dict(db.execute("SELECT case_id, complete FROM votes WHERE session=?", (session,)))
         if not fresh:
-            reviewed.update(row[0] for row in db.execute(
-                "SELECT DISTINCT case_id FROM votes WHERE complete=1 AND session!=?", (session,)
-            ))
+            reviewed.update(
+                row[0]
+                for row in db.execute("SELECT DISTINCT case_id FROM votes WHERE complete=1 AND session!=?", (session,))
+            )
         allowed = {key: case for key, case in cases.items() if key not in reviewed or key in own}
         prior = json.loads(saved[0]) if saved else []
         queue = [key for key in prior if key in allowed]
@@ -645,10 +648,14 @@ def case_view(case, record, revision, index, total, images):
         images[url] = row.image
         previews.append({"label": label, "url": url})
         if record["revealed"]:
-            details.append({
-                "label": label, "file": row.image.name, "target_weight": weight if weight is not None else "removed",
-                "stack": [[item.name, item.weight, item.digest] for item in row.stack],
-            })
+            details.append(
+                {
+                    "label": label,
+                    "file": row.image.name,
+                    "target_weight": weight if weight is not None else "removed",
+                    "stack": [[item.name, item.weight, item.digest] for item in row.stack],
+                }
+            )
     settings = None
     if record["revealed"]:
         request = {key: value for key, value in baseline.settings["request"].items() if key != "prompt"}
@@ -657,12 +664,17 @@ def case_view(case, record, revision, index, total, images):
         "index": index,
         "total": total,
         "case": {
-            "id": record["case_id"], "target": target, "prompt": baseline.settings["request"]["prompt"],
+            "id": record["case_id"],
+            "target": target,
+            "prompt": baseline.settings["request"]["prompt"],
             "companions": [[item.name, item.weight == 0] for item in baseline.stack if item.name != target],
             "images": previews,
         },
         "state": {
-            "answers": record["answers"], "note": record["note"], "revealed": record["revealed"], "revision": revision,
+            "answers": record["answers"],
+            "note": record["note"],
+            "revealed": record["revealed"],
+            "revision": revision,
         },
         "details": settings,
     }
@@ -684,9 +696,9 @@ def serve_gallery(review_path, session, queue, cases, html, token):
         with closing(review_connection(review_path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if position is None:
-                complete = {row[0] for row in db.execute(
-                    "SELECT case_id FROM votes WHERE session=? AND complete=1", (session,)
-                )}
+                complete = {
+                    row[0] for row in db.execute("SELECT case_id FROM votes WHERE session=? AND complete=1", (session,))
+                }
                 position = next((i for i, key in enumerate(queue) if key not in complete), len(queue))
             if position == len(queue):
                 return {"index": position, "total": len(queue), "case": None}
@@ -707,9 +719,12 @@ def serve_gallery(review_path, session, queue, cases, html, token):
         if action["kind"] == "answer":
             keys |= {"question", "choice"}
         if (
-            action.keys() != keys or not isinstance(action["case_id"], str)
-            or action["case_id"] not in positions or type(action["revision"]) is not int
-            or not isinstance(action["note"], str) or len(action["note"]) > 400
+            action.keys() != keys
+            or not isinstance(action["case_id"], str)
+            or action["case_id"] not in positions
+            or type(action["revision"]) is not int
+            or not isinstance(action["note"], str)
+            or len(action["note"]) > 400
         ):
             raise ValueError("Review action does not match this queue.")
         identity = action["case_id"]
@@ -728,7 +743,8 @@ def serve_gallery(review_path, session, queue, cases, html, token):
                 if action["kind"] == "answer":
                     question, choice = action["question"], action["choice"]
                     if (
-                        not isinstance(question, str) or question not in VOTE_CHOICES
+                        not isinstance(question, str)
+                        or question not in VOTE_CHOICES
                         or not isinstance(choice, str)
                         or choice not in (record["display_to_output"].keys() | VOTE_CHOICES[question])
                     ):
@@ -939,9 +955,13 @@ def main():
         if not unique:
             print("Selected 0 cases across 0 targets; no exact recorded-setting cases found, no gallery written.")
             return 0
-        session = uuid.uuid4().hex if args.ignore_history else hashlib.sha256(
-            canonical([os.path.normcase(str(state)), (args.target or "").casefold(), args.limit]).encode("utf-8")
-        ).hexdigest()
+        session = (
+            uuid.uuid4().hex
+            if args.ignore_history
+            else hashlib.sha256(
+                canonical([os.path.normcase(str(state)), (args.target or "").casefold(), args.limit]).encode("utf-8")
+            ).hexdigest()
+        )
         review_path = destination.with_name(REVIEW_DB_NAME)
         queue, excluded, unavailable, unfinished = prepare_review(
             review_path, session, unique, reviewed, args.limit, args.ignore_history
@@ -957,8 +977,7 @@ def main():
         token = secrets.token_urlsafe(32)
         html = gallery(destination, token)
         print(
-            f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\n"
-            f"Gallery file: {destination}",
+            f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\nGallery file: {destination}",
             flush=True,
         )
         serve_gallery(review_path, session, queue, unique, html, token)
