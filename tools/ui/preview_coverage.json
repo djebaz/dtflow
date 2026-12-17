@@ -2,11 +2,16 @@
   "schema_version": 1,
   "comment": "File-level component packs and small page/shared fallback samples. Packs start from fast states but include necessary populated/variant states outside -f. No automatic function, object or QSS-selector diff analysis. First matching component rule wins, then fallback page ownership. Samples are not exhaustive acceptance evidence.",
   "packs": {
+    "lora-downloads-details": ["lora-downloads-details"],
+    "lora-example-metadata": ["lora-downloads-details", "lora-generate-expanded-hint", "lora-queues-expanded-hint"],
     "shared": [
       "shell-01-about",
       "connection-07-connected",
       "generate-20-local-controls",
       "lora-prepare-wide",
+      "lora-downloads-details",
+      "lora-generate-expanded-hint",
+      "lora-queues-expanded-hint",
       "inpaint-03-mask-painted",
       "queues-11-running",
       "scripts_form_default",
@@ -27,6 +32,7 @@
     ],
     "page.lora": ["lora-prepare-wide", "lora-prepare-compact", "lora-picker", "lora-connections-collapsed", "lora-connections-expanded"],
     "page.generate": [
+      "lora-generate-expanded-hint",
       "generate-20-local-controls",
       "generate-02-portrait",
       "generate-47-compute-units-meter"
@@ -43,6 +49,7 @@
       "controlnet-18-result-shown"
     ],
     "page.queues": [
+      "lora-queues-expanded-hint",
       "queues-11-running",
       "queues-60-item-table",
       "queues-38-composer-cross",
@@ -226,6 +233,16 @@
     ]
   },
   "components": [
+    {
+      "pack": "lora-downloads-details",
+      "paths": ["src/dtflow/ui/lora_details.py", "src/dtflow/ui/civitai_gallery_view.py", "src/dtflow/ui/downloads_page.py", "src/dtflow/ui/forms/downloads_page.ui", "src/dtflow/services/civitai_gallery.py"],
+      "why": "Downloads Gallery and its read-only Details popup"
+    },
+    {
+      "pack": "lora-example-metadata",
+      "paths": ["src/dtflow/core/lora_metadata.py", "src/dtflow/ui/lora_hints.py", "src/dtflow/ui/lora_presentation.py", "src/dtflow/ui/lora_metadata_widgets.py"],
+      "why": "Shared LoRA examples in Downloads Details and expanded prompt hints"
+    },
     {
       "pack": "model-download",
       "paths": [

@@ -517,6 +517,133 @@ def render_workspace_states(app, state, out):
         dispose_window(app, shell.form)
 
 
+_EXAMPLE_META = {
+    "prompt": (
+        "A studio portrait in soft window light, natural colors, shallow depth of field, fine detail, "
+        "balanced composition, subtle film grain, a linen backdrop, and soft shadows. "
+    )
+    * 5,
+    "negativePrompt": "Compression artifacts, crushed blacks, exaggerated sharpening.",
+    "sampler": "euler",
+    "steps": 12,
+    "cfgScale": 1,
+    "seed": 6452588,
+    "Model": "portrait_studio_checkpoint_with_a_long_descriptive_filename_v2.safetensors",
+    "Size": "1080x1920",
+}
+
+
+def _capture_expanded_lora_hint(shell, out, name, content):
+    if category_selected(Path(name + ".png")):
+        from dtflow.ui.lora_presentation import usage_sections
+
+        overlay = shell._prompt_hints
+        overlay._details[content] = (
+            usage_sections({"providers": [{"provider": "civitai", "examples": {"id:1": {"meta": _EXAMPLE_META}}}]}),
+            "portrait style",
+        )
+        next(iter(overlay._cards.values())).header.click()
+        QTest.qWait(60)
+        save(shell.form, out, name)
+
+
+def _capture_downloads_lora_details(shell, out):
+    from dtflow.services.civitai_gallery import GalleryCard
+
+    gallery = shell.downloads.gallery
+    examples = {"id:1": {"id": 1, "meta": _EXAMPLE_META}, "id:2": {"id": 2}, "id:3": {"id": 3}}
+    photos = {f"https://image.civitai.com/offline-preview/{index}.png": QPixmap(96, 128) for index in range(1, 4)}
+    for pixmap, color in zip(photos.values(), ("#608699", "#97795d", "#797499"), strict=True):
+        pixmap.fill(QColor(color))
+    card = GalleryCard(
+        model_id=1,
+        version_id=1,
+        name="Studio Portrait",
+        version_name="v2",
+        creator=None,
+        downloads=None,
+        thumbs_up=None,
+        thumbs_down=None,
+        size_bytes=None,
+        base_model="Krea 2",
+        family="krea_2",
+        families=("krea_2",),
+        nsfw_level=1,
+        availability=None,
+        trained_words=(),
+        tags=(),
+        published=None,
+        cover_url=None,
+        version=None,
+        inspection_only=(
+            {
+                "provider": "civitai",
+                "model_id": 1,
+                "version_id": 1,
+                "version_name": "v2",
+                "base_model_label": "Krea 2",
+                "examples": examples,
+            },
+        ),
+        example_thumbnails=tuple((1, key, url) for key, url in zip(examples, photos, strict=True)),
+    )
+    popup = gallery._details
+    previous_tab = shell._downloads_form.downloadsTabs.currentIndex()
+    with (
+        patch.object(gallery, "ensure_loaded"),
+        patch.object(popup, "_load_thumbnail", lambda url, done: done(photos.get(url))),
+        patch("dtflow.ui.lora_details.fetch_detail_examples", return_value=({}, {})),
+    ):
+        try:
+            shell._show_downloads()
+            shell._downloads_form.downloadsTabs.setCurrentWidget(shell._downloads_form.browseTab)
+            QApplication.processEvents()
+            popup.open_card(card, next(iter(photos.values())))
+            deadline = time.monotonic() + 5
+            viewport = popup._scroll.viewport()
+            while time.monotonic() < deadline:
+                prompt = next(
+                    (
+                        frame
+                        for frame in popup.findChildren(QFrame)
+                        if frame.property("role") == "metadataPrompt" and frame.isVisible()
+                    ),
+                    None,
+                )
+                if prompt is not None and not prompt.size().isEmpty():
+                    # The prompt can be mounted below the fold. Bring the examples into the capture.
+                    popup._scroll.ensureWidgetVisible(prompt, 0, 100)
+                    bounds = QRect(prompt.mapTo(viewport, QPoint()), prompt.size())
+                    example_photos = [
+                        label
+                        for label in viewport.findChildren(QLabel)
+                        if label.accessibleName().startswith("Photo for ") and label.isVisible()
+                    ]
+                    if (
+                        viewport.rect().contains(bounds)
+                        and any(
+                            not label.pixmap().isNull()
+                            and viewport.rect().intersects(QRect(label.mapTo(viewport, QPoint()), label.size()))
+                            for label in example_photos
+                        )
+                        and all(
+                            label.text() != "Example photo loads when visible"
+                            for label in example_photos
+                            if viewport.rect().intersects(QRect(label.mapTo(viewport, QPoint()), label.size()))
+                        )
+                    ):
+                        save(popup, out, "lora-downloads-details")
+                        break
+                QTest.qWait(10)
+            else:
+                print("WARNING: lora-downloads-details not saved: offline example content was not ready after 5s.")
+                REPORTER.wait_timeout(5)
+        finally:
+            popup.close()
+            shell._downloads_form.downloadsTabs.setCurrentIndex(previous_tab)
+            shell.form.connectionNavigationButton.click()
+
+
 @fixture("lora-prepare")
 def render_lora_prepare_states(shell, out):
     """Capture real LoRA UI with synthetic source and retained metadata, without uploading or converting files."""
@@ -699,6 +826,7 @@ def render_lora_prepare_states(shell, out):
         if not shell._prompt_hints.open:
             raise RuntimeError("Generate LoRA hint toggle did not open the right inspector")
         save(shell.form, out, "lora-generate-prompt-hints-panel")
+        _capture_expanded_lora_hint(shell, out, "lora-generate-expanded-hint", (f"{101:064x}", 1_400_000))
         shell.generation_page.promptHintsButton.click()
 
         from dtflow.core.models import ResolvedGenerationRequest
@@ -720,6 +848,7 @@ def render_lora_prepare_states(shell, out):
         if not shell._prompt_hints.open:
             raise RuntimeError("Queue LoRA hint toggle did not open the right inspector")
         save(shell.form, out, "lora-queue-prompt-hints-panel")
+        _capture_expanded_lora_hint(shell, out, "lora-queues-expanded-hint", (f"{101:064x}", 1_400_000))
         shell.queue_page.composerPromptHintsButton.click()
         shell.queue.close_composer()
     finally:
@@ -794,6 +923,8 @@ def render_lora_prepare_states(shell, out):
     )
     shell.lora_metadata_overlay.close()
     shell.form.customLorasDisclosure.setChecked(False)
+    if category_selected(Path("lora-downloads-details.png")):
+        _capture_downloads_lora_details(shell, out)
 
 
 @fixture("connection-outcomes")
