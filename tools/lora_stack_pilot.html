@@ -82,6 +82,15 @@
     const state = states[index];
     add(section, "h3", "Effective prompt");
     add(section, "pre", item.settings.request.prompt || "(empty prompt)");
+    add(section, "p", "LoRA being tested: " + item.target);
+    add(section, "h3", "Companion LoRAs (unchanged across images)");
+    // Matching already guarantees that only the target entry can differ.
+    const companions = item.images[0].stack.filter(([name]) => name !== item.target);
+    const list = add(section, "ul");
+    for (const [name, weight] of companions) {
+      add(list, "li", weight === 0 ? name + " (inactive in this case)" : name);
+    }
+    add(section, "p", "For the companion question, look for effects you recognize from the active LoRAs above. If you don't recognize them, choose Cannot tell.");
     const strip = add(section, "div");
     strip.className = "images";
     for (const image of item.images) {

@@ -10,7 +10,7 @@ The tool uses only the Python standard library, plus Git to check paths inside a
 
 The tool creates missing directories and writes directly to `DIR/index.html`. It can replace that file on a rerun but does not touch other files or votes. If no cases qualify, it writes nothing and leaves any previous gallery in place. The output must be outside `.dtflow` and the selected state directory. Inside a Git checkout, `index.html` must be ignored and untracked (the default `tmp/` path is already ignored in DTFlow).
 
-Review one case at a time. The shared effective prompt appears above the images; weights and other settings stay hidden until reveal. Click an image to inspect it at native size. There are exactly two questions:
+Review one case at a time. Above the images, the gallery shows the shared effective prompt, the LoRA being tested, and the unchanged companion LoRAs. A companion at zero weight throughout the case is marked inactive; judge only effects you recognize from active companions. This shared context does not count as revealing settings. Target weights, which image has the target disabled or removed, and per-image settings stay hidden until reveal. Click an image to inspect it at native size. There are exactly two questions:
 
 1. **Which image best follows the prompt?** Judge how well the image follows the prompt, not whether you would keep it.
 2. **Which image best preserves the intended effects of the other LoRAs?** Judge those effects independently of prompt fidelity. The answers are not combined into a score.
