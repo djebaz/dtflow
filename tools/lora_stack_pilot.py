@@ -8,12 +8,13 @@ import hashlib
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
 import sqlite3
+import subprocess
 import sys
-import tempfile
 
 
 FIELD_MAP = {
@@ -223,7 +224,50 @@ def comparisons(rows, target):
             yield name, chosen
 
 
-def gallery(cases, state):
+def require_ignored_gallery(destination):
+    checkout = next((p for p in destination.parents if (p / ".git").exists()), None)
+    if checkout is None:
+        return
+    relative = destination.relative_to(checkout).as_posix()
+    # Inspect the checkout's actual index and ignore rules, not an alternate index
+    # or worktree inherited from a Git hook or another caller.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    command = ["git", "-C", str(checkout), "--literal-pathspecs"]
+    tracked = subprocess.run(
+        [*command, "ls-files", "-z", "--", relative],
+        env=env,
+        capture_output=True,
+        check=True,
+    )
+    ignored = subprocess.run(
+        ["git", "-C", str(checkout), "check-ignore", "-q", "--", relative],
+        env=env, capture_output=True, check=False,
+    )
+    if tracked.stdout or ignored.returncode != 0:
+        raise ValueError("Gallery paths inside a Git checkout must be ignored and untracked.")
+
+
+def gallery_destination(output_dir, state):
+    requested = Path(os.path.abspath(output_dir))
+    directory = local_path(requested)
+    default_state = local_path(Path(".dtflow"))
+    if (
+        any(part.casefold() == ".dtflow" for path in (requested, directory) for part in path.parts)
+        or directory.is_relative_to(state)
+        or directory.is_relative_to(default_state)
+    ):
+        raise ValueError("The gallery cannot be written inside .dtflow or the selected state directory.")
+    destination = directory / "index.html"
+    if destination.is_symlink() or destination.resolve() != destination:
+        raise ValueError("The gallery file must not be redirected.")
+    if destination.exists() and (not destination.is_file() or destination.stat().st_nlink != 1):
+        raise ValueError("The gallery file must be a regular file with no other hard links.")
+    for path in {requested / "index.html", destination}:
+        require_ignored_gallery(path)
+    return destination
+
+
+def gallery(cases, destination):
     payload = []
     for target, variants in cases:
         identity = canonical([target, sorted(row.identity for _, row in variants)])
@@ -250,15 +294,7 @@ def gallery(cases, state):
     # Prevent prompt text from terminating the inert JSON script element.
     data = canonical(payload).replace("<", "\\u003c")
     template = Path(__file__).with_name("lora_stack_pilot.html").read_text(encoding="utf-8")
-    temp = local_path(Path(tempfile.gettempdir()))
-    checkout = Path(__file__).resolve().parents[1]
-    if (
-        temp.is_relative_to(state)
-        or temp.is_relative_to(checkout)
-        or any((parent / ".git").exists() for parent in (temp, *temp.parents))
-    ):
-        raise ValueError("System temp must be outside DTFlow state and Git checkouts.")
-    destination = Path(tempfile.mkdtemp(prefix="dtflow-lora-pilot-", dir=temp)) / "index.html"
+    destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(template.replace("<!-- CASE_DATA -->", data), encoding="utf-8", newline="\n")
     return destination
 
@@ -270,10 +306,19 @@ def main():
     )
     parser.add_argument("--target", help="exact LoRA identifier (case-insensitive)")
     parser.add_argument("--limit", type=int, default=5, choices=range(1, 21), metavar="1–20")
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=Path,
+        default=Path("tmp/lora-stack-pilot"),
+        metavar="DIR",
+        help="write or replace DIR/index.html (default: ./tmp/lora-stack-pilot/)",
+    )
     args = parser.parse_args()
     counts = Counter()
     try:
         state = local_path(args.state)
+        destination = gallery_destination(args.output_dir, state)
         cases = sorted(
             comparisons(outputs(state, counts), args.target),
             key=lambda case: (
@@ -298,8 +343,8 @@ def main():
         if not selected:
             print("No exact recorded-setting cases found; no gallery written.")
             return 0
-        print(f"Selected {len(selected)} of {len(unique)} cases: {gallery(selected, state)}")
-    except (OSError, sqlite3.Error, ValueError) as exc:
+        print(f"Selected {len(selected)} of {len(unique)} cases: {gallery(selected, destination)}")
+    except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
     return 0
