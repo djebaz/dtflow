@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -46,6 +47,9 @@ WIRE_REQUIRED = (
     "speed_up_with_guidance_embed",
     "zero_negative_prompt",
 )
+SCAN_FILTER = "FROM attempts WHERE state='succeeded'"
+SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
+SCAN_CACHE_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -114,7 +118,10 @@ def read_output(attempt, backend, stored, image, sidecar):
     if not data["server_identity"] or data["completion"]["required_outputs_valid"] is not True:
         raise ValueError
     finals = [item for item in data["artifacts"] if item["designation"] == "final"]
-    if len(finals) != 1 or local_path(Path(finals[0]["path"])) != image:
+    if len(finals) != 1:
+        raise ValueError
+    declared_final = Path(finals[0]["path"])
+    if local_path(declared_final) != image:
         raise ValueError
     if any(not isinstance(request[key], str) for key in ("prompt", "negative_prompt", "sampler_id")):
         raise ValueError
@@ -152,10 +159,42 @@ def read_output(attempt, backend, stored, image, sidecar):
         },
         "effective": {k: v for k, v in wire.items() if k != "loras"},
     }
-    return Output(f"{attempt}:0", image, stack, canonical(settings), settings)
+    return Output(f"{attempt}:0", image, stack, canonical(settings), settings), declared_final
 
 
-def outputs(state, counts, progress):
+def scan_input(path):
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise FileNotFoundError
+    return [str(path), info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino]
+
+
+def scan_fingerprint(db_fingerprint, image, sidecar, counts):
+    inputs = []
+    for path, missing in ((sidecar, "missing_sidecar"), (image, "missing_image")):
+        try:
+            inputs.append(scan_input(path))
+        except (FileNotFoundError, NotADirectoryError):
+            counts[missing] += 1
+            return None
+    return [db_fingerprint, *inputs]
+
+
+def cached_output(entry, attempt, image, fingerprint):
+    if entry is None or entry.get("fingerprint") != fingerprint:
+        return None
+    try:
+        declared_final = Path(entry["declared_final"])
+        if declared_final != image and local_path(declared_final) != image:
+            return None
+        settings = entry["settings"]
+        stack = tuple(LoRA(*values) for values in entry["stack"])
+        return Output(f"{attempt}:0", image, stack, canonical(settings), settings)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return None
+
+
+def outputs(state, counts, progress, previous_cache, refreshed_cache):
     root = (state / "outputs").resolve()
     if root != state / "outputs" or not root.is_dir():
         raise ValueError("Expected a non-redirected outputs directory.")
@@ -165,41 +204,74 @@ def outputs(state, counts, progress):
     # Use the same committed artifact ordering as the gallery: outputs, then sidecar.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         connection.execute("PRAGMA query_only=ON")
+        connection.execute("BEGIN")
+        counts["scan_total"] = connection.execute(f"SELECT COUNT(*) {SCAN_FILTER}").fetchone()[0]
+        progress()
         for attempt, backend, raw_request, artifacts in connection.execute(
-            "SELECT attempt_id, backend_id, request_json, artifacts_json FROM attempts WHERE state='succeeded'"
+            f"SELECT attempt_id, backend_id, request_json, artifacts_json {SCAN_FILTER}"
         ):
             counts["successful"] += 1
             try:
-                request = json.loads(raw_request)
-                if (
-                    request["operation"] != "txt2img"
-                    or request["image_inputs"] is not None
-                    or any(request.get(k) is not None for k in ("pose_control", "start_image", "num_frames"))
-                    or request["batch_size"] != 1
-                    or request["batch_count"] != 1
-                    or not 1 <= len(request["loras"]) <= 4
+                db_fingerprint = None
+                if refreshed_cache is not None and all(
+                    isinstance(value, str) for value in (backend, raw_request, artifacts)
                 ):
-                    counts["out_of_scope"] += 1
-                    continue
+                    consumed = canonical([backend, raw_request, artifacts])
+                    db_fingerprint = hashlib.sha256(consumed.encode("utf-8")).hexdigest()
+                entry = previous_cache.get(attempt)
+                if entry is not None and entry["fingerprint"][0] != db_fingerprint:
+                    entry = None
+                request = None
+                if entry is None:
+                    request = json.loads(raw_request)
+                    if (
+                        request["operation"] != "txt2img"
+                        or request["image_inputs"] is not None
+                        or any(request.get(k) is not None for k in ("pose_control", "start_image", "num_frames"))
+                        or request["batch_size"] != 1
+                        or request["batch_count"] != 1
+                        or not 1 <= len(request["loras"]) <= 4
+                    ):
+                        counts["out_of_scope"] += 1
+                        continue
                 paths = json.loads(artifacts)
                 if not isinstance(paths, list) or len(paths) != 2:
                     raise ValueError
                 image, sidecar = (local_path(Path(path)) for path in paths)
                 if not all(path.is_relative_to(root) for path in (image, sidecar)) or sidecar.suffix != ".json":
                     raise ValueError
-                if not sidecar.is_file():
-                    counts["missing_sidecar"] += 1
-                    continue
-                if not image.is_file():
-                    counts["missing_image"] += 1
+                fingerprint = scan_fingerprint(db_fingerprint, image, sidecar, counts)
+                if fingerprint is None:
                     continue
                 if image.suffix.lower() != ".png":
                     raise ValueError
+                row = cached_output(entry, attempt, image, fingerprint)
+                if row is not None:
+                    refreshed_cache[attempt] = entry
+                    counts["cache_hits"] += 1
+                    counts["usable"] += 1
+                    yield row
+                    continue
                 with image.open("rb") as stream:
                     if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                         raise ValueError
-                yield read_output(attempt, backend, request, image, sidecar)
+                if request is None:
+                    request = json.loads(raw_request)
+                row, declared_final = read_output(attempt, backend, request, image, sidecar)
+                if refreshed_cache is not None and db_fingerprint is not None:
+                    try:
+                        unchanged = fingerprint[1:] == [scan_input(sidecar), scan_input(image)]
+                    except OSError:
+                        unchanged = False
+                    if unchanged:
+                        refreshed_cache[attempt] = {
+                            "fingerprint": fingerprint,
+                            "declared_final": str(declared_final),
+                            "settings": row.settings,
+                            "stack": [[item.name, item.wire, item.digest, item.weight] for item in row.stack],
+                        }
                 counts["usable"] += 1
+                yield row
             except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError):
                 counts["incomplete"] += 1
             finally:
@@ -217,7 +289,11 @@ def scan_progress(counts):
         now = time.monotonic()
         if not done and now - last < interval:
             return
-        line = f"  Attempts processed: {counts['successful']}; usable images: {counts['usable']}"
+        processed, total = counts["successful"], counts.get("scan_total")
+        if total is None:
+            return
+        percent = processed * 100 // total if total else 100
+        line = f"  {percent}% · {processed:,} / {total:,} attempts · {counts['usable']:,} usable images"
         if interactive:
             print("\r" + line.ljust(len(previous)), end="\n" if done else "", flush=True)
         elif line != previous:
@@ -408,6 +484,70 @@ def require_ignored_output(destination):
     )
     if tracked.stdout or ignored.returncode != 0:
         raise ValueError(f"{destination.name}: output paths inside a Git checkout must be ignored and untracked.")
+
+
+def check_scan_cache(path):
+    if path.resolve() != path or path.is_symlink():
+        raise ValueError("redirected scan cache")
+    if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError("scan cache is not a private regular file")
+    require_ignored_output(path)
+
+
+def load_scan_cache(path, state):
+    """Return a cache signature and valid records, or disable caching if unsafe."""
+    try:
+        check_scan_cache(path)
+        signature = {
+            "version": SCAN_CACHE_VERSION,
+            "state": os.path.normcase(str(state)),
+            # A change in the standalone scanner also invalidates its validation results.
+            "scanner": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        }
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Scan cache unavailable; scanning without cache.", flush=True)
+        return None, None
+    try:
+        with path.open("rb") as stream:
+            header = json.loads(stream.readline(65536))
+            if not isinstance(header, dict) or any(header.get(key) != value for key, value in signature.items()):
+                return signature, None
+            body = stream.read()
+        if hashlib.sha256(body).hexdigest() != header.get("sha256"):
+            return signature, None
+        records = json.loads(body)
+        if not isinstance(records, dict) or any(
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("fingerprint"), list)
+            or len(entry["fingerprint"]) != 3
+            for entry in records.values()
+        ):
+            return signature, None
+        return signature, records
+    except (OSError, ValueError, TypeError, RecursionError):
+        return signature, None
+
+
+def write_scan_cache(path, signature, records):
+    pending = path.with_name(f".lora-stack-pilot-cache-{uuid.uuid4().hex}.tmp")
+    try:
+        check_scan_cache(path)
+        require_ignored_output(pending)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = canonical(records).encode("utf-8")
+        header = canonical({**signature, "sha256": hashlib.sha256(body).hexdigest()}).encode("utf-8")
+        stream = pending.open("xb")
+        try:
+            with stream:
+                stream.write(header + b"\n")
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Could not refresh the scan cache safely; continuing without saving it.", flush=True)
 
 
 def gallery_destination(output_dir, state):
@@ -684,16 +824,29 @@ def main():
             print("Reading local vote history…", flush=True)
             reviewed = reviewed_cases(destination.parent)
         print("Scanning DTFlow attempts…", flush=True)
+        scan_start = time.monotonic()
+        cache_path = destination.with_name(SCAN_CACHE_NAME)
+        signature, previous_cache = load_scan_cache(cache_path, state)
+        refreshed_cache = {} if signature is not None else None
         progress = scan_progress(counts)
-        unique = {}
         try:
-            for case in comparisons(outputs(state, counts, progress), args.target):
-                unique.setdefault(case_id(case), case)
+            rows = list(outputs(state, counts, progress, previous_cache or {}, refreshed_cache))
         finally:
             progress(done=True)
+        print(
+            f"Scan completed in {time.monotonic() - scan_start:.2f} s · "
+            f"{counts['cache_hits']:,} cache hits · {counts['successful'] - counts['cache_hits']:,} rows reprocessed.",
+            flush=True,
+        )
+        if refreshed_cache is not None and refreshed_cache != previous_cache:
+            write_scan_cache(cache_path, signature, refreshed_cache)
+        print("Selecting cases…", flush=True)
+        unique = {}
+        for case in comparisons(rows, args.target):
+            unique.setdefault(case_id(case), case)
         excluded = reviewed.intersection(unique)
         total = len(unique)
-        print(f"Selecting cases… Excluded {len(excluded)} reviewed cases.", flush=True)
+        print(f"Excluded {len(excluded)} reviewed cases.", flush=True)
         if total and len(excluded) == total:
             print("All eligible cases have been reviewed; no gallery written.")
             return 0

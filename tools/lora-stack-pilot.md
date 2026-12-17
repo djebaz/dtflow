@@ -10,6 +10,21 @@ The tool uses only the Python standard library, plus Git to check paths inside a
 
 The tool reports its build stages and throttled counts of attempts processed and usable images, then prints the gallery path and URL. The default output is `./tmp/lora-stack-pilot/` relative to the invocation directory; use `-o DIR` or `--output-dir DIR` to change it. The tool creates missing directories and writes directly to `DIR/index.html`. It can replace that file on a rerun but does not replace older votes. If no cases qualify or all eligible cases have been reviewed, it writes nothing and does not start a server. The output must be outside `.dtflow` and the selected state directory. For an output inside a Git checkout, ignore the whole output directory so the gallery, vote files, and temporary save files are ignored and untracked. DTFlow already ignores the default `tmp/` path.
 
+## Scan cache and progress
+
+The progress percentage counts all successful-attempt rows examined, including unusable rows and cache hits. The total and the scan use the same read-only SQLite snapshot. The final scan line reports elapsed time, cache hits, and reprocessed rows before case selection starts.
+
+The private, rebuildable cache is `lora-stack-pilot-scan-cache.jsonl` beside `index.html`. It contains parsed settings and file fingerprints, not image bytes or votes. The CLI still checks that originals and sidecars exist at safe paths and that their identities and file stats match. Missing or invalid caches are rebuilt; if the directory cannot safely hold an ignored, untracked cache, the CLI continues without one. A completed scan can refresh the cache even when it doesn't write a new gallery. The cache is independent of `--limit`, `--target`, and `-r`.
+
+To compare a cold and warm scan, delete **only** `lora-stack-pilot-scan-cache.jsonl` from the output directory, if present. Run the same command twice without changing DTFlow history between runs. Stop the first server with **Ctrl+C** before starting the second:
+
+```powershell
+python tools/lora_stack_pilot.py -r --limit 5
+python tools/lora_stack_pilot.py -r --limit 5
+```
+
+Compare **Scan completed in …** for elapsed time, cache hits, and rows reprocessed. A cold scan should have zero hits; a warm scan can reuse unchanged usable outputs. Ineligible or missing outputs are still reprocessed, so the warm hit count need not equal the attempt total. The eligible cases should be the same; shuffled image labels may differ.
+
 ## Saving votes and local history
 
 Click **Save votes** to send the current answers to the running local server. It validates the session and answers, writes a new `dtflow-lora-pilot-votes-*.json` next to `index.html`, and reports its path only after the completed file is in place. The browser does not need a folder picker and nothing is sent to Downloads. If a save fails, keep the page open: the answers are still there and you can retry after resolving the error.
