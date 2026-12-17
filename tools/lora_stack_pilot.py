@@ -58,7 +58,9 @@ WIRE_REQUIRED = (
 )
 SCAN_FILTER = "FROM attempts WHERE state='succeeded'"
 SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
-SCAN_CACHE_VERSION = 1
+# Bump only for format changes or changes to cached extraction, normalization, or eligibility.
+# Version 1 entries were validated against script hashes, not a shared compatibility contract.
+SCAN_CACHE_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -495,8 +497,6 @@ def load_scan_cache(path, state):
         signature = {
             "version": SCAN_CACHE_VERSION,
             "state": os.path.normcase(str(state)),
-            # A change in the standalone scanner also invalidates its validation results.
-            "scanner": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         }
     except (OSError, ValueError, subprocess.SubprocessError):
         print("Scan cache unavailable; scanning without cache.", flush=True)

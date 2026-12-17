@@ -16,6 +16,8 @@ The progress percentage counts all successful-attempt rows examined, including u
 
 The private, rebuildable cache is `lora-stack-pilot-scan-cache.jsonl` beside `index.html`. It contains parsed settings and file fingerprints, not image bytes or votes. The CLI still checks that originals and sidecars exist at safe paths and that their identities and file stats match. Missing or invalid caches are rebuilt; if the directory cannot safely hold an ignored, untracked cache, the CLI continues without one. A completed scan can refresh the cache even when it doesn't write a new gallery. The cache is independent of `--limit`, `--target`, and `-r`.
 
+The cache header uses a scan compatibility version and the state path, not a script hash. Version 1 caches rebuild once: caches written by different older scripts all used version 1, so that number alone cannot establish compatible scan semantics. From version 2 onward, UI, copy, voting and refinement changes do not invalidate cached scan entries. Bump the version only when the format or meaning of cached scan entries changes.
+
 To compare a cold and warm scan, delete **only** `lora-stack-pilot-scan-cache.jsonl` from the output directory, if present. Run the same command twice without changing DTFlow history between runs. Stop the first server with **Ctrl+C** before starting the second:
 
 ```powershell
@@ -24,6 +26,12 @@ python tools/lora_stack_pilot.py -r --limit 5
 ```
 
 Compare **Scan completed in …** for elapsed time, cache hits, and rows reprocessed. A cold scan should have zero hits; a warm scan can reuse unchanged usable outputs. Ineligible or missing outputs are still reprocessed, so the warm hit count need not equal the attempt total. The eligible cases should be the same; shuffled image labels may differ.
+
+**Windows cache smoke (no generation):** Use an ignored pilot output directory and disposable saved state with valid artifact paths. Stop the loopback server between launches and keep the same state and output paths throughout.
+
+1. Warm the cache and record hit and reprocessed counts. Temporarily change a display-only label in the Python script, not scan logic or the version. Relaunch: hit and reprocessed counts should stay the same.
+2. With no other state changes, update the last-write timestamp of just one previously cached sidecar in the disposable state. Relaunch: there should be one fewer hit and one more reprocessed row than the warm baseline. A repeat launch should be warm again.
+3. Temporarily increment `SCAN_CACHE_VERSION` in the smoke checkout and relaunch: the first launch should report zero hits, and the next should be warm. Undo the temporary source edits after smoke.
 
 ## Saving votes and local history
 
