@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Private LoRA stack pilot</title>
 <style>
   * { box-sizing: border-box; }
@@ -45,9 +45,7 @@
   <nav aria-label="Case navigation">
     <button id="previous" type="button">Previous</button>
     <button id="next" type="button">Next</button>
-    <button id="choose-folder" type="button">Choose vote folder</button>
     <button id="save" type="button" disabled>Save votes</button>
-    <button id="download" type="button">Download JSON</button>
     <span id="status" role="status"></span>
   </nav>
 </header>
@@ -68,20 +66,16 @@
 <script type="application/json" id="cases"><!-- CASE_DATA --></script>
 <script>
   "use strict";
-  const {cases, gallery_marker: galleryMarker, vote_directory: voteDirectory} =
+  const {cases, save_token: saveToken, vote_directory: voteDirectory} =
     JSON.parse(document.querySelector("#cases").textContent);
-  const chooseFolder = document.querySelector("#choose-folder");
   const save = document.querySelector("#save");
-  const download = document.querySelector("#download");
   const status = document.querySelector("#status");
-  const pickerAvailable = typeof window.showDirectoryPicker === "function";
-  let voteFolder = null;
-  let voteBusy = false;
-  chooseFolder.disabled = !pickerAvailable;
+  const localGallery = location.protocol === "http:" && location.hostname === "127.0.0.1";
+  save.disabled = !localGallery;
   document.querySelector("#save-location").textContent =
-    "Expected vote folder: " + voteDirectory + ". The browser does not disclose the selected folder's absolute path.";
-  if (!pickerAvailable) {
-    status.textContent = "Folder saving is unavailable in this browser or local file mode. Use Download JSON if needed.";
+    "Votes are saved locally beside index.html in " + voteDirectory + ".";
+  if (!localGallery) {
+    status.textContent = "Run the pilot and open its printed 127.0.0.1 URL instead of opening this file directly.";
   }
   const dialog = document.querySelector("#image-dialog");
   const promptDialog = document.querySelector("#prompt-dialog");
@@ -284,101 +278,26 @@
     return JSON.stringify({schema_version: 2, cases: records}, null, 2) + "\n";
   }
 
-  function voteFilename() {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    const id = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-    return "dtflow-lora-pilot-votes-" + id + ".json";
-  }
-
-  function setVoteBusy(busy) {
-    voteBusy = busy;
-    chooseFolder.disabled = busy || !pickerAvailable;
-    save.disabled = busy || !voteFolder;
-    download.disabled = busy;
-  }
-
-  async function hasCurrentGallery(folder) {
-    // The marker is unique to this generated gallery, not proof of an absolute path.
-    const index = await (await folder.getFileHandle("index.html")).getFile();
-    return (await index.text()).includes(JSON.stringify(galleryMarker));
-  }
-
-  chooseFolder.onclick = async () => {
-    if (voteBusy) return;
-    setVoteBusy(true);
-    try {
-      const folder = await window.showDirectoryPicker({mode: "readwrite"});
-      if (!await hasCurrentGallery(folder)) {
-        status.textContent = "That folder does not contain this gallery. Choose the folder shown above.";
-        return;
-      }
-      voteFolder = folder;
-      status.textContent = "Selected folder: " + folder.name + ". Choose Save votes to write a new JSON file.";
-    } catch (error) {
-      if (error.name === "NotFoundError") {
-        status.textContent = "That folder has no index.html. Choose the folder shown above.";
-      } else {
-        status.textContent = "Folder access was canceled, denied, or blocked in local file mode. Choose again or use Download JSON.";
-      }
-    } finally {
-      setVoteBusy(false);
-    }
-  };
-
   save.onclick = async () => {
-    if (voteBusy || !voteFolder) return;
-    const folder = voteFolder;
-    const contents = voteJSON();
-    setVoteBusy(true);
+    if (save.disabled) return;
+    save.disabled = true;
     status.textContent = "Saving votes…";
-    let writable;
     try {
-      if (await folder.requestPermission({mode: "readwrite"}) !== "granted") {
-        voteFolder = null;
-        status.textContent = "Write permission was not granted. Choose the vote folder again, or use Download JSON.";
-        return;
-      }
-      if (!await hasCurrentGallery(folder)) {
-        voteFolder = null;
-        status.textContent = "This gallery has been replaced. Open the current index.html before saving, or use Download JSON for this review.";
-        return;
-      }
-      const filename = voteFilename();
-      // The API has no exclusive-create flag. Use a fresh random name and refuse
-      // to open any entry already present under that name for writing.
-      try {
-        await folder.getFileHandle(filename);
-        status.textContent = "A vote file already has that name. Choose Save votes again for a new name.";
-        return;
-      } catch (error) {
-        if (error.name !== "NotFoundError") throw error;
-      }
-      const file = await folder.getFileHandle(filename, {create: true});
-      writable = await file.createWritable();
-      await writable.write(contents);
-      await writable.close();
-      status.textContent = "Saved votes in " + folder.name + "/" + filename;
-    } catch (error) {
-      if (writable) {
-        try { await writable.abort(); } catch { /* The stream may already be closed. */ }
-      }
-      if (error.name === "NotAllowedError" || error.name === "SecurityError") voteFolder = null;
-      status.textContent = "Could not save votes (" + (error.name || "write error") + "). Check folder access or use Download JSON.";
+      const response = await fetch("/save-votes", {
+        method: "POST",
+        mode: "same-origin",
+        redirect: "error",
+        headers: {"Content-Type": "application/json", "X-DTFlow-Session": saveToken},
+        body: voteJSON(),
+      });
+      const result = await response.json();
+      status.textContent = response.status === 201 && typeof result.path === "string"
+        ? "Saved votes: " + result.path
+        : (result.error || "Could not save votes.") + " Your answers are still on this page.";
+    } catch {
+      status.textContent = "Could not confirm the save. Check the local server. Your answers are still on this page.";
     } finally {
-      setVoteBusy(false);
+      save.disabled = false;
     }
-  };
-
-  download.onclick = () => {
-    if (voteBusy) return;
-    const filename = voteFilename();
-    const url = URL.createObjectURL(new Blob([voteJSON()], {type: "application/json"}));
-    const link = add(document.body, "a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
-    status.textContent = "Download requested: " + filename + ". Move it beside index.html to include it in vote history.";
   };
 </script>

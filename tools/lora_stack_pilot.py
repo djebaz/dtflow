@@ -5,12 +5,15 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 from pathlib import Path
 import random
 import re
+import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -266,6 +269,20 @@ def case_id(case):
     return stable_case_id(target, (row.identity for _, row in variants))
 
 
+def validate_answers(answers, labels):
+    if not isinstance(answers, dict) or answers.keys() != VOTE_CHOICES.keys():
+        raise ValueError("invalid question set")
+    for key, answer in answers.items():
+        if not isinstance(answer, dict) or answer.keys() != {"choice", "revealed_before_vote"}:
+            raise ValueError("invalid answer fields")
+        choice, revealed = answer["choice"], answer["revealed_before_vote"]
+        if choice is None:
+            if revealed is not None:
+                raise ValueError("unanswered question has a reveal flag")
+        elif choice not in (labels.keys() | VOTE_CHOICES[key]) or type(revealed) is not bool:
+            raise ValueError("invalid choice or reveal flag")
+
+
 def read_votes(path):
     """Validate a schema-2 export before using its case identities or answers."""
     try:
@@ -297,15 +314,7 @@ def read_votes(path):
             if identity != stable_case_id(target, output_ids):
                 raise ValueError("case ID does not match target and output IDs")
             answers = item["answers"]
-            if not isinstance(answers, dict) or answers.keys() != VOTE_CHOICES.keys():
-                raise ValueError("invalid question set")
-            for key, answer in answers.items():
-                choice, revealed = answer["choice"], answer["revealed_before_vote"]
-                if choice is None:
-                    if revealed is not None:
-                        raise ValueError("unanswered question has a reveal flag")
-                elif choice not in (labels.keys() | VOTE_CHOICES[key]) or type(revealed) is not bool:
-                    raise ValueError("invalid choice or reveal flag")
+            validate_answers(answers, labels)
             if not isinstance(item.get("note", ""), str):
                 raise ValueError("invalid note")
             seen.add(identity)
@@ -421,44 +430,225 @@ def gallery_destination(output_dir, state):
     return destination
 
 
-def gallery(cases, destination):
+def gallery(cases, destination, token):
     payload = []
+    images = {}
     for target, variants in cases:
         shuffled = list(variants)
         random.SystemRandom().shuffle(shuffled)
+        entries = []
+        for i, (weight, row) in enumerate(shuffled):
+            route = f"/images/{len(images) + 1}.png"
+            images[route] = row.image
+            entries.append(
+                {
+                    "label": chr(65 + i),
+                    "id": row.identity,
+                    "url": route,
+                    "file": row.image.name,
+                    "weight": weight,
+                    "stack": [[item.name, item.weight, item.digest] for item in row.stack],
+                }
+            )
         payload.append(
             {
                 "id": case_id((target, variants)),
                 "target": target,
                 "settings": variants[0][1].settings,
-                "images": [
-                    {
-                        "label": chr(65 + i),
-                        "id": row.identity,
-                        "url": row.image.as_uri(),
-                        "file": row.image.name,
-                        "weight": weight,
-                        "stack": [[item.name, item.weight, item.digest] for item in row.stack],
-                    }
-                    for i, (weight, row) in enumerate(shuffled)
-                ],
+                "images": entries,
             }
         )
     # Prevent prompt text from terminating the inert JSON script element.
-    vote_name = f"{VOTE_STEM}-{uuid.uuid4().hex}.json"
-    vote_path = destination.with_name(vote_name)
-    require_ignored_output(vote_path)
     data = canonical(
         {
             "cases": payload,
-            "gallery_marker": vote_name,
+            "save_token": token,
             "vote_directory": str(destination.parent),
         }
     ).replace("<", "\\u003c")
     template = Path(__file__).with_name("lora_stack_pilot.html").read_text(encoding="utf-8")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(template.replace("<!-- CASE_DATA -->", data), encoding="utf-8", newline="\n")
-    return destination
+    html = template.replace("<!-- CASE_DATA -->", data).encode("utf-8")
+    destination.write_bytes(html)
+    expected = [
+        {
+            "case_id": item["id"],
+            "target_lora": item["target"],
+            "display_to_output": {
+                image["label"]: {
+                    "output_id": image["id"],
+                    "target_weight": image["weight"],
+                    "target_removed": image["weight"] is None,
+                }
+                for image in item["images"]
+            },
+        }
+        for item in payload
+    ]
+    return html, images, expected
+
+
+def validate_submission(data, expected):
+    if not isinstance(data, dict) or data.keys() != {"schema_version", "cases"}:
+        raise ValueError
+    if type(data["schema_version"]) is not int or data["schema_version"] != 2:
+        raise ValueError
+    if not isinstance(data["cases"], list) or len(data["cases"]) != len(expected):
+        raise ValueError
+    records = []
+    for item, case in zip(data["cases"], expected, strict=True):
+        if not isinstance(item, dict) or item.keys() != case.keys() | {"answers", "note"}:
+            raise ValueError
+        if any(item[key] != value for key, value in case.items()):
+            raise ValueError
+        labels = item["display_to_output"]
+        for entry in labels.values():
+            weight = entry["target_weight"]
+            if type(entry["target_removed"]) is not bool or (weight is not None and type(weight) not in (int, float)):
+                raise ValueError
+        validate_answers(item["answers"], labels)
+        if not isinstance(item["note"], str) or len(item["note"]) > 400:
+            raise ValueError
+        records.append({**case, "answers": item["answers"], "note": item["note"]})
+    return {"schema_version": 2, "cases": records}
+
+
+def publish_votes(directory, votes):
+    if directory.resolve() != directory or not directory.is_dir():
+        raise ValueError("The gallery directory is no longer available.")
+    suffix = uuid.uuid4().hex
+    final = directory / f"{VOTE_STEM}-{suffix}.json"
+    pending = directory / f".dtflow-lora-pilot-{suffix}.tmp"
+    for path in (final, pending):
+        require_ignored_output(path)
+    # The temporary filename is never recognized by history. Publish only after
+    # the complete write, using an operation that refuses an existing destination.
+    stream = pending.open("x", encoding="utf-8", newline="\n")
+    try:
+        with stream:
+            stream.write(canonical(votes) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name == "nt":
+            pending.rename(final)  # Windows rename fails if the destination exists.
+        else:
+            os.link(pending, final)
+    finally:
+        pending.unlink(missing_ok=True)
+    return final
+
+
+def serve_gallery(destination, html, images, expected, token):
+    class Server(ThreadingHTTPServer):
+        allow_reuse_address = False
+        allow_reuse_port = False
+        # Let any in-flight save complete its cleanup on shutdown.
+        daemon_threads = False
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 8
+
+        def log_message(self, _format, *_args):
+            pass
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "same-origin")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
+
+        def start_response(self, status, content_type, length):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(length))
+            self.end_headers()
+
+        def reply(self, status, **body):
+            content = canonical(body).encode("utf-8")
+            self.start_response(status, "application/json; charset=utf-8", len(content))
+            self.wfile.write(content)
+
+        def allowed_request(self, *, post=False):
+            origins = self.headers.get_all("Origin", [])
+            return (
+                self.headers.get_all("Host") == [host]
+                and (origins == [origin] or (not post and not origins))
+                and self.headers.get("Sec-Fetch-Site") in (None, "none", "same-origin")
+            )
+
+        def do_GET(self):
+            if not self.allowed_request():
+                self.reply(403, error="Open the printed loopback URL directly.")
+            elif self.path in ("/", "/index.html"):
+                self.start_response(200, "text/html; charset=utf-8", len(html))
+                self.wfile.write(html)
+            elif (path := images.get(self.path)) is not None:
+                try:
+                    if local_path(path) != path or not path.is_file():
+                        raise OSError
+                    stream = path.open("rb")
+                except (OSError, ValueError):
+                    self.reply(404, error="The selected image is no longer available.")
+                    return
+                with stream:
+                    self.start_response(200, "image/png", os.fstat(stream.fileno()).st_size)
+                    shutil.copyfileobj(stream, self.wfile)
+            else:
+                self.reply(404, error="Not found.")
+
+        def do_POST(self):
+            if not self.allowed_request(post=True):
+                self.reply(403, error="Save requests must come from this gallery.")
+                return
+            if self.path != "/save-votes":
+                self.reply(404, error="Not found.")
+                return
+            supplied = self.headers.get_all("X-DTFlow-Session", [])
+            if len(supplied) != 1 or not secrets.compare_digest(
+                supplied[0].encode("utf-8"), token.encode("ascii")
+            ):
+                self.reply(403, error="Gallery session expired. Reopen the current gallery URL.")
+                return
+            lengths = self.headers.get_all("Content-Length", [])
+            if (
+                self.headers.get("Transfer-Encoding") is not None
+                or self.headers.get_all("Content-Type") != ["application/json"]
+                or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,9}", lengths[0])
+            ):
+                self.reply(400, error="Expected a bounded JSON request.")
+                return
+            size = int(lengths[0])
+            if not 0 < size <= 128 * 1024:
+                self.reply(413, error="Vote request exceeds the 128 KiB limit.")
+                return
+            try:
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise ValueError
+                votes = validate_submission(json.loads(raw), expected)
+            except (OSError, ValueError, TypeError, RecursionError):
+                self.reply(400, error="Votes do not match this gallery or the answers are invalid.")
+                return
+            try:
+                saved = publish_votes(destination.parent, votes)
+            except ValueError as exc:
+                self.reply(409, error=str(exc))
+                return
+            except (OSError, subprocess.SubprocessError):
+                self.reply(500, error="Could not write votes. Check the output directory and its permissions.")
+                return
+            self.reply(201, path=str(saved))
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        host = f"127.0.0.1:{server.server_port}"
+        origin = f"http://{host}"
+        print(f"Open gallery: {origin}/\nPress Ctrl+C in this terminal to stop the server.", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nStopping the local gallery server.", flush=True)
 
 
 def main():
@@ -519,12 +709,14 @@ def main():
             return 0
         targets = len({target for target, _ in selected})
         print("Writing gallery…", flush=True)
-        path = gallery(selected, destination)
+        token = secrets.token_urlsafe(32)
+        html, images, expected = gallery(selected, destination, token)
         print(
             f"Selected {len(selected)} of {total} cases across {targets} distinct targets.\n"
-            f"Open gallery: {path}",
+            f"Gallery file: {destination}",
             flush=True,
         )
+        serve_gallery(destination, html, images, expected, token)
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
