@@ -67,31 +67,33 @@
   .primary-action:active:not(:disabled) { background: ${color.accentPressed}; }
   .target-result details { border-top: 1px solid ${color.sectionBorder}; padding-top: 6px; font-size: ${type.small}; }
   .target-result summary { cursor: pointer; color: ${color.secondary}; }
-  .weight-scales { display: grid; grid-template-columns: minmax(11rem, 13rem) minmax(0, 1fr); align-items: center; gap: 4px 8px; }
-  .scale-label.effect, .axis.effect { --criterion: ${color.ratingQualitySplit}; }
-  .scale-label.prompt, .axis.prompt { --criterion: ${color.ratingFidelitySplit}; }
+  .weight-scales { display: grid; grid-template-columns: minmax(9rem, 11rem) minmax(0, 1fr); align-items: center; column-gap: 8px; }
+  .scale-label.prompt, .band-axis.prompt { --criterion: ${color.ratingFidelitySplit}; --band: ${color.ratingFidelity5}; }
+  .scale-label.effect, .band-axis.effect { --criterion: ${color.ratingQualitySplit}; --band: ${color.ratingQuality4}; }
   .scale-label { color: var(--criterion); }
-  .axis, .axis-labels { position: relative; margin-inline: 16px; }
-  .axis { min-height: calc(22px * var(--lanes)); }
-  .axis::before { content: ""; position: absolute; inset: auto 0 9px; border-top: 1px solid var(--criterion); opacity: .6; }
-  .axis-labels { min-height: 18px; }
-  .axis-tick, .weight-mark { position: absolute; transform: translateX(-50%); }
-  .axis-tick { top: 0; color: ${color.secondary}; font-size: ${type.small}; font-variant-numeric: tabular-nums; white-space: nowrap; overflow-wrap: normal; }
-  .weight-mark { bottom: calc(22px * var(--lane)); min-width: 18px; padding-inline: 3px; white-space: nowrap; font-size: ${type.small}; text-align: center; border: 1px solid ${color.borderStrong}; border-radius: ${size.radiusRound}; background: ${color.canvas}; color: ${color.secondary}; }
+  .band-axis, .axis-labels, .matching-track { position: relative; margin-inline: 16px; min-width: 0; }
+  .band-axis { height: 34px; isolation: isolate; }
+  .band-axis.effect { margin-block-start: -6px; }
+  .criterion-band, .overlap-band { position: absolute; inset-block: 0; border-radius: ${size.radius}; }
+  .criterion-band { background: var(--band); opacity: .8; }
+  .overlap-band { background: color-mix(in srgb, var(--band) 65%, var(--criterion)); }
+  .criterion-band.point, .overlap-band.point { min-width: 10px; transform: translateX(-50%); }
+  .band-sample { position: absolute; bottom: 1px; min-width: 12px; text-align: center; transform: translateX(-50%); font-size: ${type.small}; color: var(--criterion); }
+  .band-sample.accepted { color: ${color.onAccent}; }
+  .band-sample.rejected { color: ${color.error}; }
+  .band-sample.uncertain { color: ${color.warning}; }
+  .band-sample:focus-visible { z-index: 1; }
+  .axis-labels { min-height: calc(20px * var(--lanes, 1)); margin-block-start: 8px; border-top: 1px solid ${color.secondary}; }
+  .axis-tick { position: absolute; top: 0; height: 5px; border-inline-start: 1px solid ${color.secondary}; }
+  .axis-number { position: absolute; top: calc(5px + 18px * var(--lane)); transform: translateX(-50%); font-size: ${type.small}; color: ${color.secondary}; font-variant-numeric: tabular-nums; white-space: nowrap; overflow-wrap: normal; }
+  .matching-label { color: ${color.selectionText}; }
+  .matching-track { min-height: 18px; }
+  .matching-bracket { position: absolute; bottom: 3px; height: 7px; border: 1px solid ${color.selectionText}; border-bottom: 0; }
+  .matching-bracket.point { min-width: 8px; transform: translateX(-50%); }
   @media (max-width: 36rem) {
     .weight-scales { grid-template-columns: minmax(0, 1fr); }
-    .axis-tick.optional { display: none; }
+    .band-axis.effect { margin-block-start: 0; }
   }
-  .weight-mark.accepted { color: var(--criterion); border-color: var(--criterion); }
-  .weight-mark.rejected { color: ${color.error}; }
-  .weight-mark.uncertain { color: ${color.warning}; }
-  .weight-mark.sweet { outline: 1px solid ${color.focus}; outline-offset: 1px; background: ${color.selection}; }
-  .weight-mark:focus-visible { outline: 2px solid ${color.focus}; }
-  .weight-stem { position: absolute; bottom: 9px; height: calc(22px * var(--lane)); border-inline-start: 1px solid var(--criterion); opacity: .55; }
-  .matching-label { color: ${color.selectionText}; }
-  .matching-track { position: relative; min-height: 20px; margin-inline: 16px; }
-  .matching-bracket { position: absolute; bottom: 9px; height: 7px; border: 1px solid ${color.selectionBorder}; border-bottom: 0; border-top-style: dashed; }
-  .matching-point { position: absolute; bottom: 5px; width: 8px; height: 8px; transform: translateX(-50%); border: 1px solid ${color.focus}; border-radius: 50%; background: ${color.selection}; }
   #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
   #refinement { flex: 1; min-height: 0; }
   #refinement:not(.case) { overflow: auto; display: grid; align-content: start; gap: .55rem; }
@@ -627,64 +629,73 @@
     node.style.left = (100 * (weight - min) / (max - min)) + "%";
   }
 
-  function ruler(grid, points, criterion, min, max) {
-    add(grid, "h4", thresholdLabels[criterion]).className = "scale-label " + criterion;
-    const axis = add(grid, "div");
-    axis.className = "axis " + criterion;
-    axis.setAttribute("role", "group");
-    axis.setAttribute("aria-label", thresholdLabels[criterion]);
-    // Stagger close observations vertically rather than implying a continuous band.
-    const lanes = [];
-    for (const point of points.filter(point => point.weight !== null)) {
+  function acceptedBands(points, criterion) {
+    const bands = [];
+    let current;
+    for (const point of points) {
       const grade = point[criterion];
-      const position = (point.weight - min) / (max - min);
-      let lane = lanes.findIndex(previous => position - previous >= .15);
-      if (lane < 0) lane = lanes.length;
-      lanes[lane] = position;
-      if (lane) {
-        const stem = add(axis, "span");
-        stem.className = "weight-stem";
-        stem.setAttribute("aria-hidden", "true");
-        stem.style.setProperty("--lane", lane);
-        placeOnAxis(stem, point.weight, min, max);
+      if (grade === "accepted") {
+        if (current) current[1] = point.weight;
+        else {
+          current = [point.weight, point.weight];
+          bands.push(current);
+        }
+      } else if (grade === "rejected" || grade === "uncertain") {
+        current = undefined;
       }
-      const marker = add(axis, "span", gradeSymbol[grade] + " " + point.weight);
-      marker.className = "weight-mark " + grade.replaceAll(" ", "-") + (sweet(point) ? " sweet" : "");
-      marker.tabIndex = 0;
-      marker.title = point.weight + " · " + grade + (sweet(point) ? " · Sweet spot" : "");
-      marker.setAttribute("aria-label", marker.title);
-      marker.style.setProperty("--lane", lane);
-      placeOnAxis(marker, point.weight, min, max);
     }
-    axis.style.setProperty("--lanes", Math.max(1, lanes.length));
+    return bands;
   }
 
-  function matchingZone(grid, points, min, max) {
-    const confirmed = points.filter(sweet);
-    add(grid, "h4", confirmed.length === 1 ? "Matching weight" : "Matching zone").className = "matching-label";
-    const track = add(grid, "div");
-    track.className = "matching-track";
-    track.setAttribute("role", "img");
-    track.setAttribute("aria-label", "Weights that passed both: " + confirmed.map(point => point.weight).join(", "));
-    let previous;
+  function drawBand(track, kind, [start, end], min, max) {
+    const band = add(track, "span");
+    band.className = kind + (start === end ? " point" : "");
+    placeOnAxis(band, start, min, max);
+    band.style.width = (100 * (end - start) / (max - min)) + "%";
+    band.setAttribute("aria-hidden", "true");
+  }
+
+  function ruler(grid, points, criterion, bands, overlap, min, max) {
+    add(grid, "h4", criterion === "prompt" ? "Prompt match" : "LoRA effect").className = "scale-label " + criterion;
+    const axis = add(grid, "div");
+    axis.className = "band-axis " + criterion;
+    axis.setAttribute("role", "group");
+    axis.setAttribute("aria-label", thresholdLabels[criterion]);
+    for (const span of bands) drawBand(axis, "criterion-band", span, min, max);
+    for (const span of overlap) drawBand(axis, "overlap-band", span, min, max);
     for (const point of points) {
-      if (!sweet(point)) {
-        previous = undefined;
-        continue;
-      }
-      if (previous !== undefined) {
-        const bracket = add(track, "span");
-        bracket.className = "matching-bracket";
-        placeOnAxis(bracket, previous, min, max);
-        bracket.style.width = (100 * (point.weight - previous) / (max - min)) + "%";
-      }
-      previous = point.weight;
+      const grade = point[criterion];
+      if (grade === "untested" || grade === "not applicable") continue;
+      const marker = add(axis, "span", gradeSymbol[grade]);
+      marker.className = "band-sample " + grade;
+      marker.tabIndex = 0;
+      marker.title = point.weight + " · " + grade + (sweet(point) ? " · passed both" : "");
+      marker.setAttribute("aria-label", marker.title);
+      placeOnAxis(marker, point.weight, min, max);
     }
-    for (const point of confirmed) {
-      const mark = add(track, "span");
-      mark.className = "matching-point";
-      placeOnAxis(mark, point.weight, min, max);
+  }
+
+  function testedAxis(grid, points, min, max) {
+    add(grid, "span", "Tested weight").className = "card-context";
+    const ticks = add(grid, "div");
+    ticks.className = "axis-labels";
+    const lanes = [];
+    for (const point of points) {
+      if (![point.prompt, point.effect].some(grade => ["accepted", "rejected", "uncertain"].includes(grade))) continue;
+      const position = (point.weight - min) / (max - min);
+      let lane = lanes.findIndex(previous => position - previous >= .1);
+      if (lane < 0) lane = lanes.length;
+      lanes[lane] = position;
+      const tick = add(ticks, "span");
+      tick.className = "axis-tick";
+      tick.setAttribute("aria-hidden", "true");
+      placeOnAxis(tick, point.weight, min, max);
+      const number = add(ticks, "span", String(point.weight));
+      number.className = "axis-number";
+      number.style.setProperty("--lane", lane);
+      placeOnAxis(number, point.weight, min, max);
     }
+    ticks.style.setProperty("--lanes", Math.max(1, lanes.length));
   }
 
   function showTargets(targets, host = targetResults) {
@@ -723,24 +734,33 @@
       grid.className = "weight-scales";
       grid.setAttribute("role", "group");
       grid.setAttribute("aria-label", "Two criteria on a common target weight axis");
-      add(grid, "span", "Target weight").className = "card-context";
-      const ticks = add(grid, "div");
-      ticks.className = "axis-labels";
-      const interior = [0, .25, .5, .75, 1, 1.25, 1.5].filter(
-        weight => weight - min > (max - min) * .045 && max - weight > (max - min) * .045
-      );
-      for (const weight of [min, ...interior, max]) {
-        const tick = add(ticks, "span", String(weight));
-        tick.className = "axis-tick" + ([min, max, .5, 1].includes(weight) ? "" : " optional");
-        placeOnAxis(tick, weight, min, max);
+      const points = item.points.filter(point => point.weight !== null);
+      const prompt = acceptedBands(points, "prompt");
+      const effect = acceptedBands(points, "effect");
+      const overlap = [];
+      for (const [blueStart, blueEnd] of prompt) {
+        for (const [violetStart, violetEnd] of effect) {
+          const start = Math.max(blueStart, violetStart), end = Math.min(blueEnd, violetEnd);
+          if (start <= end) overlap.push([start, end]);
+        }
       }
-      ruler(grid, item.points, "effect", min, max);
-      ruler(grid, item.points, "prompt", min, max);
-      if (confirmed.length) matchingZone(grid, item.points, min, max);
+      if (overlap.length) {
+        add(grid, "h4", overlap.some(([start, end]) => start < end) ? "Estimated sweet spot" : "Matching weight")
+          .className = "matching-label";
+        const track = add(grid, "div");
+        track.className = "matching-track";
+        track.setAttribute("role", "img");
+        track.setAttribute("aria-label", "Estimated overlap: " +
+          overlap.map(([start, end]) => start === end ? String(start) : start + " to " + end).join(", "));
+        for (const span of overlap) drawBand(track, "matching-bracket", span, min, max);
+      }
+      ruler(grid, points, "prompt", prompt, overlap, min, max);
+      ruler(grid, points, "effect", effect, overlap, min, max);
+      testedAxis(grid, points, min, max);
       const removed = item.points.find(point => point.weight === null);
       if (removed) add(body, "p", "Removed (not zero) · Prompt: " + removed.prompt +
         " · Target effect: not applicable").className = "card-context";
-      if (confirmed.length) add(body, "p", "Only the marked weights passed both. Dashed brackets group neighboring passes; weights in between are not verified.").className = "card-context";
+      if (overlap.length) add(body, "p", "Bands estimate between samples. Ticks show tested weights; intermediate weights were not tested.").className = "card-context";
       const details = add(body, "details");
       add(details, "summary", "Details");
       labeled(details, "LoRA identifier", item.target);
