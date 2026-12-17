@@ -633,7 +633,8 @@ def gallery(destination, token):
     tokens_path = Path(__file__).resolve().parents[1] / "src/dtflow/resources/styles/tokens.json"
     tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
     html = re.sub(r"\$\{((?:color|type|size)\.\w+)\}", lambda match: tokens[match[1]], template)
-    html = html.replace("<!-- CASE_DATA -->", data).encode("utf-8")
+    copy_icon = (tokens_path.parents[1] / "images/gallery/copy.svg").read_text(encoding="utf-8").strip()
+    html = html.replace("<!-- COPY_ICON -->", copy_icon).replace("<!-- CASE_DATA -->", data).encode("utf-8")
     destination.write_bytes(html)
     return html
 
@@ -791,6 +792,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
     criteria = ("prompt", "effect")
     choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
     grade_table = "refinement_thresholds"
+    blockers = {}
+    no_pair = (
+        "No further comparison ready. Another saved neighboring weight or an accepted/rejected boundary is needed."
+    )
 
     def saved_grades(db, context):
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
@@ -863,14 +868,47 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             "judgments": list(records.values()),
         }
 
+    def readiness(identity, variants, records, plan):
+        _, base, _, _, _, context = contexts[identity]
+        if plan:
+            if plan.get("ready"):
+                return {"action": "Vote on this pair"}
+            if reason := blockers.get(context):
+                return {"notice": "Generation unavailable. " + reason}
+            if any(variant.get("config") for variant in plan["variants"]):
+                return {"action": "View commands"}
+            return {"action": "View missing images"}
+        if next_pair(context, variants, records):
+            return {"action": "Vote on this pair"}
+        if missing_pair(variants, records):
+            if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
+                return {"notice": "Generation unavailable. This recorded engine has no verified CLI handoff."}
+            return {"action": "View missing images"}
+        if any(record.get("linked") for record in records.values()):
+            return {"action": "Check refinement"}
+        return {"notice": no_pair}
+
     def results():
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
-            targets = [
-                projection(identity, saved_grades(db, context), candidates(identity))
-                for identity, (_, _, _, _, _, context) in contexts.items()
-            ]
+            plans = {}
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+                plans = {
+                    context: json.loads(data)
+                    for context, data in db.execute(
+                        "SELECT context, data FROM refinement_threshold_pending WHERE session=?", (session,)
+                    )
+                }
+            targets = []
+            for identity, (_, _, _, _, _, context) in contexts.items():
+                records, variants = saved_grades(db, context), candidates(identity)
+                targets.append(
+                    {
+                        **projection(identity, records, variants),
+                        **readiness(identity, variants, records, plans.get(context)),
+                    }
+                )
         return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
 
     def next_pair(context, variants, records):
@@ -907,36 +945,72 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             weights.reverse()
         return pair, criterion, weights
 
+    def comparable_settings(output):
+        # Older text-to-image records omit these optional fields. The CLI
+        # materializes their None defaults; non-null values still must match.
+        request = dict(output.settings["request"])
+        for field in ("advanced", "num_frames", "start_image", "start_image_sha256"):
+            if request.get(field) is None:
+                request.pop(field, None)
+        return {**output.settings, "request": request}
+
     def linked_output(attempt, base, index, weight):
         paths = json.loads(attempt[3])
         if not isinstance(paths, list) or len(paths) != 2:
-            return None
+            raise ValueError("The attempt did not record one image and one sidecar.")
         image, sidecar = (local_path(Path(path)) for path in paths)
         root = state / "outputs"
         if local_path(root) != root or not all(path.is_relative_to(root) for path in (image, sidecar)):
-            return None
-        if image.suffix.lower() != ".png" or not image.is_file() or not sidecar.is_file():
-            return None
+            raise ValueError("The recorded artifacts are outside the original outputs folder.")
+        if image.suffix.lower() != ".png" or not image.is_file():
+            raise ValueError("The recorded PNG is missing or is not a regular file.")
+        if sidecar.suffix.lower() != ".json" or not sidecar.is_file():
+            raise ValueError("The recorded JSON sidecar is missing or is not a regular file.")
         request = json.loads(attempt[2])
         if dict(request.get("resolution_evidence", [])).get("source") != "cli":
-            return None
-        row, _ = read_output(attempt[0], attempt[1], request, image, sidecar)
+            raise ValueError("The attempt does not record a CLI submission.")
+        with image.open("rb") as stream:
+            if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                raise ValueError("The recorded image is not a PNG.")
+        try:
+            row, _ = read_output(attempt[0], attempt[1], request, image, sidecar)
+        except (KeyError, OSError, TypeError, ValueError, OverflowError):
+            raise ValueError("The sidecar does not validate against the saved attempt and final image.") from None
         expected = base.stack[:index] + (replace(base.stack[index], weight=weight),) + base.stack[index + 1 :]
         wanted = [(item.name, item.digest, item.weight) for item in expected]
         actual = [(item.name, item.digest, item.weight) for item in row.stack]
-        if (
-            actual != wanted
-            or row.settings["request"] != base.settings["request"]
-            or row.settings["backend"] != base.settings["backend"]
-        ):
-            return None
-        return row, row.key != base.key or row.stack != expected
+        if actual != wanted:
+            raise ValueError("The saved LoRA versions, order or weights do not match the pending pair.")
+        observed, original = comparable_settings(row), comparable_settings(base)
+        if observed["backend"] != original["backend"]:
+            raise ValueError("The saved attempt used a different generation engine.")
+        if observed["request"] != original["request"]:
+            fields = sorted(
+                key
+                for key in observed["request"].keys() | original["request"].keys()
+                if (key in observed["request"]) != (key in original["request"])
+                or observed["request"].get(key) != original["request"].get(key)
+            )
+            raise ValueError("The saved request differs from the original in: " + ", ".join(fields) + ".")
+        differences = [
+            label
+            for key, label in (
+                ("build", "DTFlow build"),
+                ("server", "server identity"),
+                ("metadata_schema", "metadata schema"),
+                ("effective", "effective controls"),
+            )
+            if observed[key] != original[key]
+        ]
+        if row.stack != expected:
+            differences.append("wire LoRA identifiers")
+        return row, bool(differences), differences
 
-    def reconcile(source, base, index, variant, name):
+    def reconcile(source, base, index, variant, name, report=None):
         output = variant.get("output")
         attempts = source.execute(
-            """SELECT attempt_id, backend_id, request_json, artifacts_json FROM attempts
-            WHERE state='succeeded' AND (? IS NULL OR attempt_id=?) AND EXISTS (
+            """SELECT attempt_id, backend_id, request_json, artifacts_json, state FROM attempts
+            WHERE (? IS NULL OR attempt_id=?) AND EXISTS (
                 SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
                 WHERE json_extract(evidence.value, '$[0]')='config_file'
                 AND json_extract(evidence.value, '$[1]')=?
@@ -944,15 +1018,38 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             (output and output.rsplit(":", 1)[0], output and output.rsplit(":", 1)[0], name),
         )
         exploratory = None
+        failed = unfinished = save_failed = unknown = False
+        rejected = None
         for attempt in attempts:
+            if attempt[4] != "succeeded":
+                failed |= attempt[4] in {"failed", "cancelled", "stopped", "interrupted"}
+                save_failed |= attempt[4] == "save_failed"
+                unknown |= attempt[4] == "unknown"
+                unfinished |= attempt[4] in {"queued", "running", "pending"}
+                continue
             try:
                 match = linked_output(attempt, base, index, variant["weight"])
-            except (KeyError, OSError, TypeError, ValueError):
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                rejected = str(exc) if type(exc) is ValueError else "The recorded artifacts could not be read."
                 continue
-            if match:
-                if not match[1]:
-                    return match
-                exploratory = exploratory or match
+            if not match[1]:
+                return match
+            exploratory = exploratory or match
+        if report is not None and exploratory is None:
+            if rejected:
+                report.update(state="Not linked", message="Output found but not linked: " + rejected)
+            elif unfinished:
+                report.update(state="Waiting", message="Matching attempt has not reported success yet.")
+            elif save_failed:
+                report.update(state="Not linked", message="Matching attempt could not save its final image.")
+            elif unknown:
+                report.update(state="Not linked", message="Matching attempt's outcome is unknown.")
+            elif failed:
+                report.update(
+                    state="Not linked", message="Matching attempt failed or stopped; no valid output was linked."
+                )
+            else:
+                report.update(state="Waiting", message="No matching CLI attempt yet.")
         return exploratory
 
     def missing_pair(variants, records):
@@ -991,7 +1088,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         if (
             not isinstance(identity, str)
             or identity not in contexts
-            or kind not in ("open", "refresh", "prepare", "answer")
+            or kind not in ("open", "refresh", "prepare", "start", "answer")
         ):
             raise ValueError("Open the refinement from its Results card.")
         target, base, index, _, stack, context = contexts[identity]
@@ -1025,25 +1122,42 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     (session, context, canonical(value)),
                 )
 
+            slot_status = []
+
             def locate(plan, *, frozen=False):
                 located = []
+                slot_status.clear()
                 for variant in plan["variants"]:
                     output, weight = variant["output"], variant["weight"]
+                    report = {"weight": weight, "state": "Waiting", "message": "Matching image needed."}
                     saved = available.get(output) or by_output.get(output)
-                    if saved and local_path(saved.image) == saved.image and saved.image.is_file():
-                        found = (saved, False)
-                    elif variant.get("config"):
-                        found = reconcile(source, base, index, variant, variant["config"])
+                    if variant.get("config"):
+                        found = reconcile(source, base, index, variant, variant["config"], report)
+                    elif saved and local_path(saved.image) == saved.image and saved.image.is_file():
+                        found = (saved, False, [])
                     elif not frozen and output is None and (saved := variants.get(weight)):
-                        found = (saved, False)
+                        found = (saved, False, [])
                     else:
                         found = None
                     if found:
                         variant["output"] = found[0].identity
+                        report.update(
+                            state="Linked",
+                            message=(
+                                "Image linked for exploratory voting; differs in " + ", ".join(found[2]) + "."
+                                if found[1]
+                                else "Image linked."
+                            ),
+                        )
+                    elif output and not variant.get("config"):
+                        report.update(
+                            state="Not linked", message="The original saved reference is no longer available."
+                        )
+                    slot_status.append(report)
                     located.append(found)
                 return located
 
-            if kind in ("prepare", "answer"):
+            if kind in ("prepare", "start", "answer"):
                 pair = action.get("pair")
                 if not isinstance(pair, str):
                     raise ValueError("Invalid refinement identity.")
@@ -1097,11 +1211,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     if int(pair[-1], 16) % 2:
                         weights.reverse()
                 else:
-                    return {
-                        "card": card,
-                        "reason": "No useful next test in this context. Another saved neighboring weight or an "
-                        "accepted/rejected boundary is needed.",
-                    }
+                    return {"card": {**card, "notice": no_pair}, "reason": no_pair}
                 plan = {
                     "pair": pair,
                     "anchor": identity,
@@ -1114,6 +1224,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 }
             located = locate(plan, frozen=plan.get("ready", False))
             if not all(located):
+                plan["ready"] = False
                 missing, commands = [], []
                 blocked = None
                 raw = source.execute(
@@ -1160,12 +1271,17 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         variant["config"] = path.name
                         commands.append({"weight": variant["weight"], "command": command})
                     pending_configs.clear()
+                if blocked:
+                    blockers[context] = blocked
+                else:
+                    blockers.pop(context, None)
                 store(plan)
                 return {
-                    "card": card,
+                    "card": {**card, **readiness(identity, variants, records, plan)},
                     "pending": plan["pair"],
                     "reason": plan["reason"],
                     "missing": missing,
+                    "slots": slot_status,
                     "criterion": plan["criterion"],
                     "blocked": blocked,
                     "commands": commands if not blocked else [],
@@ -1173,8 +1289,23 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     "engine": refine.engine_name(base.settings["backend"]),
                 }
 
+            was_ready = plan.get("ready", False)
             plan["ready"] = True
+            blockers.pop(context, None)
+            card.update(readiness(identity, variants, records, plan))
             store(plan)
+            if kind in ("refresh", "prepare") or (
+                kind in ("open", "answer")
+                and not was_ready
+                and any(variant.get("config") for variant in plan["variants"])
+            ):
+                return {
+                    "card": card,
+                    "pending": plan["pair"],
+                    "slots": slot_status,
+                    "start_ready": True,
+                    "reason": "Both saved images are linked to this comparison.",
+                }
             previews = []
             for label, found in zip("AB", located, strict=True):
                 url = f"/refinement-images/{plan['pair']}/{label}.png"
