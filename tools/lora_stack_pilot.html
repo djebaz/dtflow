@@ -608,6 +608,7 @@
     act(item.check_pair ? {kind: "refresh", pair: item.check_pair} : {kind: "open"});
   }
 
+  const thresholdLabels = {effect: "Useful target LoRA effect", prompt: "Good enough prompt match"};
   const sweet = point => point.weight > 0 && point.effect === "accepted" && point.prompt === "accepted";
 
   function placeOnAxis(node, weight, min, max) {
