@@ -6,6 +6,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
+- The private LoRA stack pilot has a read-only Results tab for the current review pass, with saved vote counts, agreement and filterable completed cases.
+
 - Browse Civitai cards offer read-only LoRA Details before and after download. Example thumbnails sit beside their own prompts and settings, with expandable prompt previews and full settings values on hover, and photos without settings share a compact grid. Details can fill in missing settings from Civitai when you open it or switch versions, without downloading the LoRA or changing your download selection (#677, iteration 2).
 
 - Retain LoRA source descriptions, file-declared metadata and Civitai model/version descriptions locally, separately from your saved trigger words. Open the Civitai page from a family pill in Downloads or from Edit metadata when a saved source is available. Existing training metadata moves safely into the asset database; original source files are not needed to read migrated information (#668). Descriptions, tags, public model/version statistics and available example generation metadata from existing Civitai responses are stored in separate JSON columns; richer provider file, training and example-generation declarations are captured, including a best-effort exact-version metadata request after an explicitly requested download when not already resolved. No automatic refresh or historical backfill.

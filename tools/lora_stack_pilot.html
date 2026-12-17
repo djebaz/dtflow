@@ -6,6 +6,7 @@
 <title>Private LoRA stack pilot</title>
 <style>
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { color-scheme: dark; background: #17191e; color: #eceef2; font: 1rem system-ui; margin: 0 auto; padding: .5rem 1rem; height: 100dvh; max-width: 110rem; display: flex; flex-direction: column; gap: .5rem; }
   header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
   header { justify-content: space-between; }
@@ -36,6 +37,16 @@
   dialog button { position: sticky; top: 0; margin-bottom: .4rem; }
   dialog img { display: block; max-width: none; }
   .error { color: #ffbaaa; }
+  [role="tab"][aria-selected="true"] { border-color: #9ab4eb; background: #303b50; }
+  #results { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: .75rem; }
+  #results-content, #result-cases { display: grid; gap: .5rem; }
+  .results-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+  .results-controls select { font: inherit; max-width: min(25rem, 75vw); }
+  .table-scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  caption { text-align: left; font-weight: bold; }
+  th, td { padding: .3rem .5rem; text-align: left; vertical-align: top; border-bottom: 1px solid #495268; }
+  td { overflow-wrap: anywhere; }
   @media (max-width: 48rem), (max-height: 34rem) {
     body { height: auto; }
     main { flex: none; }
@@ -45,15 +56,36 @@
 </style>
 <header>
   <h1>Private LoRA stack pilot</h1>
-  <nav aria-label="Case navigation">
+  <nav id="case-navigation" aria-label="Case navigation">
     <button id="previous" type="button" disabled>Previous</button>
     <button id="next" type="button" disabled>Next</button>
     <button id="retry" type="button" hidden>Retry</button>
     <span id="status" role="status"></span>
   </nav>
 </header>
+<nav role="tablist" aria-label="Pilot views">
+  <button id="vote-tab" type="button" role="tab" aria-selected="true" aria-controls="vote">Vote</button>
+  <button id="results-tab" type="button" role="tab" aria-selected="false" aria-controls="results" tabindex="-1">Results</button>
+</nav>
 <p id="save-location"></p>
-<main></main>
+<main id="vote" role="tabpanel" aria-labelledby="vote-tab"></main>
+<section id="results" role="tabpanel" aria-labelledby="results-tab" hidden>
+  <div class="results-controls">
+    <h2>Saved vote results</h2>
+    <button id="refresh-results" type="button">Refresh</button>
+  </div>
+  <p id="results-status" role="status"></p>
+  <div id="results-content"></div>
+  <section id="result-cases" aria-labelledby="result-cases-heading" hidden>
+    <h3 id="result-cases-heading">Completed cases · disagreements first</h3>
+    <div class="results-controls">
+      <label>Target LoRA <select id="target-filter"></select></label>
+      <label>Active companions <select id="companion-filter"></select></label>
+    </div>
+    <div id="case-results"></div>
+    <div><button id="more-results" type="button" hidden>Show more cases</button></div>
+  </section>
+</section>
 <dialog id="image-dialog" aria-label="Full-size image inspection">
   <button type="button" autofocus>Close full-size image</button>
   <img alt="">
@@ -88,12 +120,29 @@
     ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
   ];
   const main = document.querySelector("main");
+  const [voteTab, resultsTab] = document.querySelectorAll('[role="tab"]');
+  const voteChrome = [document.querySelector("#case-navigation"), document.querySelector("#save-location")];
+  const resultsPanel = document.querySelector("#results");
+  const refreshResults = document.querySelector("#refresh-results");
+  const resultsStatus = document.querySelector("#results-status");
+  const resultsContent = document.querySelector("#results-content");
+  const resultCases = document.querySelector("#result-cases");
+  const targetFilter = document.querySelector("#target-filter");
+  const companionFilter = document.querySelector("#companion-filter");
+  const caseResults = document.querySelector("#case-results");
+  const moreResults = document.querySelector("#more-results");
   const previous = document.querySelector("#previous");
   const next = document.querySelector("#next");
   let busy = false;
   let pendingRetry = null;
   let navigate = () => {};
   const shortcuts = new Map();
+  const resultLabels = {
+    highest: "Highest tested weight", lighter: "Lighter tested weight", zero: "Explicit zero",
+    removed: "Removed", tie: "Tie", none_fit: "None fit", none_visible: "None visible",
+    cannot_tell: "Cannot tell", skip: "Skip",
+  };
+  let voteFocus, voteScroll, resultsVersion = 0, completedCases = [], caseLimit = 20;
   function add(parent, tag, text) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -119,9 +168,151 @@
     return result;
   }
 
+  function table(parent, caption, headings, rows) {
+    const wrapper = add(parent, "div");
+    wrapper.className = "table-scroll";
+    const grid = add(wrapper, "table");
+    add(grid, "caption", caption);
+    const header = add(add(grid, "thead"), "tr");
+    for (const heading of headings) add(header, "th", heading).scope = "col";
+    const body = add(grid, "tbody");
+    for (const row of rows) {
+      const tr = add(body, "tr");
+      for (const value of row) add(tr, "td", value);
+    }
+  }
+
+  function updateFilter(select, values) {
+    const selected = select.value;
+    select.replaceChildren();
+    add(select, "option", "All").value = "";
+    for (const value of values) add(select, "option", value).value = value;
+    if (values.includes(selected)) select.value = selected;
+  }
+
+  const companionText = count => count === null ? "Unknown" : String(count);
+  function showCompleted(reset = false) {
+    if (reset) caseLimit = 20;
+    const cases = completedCases.filter(item =>
+      (!targetFilter.value || item.target === targetFilter.value) &&
+      (!companionFilter.value || companionText(item.companions) === companionFilter.value));
+    caseResults.replaceChildren();
+    add(caseResults, "p", "Showing " + Math.min(caseLimit, cases.length) + " of " + cases.length + " completed cases.");
+    if (cases.length) {
+      table(caseResults, "Saved answers",
+        ["Case ID", "Queue position", "Target LoRA", "Active companions", "Tested weights",
+          "Prompt fidelity", "Companion effects", "Sample / comparison"],
+        cases.slice(0, caseLimit).map(item => [
+          item.id, item.position ?? "Unknown", item.target, companionText(item.companions),
+          ["highest", "lighter", "zero", "removed"].filter(role => Object.hasOwn(item.weights, role))
+            .map(role => item.weights[role] ?? "Removed").join(" / "),
+          resultLabels[item.answers.prompt_fidelity], resultLabels[item.answers.other_loras],
+          (item.blind ? "Before reveal" : "Other completed") + " · " +
+            ({same_image: "Same image", different_image: "Different images",
+              without_two_images: "Not two image choices"})[item.comparison],
+        ]));
+    }
+    moreResults.hidden = caseLimit >= cases.length;
+  }
+
+  function showResults(result) {
+    const {coverage, agreement} = result;
+    resultsContent.replaceChildren();
+    add(resultsContent, "p", "Scope: current " + (result.fresh ? "fresh (-r)" : "ordinary") +
+      " review pass (" + result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded.");
+    add(resultsContent, "p", "Completed before reveal: " + coverage.blind +
+      " · Other completed: " + coverage.other_completed + " · Partial (one answer): " + coverage.partial +
+      " · Opened without an answer: " + coverage.opened_only +
+      (coverage.inconsistent ? " · Inconsistent records excluded: " + coverage.inconsistent : ""));
+    const both = agreement.same_image + agreement.different_image;
+    add(resultsContent, "p", "Within-case agreement (before reveal): " + agreement.same_image + " same image / " +
+      agreement.different_image + " different, out of " + both + " cases with two image choices. " +
+      agreement.without_two_images + " without two image choices. Ties are not assigned to images.");
+    add(resultsContent, "p", "Answer counts use completed cases with both answers cast before reveal. Each denominator counts cases known to offer that choice. Skip is an explicit answer.");
+    if (!result.option_groups.length) add(resultsContent, "p", "No completed cases with both answers cast before reveal yet.");
+    for (const group of result.option_groups) {
+      const rows = [...group.options, "tie", "none_fit", "none_visible", "cannot_tell", "skip"].map(choice => {
+        const unknown = choice === "none_visible" ? group.none_visible_unknown : 0;
+        const available = choice === "none_visible" ? group.none_visible_available : group.cases;
+        const format = (question, offered) => {
+          if (!offered) return "—";
+          const count = group.answers[question][choice] ?? 0;
+          return (available ? count + " / " + available : unknown ? "Unknown (" + unknown + " cases)" : "—") +
+            (unknown && available ? " (+" + unknown + " unknown)" : "");
+        };
+        return [resultLabels[choice], format("prompt_fidelity", choice !== "none_visible"),
+          format("other_loras", choice !== "none_fit")];
+      });
+      table(resultsContent, (group.size === 2 ? "Pair" : "Triplet") + " · " +
+        group.options.map(role => resultLabels[role]).join(" / ") + " (" + group.cases + " cases)",
+        ["Choice", "Prompt fidelity", "Companion effects"], rows);
+    }
+    completedCases = result.completed;
+    updateFilter(targetFilter, [...new Set(completedCases.map(item => item.target))].sort());
+    const companions = [...new Set(completedCases.map(item => item.companions))];
+    updateFilter(companionFilter, companions.sort((a, b) => (a ?? Infinity) - (b ?? Infinity)).map(companionText));
+    showCompleted(true);
+    resultCases.hidden = false;
+  }
+
+  async function loadResults() {
+    const version = ++resultsVersion;
+    resultsStatus.textContent = "Reading saved votes…";
+    resultsContent.hidden = resultCases.hidden = true;
+    try {
+      const result = await request("/results");
+      if (version !== resultsVersion) return;
+      showResults(result);
+      resultsContent.hidden = false;
+      resultsStatus.textContent = "Saved results updated.";
+    } catch (error) {
+      if (version === resultsVersion) resultsStatus.textContent = error.message;
+    }
+  }
+
+  function switchTab(tab) {
+    const showVote = tab === voteTab;
+    if (busy || showVote === !main.hidden) return;
+    if (!showVote) voteScroll = [window.scrollX, window.scrollY, main.scrollLeft, main.scrollTop];
+    for (const button of [voteTab, resultsTab]) {
+      button.setAttribute("aria-selected", String(button === tab));
+      button.tabIndex = button === tab ? 0 : -1;
+    }
+    main.hidden = !showVote;
+    for (const node of voteChrome) node.hidden = !showVote;
+    resultsPanel.hidden = showVote;
+    if (showVote) {
+      if (voteFocus?.isConnected && !voteFocus.hidden && !voteFocus.disabled) voteFocus.focus({preventScroll: true});
+      window.scrollTo(voteScroll[0], voteScroll[1]);
+      main.scrollTo(voteScroll[2], voteScroll[3]);
+    } else {
+      window.scrollTo(0, 0);
+      loadResults();
+    }
+  }
+
+  document.addEventListener("focusin", event => {
+    if (main.contains(event.target) || voteChrome[0].contains(event.target)) voteFocus = event.target;
+  });
+  for (const tab of [voteTab, resultsTab]) {
+    tab.onclick = () => switchTab(tab);
+    tab.onkeydown = event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const other = event.key === "Home" ? voteTab : event.key === "End" ? resultsTab :
+        tab === voteTab ? resultsTab : voteTab;
+      other.focus();
+    };
+  }
+  resultsTab.disabled = !localGallery;
+  refreshResults.onclick = loadResults;
+  targetFilter.onchange = companionFilter.onchange = () => showCompleted(true);
+  moreResults.onclick = () => { caseLimit += 20; showCompleted(); };
+
   async function run(operation, progress, onSuccess) {
     if (busy) return;
     busy = true;
+    resultsTab.disabled = true;
     pendingRetry = null;
     retry.hidden = true;
     status.textContent = progress;
@@ -135,6 +326,7 @@
       return;
     } finally {
       busy = false;
+      resultsTab.disabled = false;
     }
     status.textContent = "";
     onSuccess(result);
@@ -329,9 +521,9 @@
   }
   document.addEventListener("keydown", event => {
     const focused = document.activeElement;
-    if (busy || pendingRetry || event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")
+    if (main.hidden || busy || pendingRetry || event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")
         || event.altKey || event.ctrlKey || event.metaKey
-        || focused?.isContentEditable || focused?.closest("input, select, textarea, [role='textbox'], [role='combobox']")) return;
+        || focused?.isContentEditable || focused?.closest("input, select, textarea, [role='textbox'], [role='combobox'], [role='tablist']")) return;
     const answer = shortcuts.get(event.key.toUpperCase());
     if (answer) {
       event.preventDefault();

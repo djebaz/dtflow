@@ -23,6 +23,11 @@ import time
 import uuid
 import webbrowser
 
+if __package__:
+    from .lora_stack_results import summarize_votes
+else:
+    from lora_stack_results import summarize_votes
+
 
 FIELD_MAP = {
     "seed": "seed",
@@ -557,7 +562,7 @@ REVIEW_DB_VERSION = 1
 REVIEW_DB_APP = 0x44544652  # DTFR
 
 
-def review_connection(path, *, create=False):
+def review_connection(path, *, create=False, read_only=False):
     for suffix in ("", "-journal", "-wal", "-shm"):
         candidate = path.with_name(path.name + suffix)
         if candidate.is_symlink() or candidate.resolve() != candidate:
@@ -566,7 +571,7 @@ def review_connection(path, *, create=False):
             raise ValueError("Review state must use regular, unlinked files.")
         if create:
             require_ignored_output(candidate)
-    mode = "rwc" if create else "rw"
+    mode = "ro" if read_only else "rwc" if create else "rw"
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5)
 
 
@@ -710,9 +715,28 @@ def open_gallery_browser(url):
     print("Could not open the default browser. Open the printed gallery URL manually.", flush=True)
 
 
-def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser):
+def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser, fresh=False):
     images = {}
     positions = {key: i for i, key in enumerate(queue)}
+    result_positions = {key: i + 1 for key, i in positions.items()}
+
+    def companion_count(identity, record):
+        case = cases.get(identity)
+        if case is None or case[0] != record["target_lora"]:
+            return None
+        expected = {(row.identity, weight, weight is None) for weight, row in case[1]}
+        saved = {
+            (image["output_id"], image["target_weight"], image["target_removed"])
+            for image in record["display_to_output"].values()
+        }
+        if saved != expected:
+            return None
+        return sum(not inactive for _, inactive in case_companions(case))
+
+    def results():
+        with closing(review_connection(review_path, read_only=True)) as db:
+            summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
+        return {**summary, "pass_id": session[:8], "fresh": fresh}
 
     def open_case(position):
         with closing(review_connection(review_path)) as db, db:
@@ -835,6 +859,16 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             elif self.path in ("/", "/index.html"):
                 self.start_response(200, "text/html; charset=utf-8", len(html))
                 self.wfile.write(html)
+            elif self.path == "/results":
+                if not self.valid_token():
+                    self.reply(403, error="Reopen the current gallery URL.")
+                    return
+                try:
+                    summary = results()
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
+                else:
+                    self.reply(200, **summary)
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
@@ -1013,7 +1047,9 @@ def main():
             f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\nGallery file: {destination}",
             flush=True,
         )
-        serve_gallery(review_path, session, queue, unique, html, token, open_browser=not args.no_open)
+        serve_gallery(
+            review_path, session, queue, unique, html, token, open_browser=not args.no_open, fresh=args.ignore_history
+        )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
