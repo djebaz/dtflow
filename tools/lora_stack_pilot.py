@@ -18,8 +18,10 @@ import sqlite3
 import stat
 import subprocess
 import sys
+from threading import Thread
 import time
 import uuid
+import webbrowser
 
 
 FIELD_MAP = {
@@ -694,7 +696,16 @@ def stored_record(db, session, identity):
     return (json.loads(stored[0]), *stored[1:]) if stored else None
 
 
-def serve_gallery(review_path, session, queue, cases, html, token):
+def open_gallery_browser(url):
+    try:
+        if webbrowser.open(url):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print("Could not open the default browser. Open the printed gallery URL manually.", flush=True)
+
+
+def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser):
     images = {}
     positions = {key: i for i, key in enumerate(queue)}
 
@@ -889,7 +900,13 @@ def serve_gallery(review_path, session, queue, cases, html, token):
     with Server(("127.0.0.1", 0), Handler) as server:
         host = f"127.0.0.1:{server.server_port}"
         origin = f"http://{host}"
-        print(f"Open gallery: {origin}/\nPress Ctrl+C in this terminal to stop the server.", flush=True)
+        url = f"{origin}/"
+        print(f"Open gallery: {url}\nPress Ctrl+C in this terminal to stop the server.", flush=True)
+        if open_browser:
+            try:
+                Thread(target=open_gallery_browser, args=(url,), daemon=True).start()
+            except RuntimeError:
+                print("Could not start the browser launcher. Open the printed gallery URL manually.", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -903,6 +920,7 @@ def main():
     )
     parser.add_argument("--target", help="exact LoRA identifier (case-insensitive)")
     parser.add_argument("--limit", type=int, metavar="N", help="cap the review queue (default: no cap)")
+    parser.add_argument("--no-open", action="store_true", help="do not open the gallery in the default browser")
     parser.add_argument(
         "-r",
         "--ignore-history",
@@ -986,7 +1004,7 @@ def main():
             f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\nGallery file: {destination}",
             flush=True,
         )
-        serve_gallery(review_path, session, queue, unique, html, token)
+        serve_gallery(review_path, session, queue, unique, html, token, open_browser=not args.no_open)
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
