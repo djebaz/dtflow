@@ -55,7 +55,8 @@
   #results-content, #result-cases { display: grid; gap: .5rem; }
   #target-results { display: grid; gap: .7rem; min-width: 0; }
   .results-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: ${color.toolbar}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; }
-  #results-status, .card-context { color: ${color.secondary}; font-size: ${type.small}; }
+  #results-status, .card-context, .results-legend { color: ${color.secondary}; font-size: ${type.small}; }
+  .results-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .target-result { min-width: 0; background: ${color.surface}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; overflow-wrap: anywhere; }
   .target-result > header { background: ${color.sectionHeader}; border-bottom: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius} ${size.panelRadius} 0 0; padding: 6px 12px; }
   .card-body { padding: 8px 12px 12px; display: grid; gap: 6px; }
@@ -66,7 +67,7 @@
   .primary-action:active:not(:disabled) { background: ${color.accentPressed}; }
   .target-result details { border-top: 1px solid ${color.sectionBorder}; padding-top: 6px; font-size: ${type.small}; }
   .target-result summary { cursor: pointer; color: ${color.secondary}; }
-  .weight-scales { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); align-items: center; gap: 4px 8px; }
+  .weight-scales { display: grid; grid-template-columns: minmax(11rem, 13rem) minmax(0, 1fr); align-items: center; gap: 4px 8px; }
   .scale-label.effect, .axis.effect { --criterion: ${color.ratingQualitySplit}; }
   .scale-label.prompt, .axis.prompt { --criterion: ${color.ratingFidelitySplit}; }
   .scale-label { color: var(--criterion); }
@@ -75,7 +76,7 @@
   .axis::before { content: ""; position: absolute; inset: auto 0 9px; border-top: 1px dashed ${color.borderStrong}; }
   .axis-labels { min-height: 18px; }
   .axis-tick, .weight-mark { position: absolute; transform: translateX(-50%); }
-  .axis-tick { top: 0; color: ${color.secondary}; font-size: ${type.small}; font-variant-numeric: tabular-nums; }
+  .axis-tick { top: 0; color: ${color.secondary}; font-size: ${type.small}; font-variant-numeric: tabular-nums; white-space: nowrap; overflow-wrap: normal; }
   .weight-mark { bottom: calc(22px * var(--lane)); min-width: 18px; padding-inline: 3px; white-space: nowrap; font-size: ${type.small}; text-align: center; border: 1px solid ${color.borderStrong}; border-radius: ${size.radiusRound}; background: ${color.canvas}; color: ${color.secondary}; }
   @media (max-width: 36rem) {
     .weight-scales { grid-template-columns: minmax(0, 1fr); }
@@ -121,10 +122,14 @@
 <main id="vote" role="tabpanel" aria-labelledby="vote-tab"></main>
 <section id="results" role="tabpanel" aria-labelledby="results-tab" hidden>
   <div class="results-heading">
-    <h2>Which weight should I try?</h2>
+    <h2>LoRA weight evidence</h2>
     <button id="refresh-results" type="button">Refresh</button>
   </div>
   <p id="results-status" role="status"></p>
+  <div class="results-legend" aria-label="Weight marker legend">
+    <span>✓ Accepted</span><span>× Rejected</span><span>? Uncertain or conflicting</span>
+    <span>○ Untested</span><span>– Not applicable</span>
+  </div>
   <div id="target-results"></div>
   <details id="results-details" hidden>
     <summary>Details</summary>
@@ -543,7 +548,6 @@
       if (removed) add(body, "p", "Removed (not zero) · Prompt: " + removed.prompt +
         " · Target effect: not applicable").className = "card-context";
       if (confirmed.length) add(body, "p", "Only the marked weights passed both. Gaps are not inferred.").className = "card-context";
-      add(body, "p", "✓ Accepted · × Rejected · ? Uncertain or conflicting · ○ Untested · – Not applicable").className = "card-context";
       const details = add(body, "details");
       add(details, "summary", "Details");
       labeled(details, "LoRA identifier", item.target);
