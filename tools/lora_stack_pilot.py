@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 
 
@@ -151,7 +152,7 @@ def read_output(attempt, backend, stored, image, sidecar):
     return Output(f"{attempt}:0", image, stack, canonical(settings), settings)
 
 
-def outputs(state, counts):
+def outputs(state, counts, progress):
     root = (state / "outputs").resolve()
     if root != state / "outputs" or not root.is_dir():
         raise ValueError("Expected a non-redirected outputs directory.")
@@ -198,6 +199,29 @@ def outputs(state, counts):
                 counts["usable"] += 1
             except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError):
                 counts["incomplete"] += 1
+            finally:
+                progress()
+
+
+def scan_progress(counts):
+    interactive = sys.stdout.isatty()
+    interval = 0.25 if interactive else 5
+    last = time.monotonic()
+    previous = ""
+
+    def update(*, done=False):
+        nonlocal last, previous
+        now = time.monotonic()
+        if not done and now - last < interval:
+            return
+        line = f"  Attempts processed: {counts['successful']}; usable images: {counts['usable']}"
+        if interactive:
+            print("\r" + line.ljust(len(previous)), end="\n" if done else "", flush=True)
+        elif line != previous:
+            print(line, flush=True)
+        last, previous = now, line
+
+    return update
 
 
 def comparisons(rows, target):
@@ -369,7 +393,9 @@ def require_ignored_output(destination):
     )
     ignored = subprocess.run(
         ["git", "-C", str(checkout), "check-ignore", "-q", "--", relative],
-        env=env, capture_output=True, check=False,
+        env=env,
+        capture_output=True,
+        check=False,
     )
     if tracked.stdout or ignored.returncode != 0:
         raise ValueError(f"{destination.name}: output paths inside a Git checkout must be ignored and untracked.")
@@ -425,7 +451,7 @@ def gallery(cases, destination):
     data = canonical(
         {
             "cases": payload,
-            "vote_filename": vote_name,
+            "gallery_marker": vote_name,
             "vote_directory": str(destination.parent),
         }
     ).replace("<", "\\u003c")
@@ -461,16 +487,23 @@ def main():
     try:
         state = local_path(args.state)
         destination = gallery_destination(args.output_dir, state)
-        reviewed = set() if args.ignore_history else reviewed_cases(destination.parent)
+        if args.ignore_history:
+            print("Skipping vote history (--ignore-history).", flush=True)
+            reviewed = set()
+        else:
+            print("Reading local vote history…", flush=True)
+            reviewed = reviewed_cases(destination.parent)
+        print("Scanning DTFlow attempts…", flush=True)
+        progress = scan_progress(counts)
         unique = {}
-        for case in comparisons(outputs(state, counts), args.target):
-            unique.setdefault(case_id(case), case)
+        try:
+            for case in comparisons(outputs(state, counts, progress), args.target):
+                unique.setdefault(case_id(case), case)
+        finally:
+            progress(done=True)
         excluded = reviewed.intersection(unique)
         total = len(unique)
-        if args.ignore_history:
-            print("Vote history ignored; excluded 0 reviewed cases.")
-        else:
-            print(f"Excluded {len(excluded)} reviewed cases.")
+        print(f"Selecting cases… Excluded {len(excluded)} reviewed cases.", flush=True)
         if total and len(excluded) == total:
             print("All eligible cases have been reviewed; no gallery written.")
             return 0
@@ -485,9 +518,12 @@ def main():
             print("Selected 0 cases across 0 targets; no exact recorded-setting cases found, no gallery written.")
             return 0
         targets = len({target for target, _ in selected})
+        print("Writing gallery…", flush=True)
+        path = gallery(selected, destination)
         print(
-            f"Selected {len(selected)} of {total} cases across {targets} distinct targets: "
-            f"{gallery(selected, destination)}"
+            f"Selected {len(selected)} of {total} cases across {targets} distinct targets.\n"
+            f"Open gallery: {path}",
+            flush=True,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)

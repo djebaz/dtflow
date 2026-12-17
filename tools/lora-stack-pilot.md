@@ -8,11 +8,13 @@ python tools/lora_stack_pilot.py --limit 5
 
 The tool uses only the Python standard library, plus Git to check paths inside a checkout. Run it from the directory containing `.dtflow`, or supply `--state`. Use `--target` with the full LoRA identifier to narrow the results. Open `./tmp/lora-stack-pilot/index.html` directly in a local browser. The default is relative to the invocation directory; use `-o DIR` or `--output-dir DIR` to change it.
 
-The tool creates missing directories and writes directly to `DIR/index.html`. It can replace that file on a rerun but does not touch other files or votes. If no cases qualify, or all eligible cases have been reviewed, it writes nothing and leaves any previous gallery in place. The output must be outside `.dtflow` and the selected state directory. Inside a Git checkout, both `index.html` and the suggested vote file must be ignored and untracked (the default `tmp/` path is already ignored in DTFlow).
+The tool reports its build stages and throttled counts of attempts processed and usable images, then prints the gallery path. It creates missing directories and writes directly to `DIR/index.html`. It can replace that file on a rerun but does not touch other files or votes. If no cases qualify, or all eligible cases have been reviewed, it writes nothing and leaves any previous gallery in place. The output must be outside `.dtflow` and the selected state directory. Inside a Git checkout, keep the gallery and the `dtflow-lora-pilot-votes-*.json` files ignored and untracked (DTFlow already ignores the default `tmp/` path).
 
-## Local history
+## Saving votes and local history
 
-Each generated review session suggests a unique `dtflow-lora-pilot-votes-<session-id>.json` filename. Save it next to `index.html` in the directory shown in the gallery, or move it there if your browser downloads it elsewhere. The page cannot set the browser's download directory. Keep both files local and don't replace an earlier export.
+Open `index.html` directly; no server is needed. In a browser that supports folder access, click **Choose vote folder**, select the directory shown in the gallery, and grant read/write access. The page checks that the folder contains the current gallery but cannot see or verify the folder's absolute path. Click **Save votes** to write a new, randomly named `dtflow-lora-pilot-votes-*.json` next to `index.html`. The open page can reuse the folder while permission lasts; after reloading or reopening, choose it again. The page confirms the save only after closing the written file successfully.
+
+If folder access is unsupported, denied, or blocked for local files, **Download JSON** is a separate fallback you must click explicitly. If the browser downloads elsewhere, move that JSON beside `index.html` to include it in history. Keep both files local and don't replace an earlier vote export.
 
 On the next run, the tool reads schema-2 pilot vote exports beside `index.html`, including `dtflow-lora-pilot-votes.json` and browser-numbered copies. It excludes cases by stable case ID before applying the diversified selection and `--limit`, and reports how many it excluded. Both questions must have a valid explicit answer in one export: **Skip** counts, but unanswered does not. Partial answers from separate exports are not combined. An unreadable or invalid pilot export stops gallery creation and is identified by filename.
 
@@ -33,11 +35,15 @@ Use the keyboard or the matching buttons. Each answer or explicit skip advances 
 - **U — Cannot tell:** You cannot make the comparison, for example because you don't know the intended effects of the other LoRAs.
 - **S — Skip:** Leave this question unjudged and move on; this is recorded as an explicit skip.
 
-Use **Previous** to revisit a case and **Edit answer** to change one vote without changing the other. The gallery preserves notes, image order, and reveal state during navigation, and records whether settings had already been revealed for each current answer. On the completion screen, choose **Export votes as JSON** before closing or reloading. The browser saves it to its configured downloads location or asks where to save it; DTFlow ratings are never updated.
+Use **Previous** to revisit a case and **Edit answer** to change one vote without changing the other. The gallery preserves notes, image order, and reveal state during navigation, and records whether settings had already been revealed for each current answer. Use **Save votes** before closing or reloading; DTFlow ratings are never updated.
 
 Vote export schema **2** records the target LoRA identifier and maps each displayed label to its output ID and recorded target weight. Zero weight is `target_weight: 0` with `target_removed: false`; an omitted target is `target_weight: null` with `target_removed: true`. An untouched answer has `choice: null` and `revealed_before_vote: null`, distinct from an explicit `"skip"`. Schema 1's `keep` answers are preference votes, not `prompt_fidelity` votes; the gallery does not import or convert older exports.
 
 The gallery is private review material, not sanitized export: its HTML contains the original local image URLs, prompts, and recorded settings even before reveal. Reveal is a display control, not a security boundary. Vote JSON does not copy prompts or paths from the gallery; notes are exported as entered, so don't paste private prompts or paths into them. Don't share either file; remove the gallery and vote file when finished if no longer needed. Images are referenced in place, not copied. Use a local file tab, not a hosted preview.
+
+### Windows browser smoke check
+
+Open the generated `index.html` directly in Chrome or Edge, choose the expected vote folder, answer or explicitly skip both questions in at least one case, and click **Save votes**. Verify that a new JSON appears beside `index.html` and that a second save leaves the first file intact. Run the CLI again with the same output directory, without `-r`, and verify that it reports excluding the completed case. If the browser blocks folder access, verify that it explains the limitation and that only an explicit **Download JSON** click requests a download.
 
 ## What makes a case eligible
 
