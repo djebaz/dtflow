@@ -17,14 +17,29 @@ import tempfile
 
 
 FIELD_MAP = {
-    "seed": "seed", "width_px": "width", "height_px": "height",
-    "steps": "steps", "model_id": "model", "guidance": "guidance",
-    "strength": "strength", "batch_size": "batch_size", "batch_count": "batch_count",
+    "seed": "seed",
+    "width_px": "width",
+    "height_px": "height",
+    "steps": "steps",
+    "model_id": "model",
+    "guidance": "guidance",
+    "strength": "strength",
+    "batch_size": "batch_size",
+    "batch_count": "batch_count",
 }
 WIRE_REQUIRED = (
-    "config_source", "sampler", "sampler_wire_value", "seed_mode", "controls",
-    "hires_fix", "shift", "resolution_dependent_shift", "clip_skip",
-    "guidance_embed", "speed_up_with_guidance_embed", "zero_negative_prompt",
+    "config_source",
+    "sampler",
+    "sampler_wire_value",
+    "seed_mode",
+    "controls",
+    "hires_fix",
+    "shift",
+    "resolution_dependent_shift",
+    "clip_skip",
+    "guidance_embed",
+    "speed_up_with_guidance_embed",
+    "zero_negative_prompt",
 )
 
 
@@ -70,10 +85,14 @@ def parse_stack(request, wire):
         wire_id, wire_weight = item.rsplit("@", 1)
         digest = assets[name]["sha256"]
         if (
-            not isinstance(name, str) or not name or not wire_id
+            not isinstance(name, str)
+            or not name
+            or not wire_id
             or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
-            or type(weight) not in (float, int) or not math.isfinite(weight)
-            or weight < 0 or weight != float(wire_weight)
+            or type(weight) not in (float, int)
+            or not math.isfinite(weight)
+            or weight < 0
+            or weight != float(wire_weight)
         ):
             raise ValueError
         stack.append(LoRA(name, wire_id, digest.lower(), weight))
@@ -115,9 +134,17 @@ def read_output(attempt, backend, stored, image, sidecar):
         "server": data["server_identity"],
         "metadata_schema": data["schema_version"],
         "build": data["build"],
-        "request": {k: v for k, v in request.items() if k not in {
-            "request_id", "loras", "prepared_assets", "resolution_evidence",
-        }},
+        "request": {
+            k: v
+            for k, v in request.items()
+            if k
+            not in {
+                "request_id",
+                "loras",
+                "prepared_assets",
+                "resolution_evidence",
+            }
+        },
         "effective": {k: v for k, v in wire.items() if k != "loras"},
     }
     return Output(f"{attempt}:0", image, stack, canonical(settings), settings)
@@ -140,9 +167,11 @@ def outputs(state, counts):
             try:
                 request = json.loads(raw_request)
                 if (
-                    request["operation"] != "txt2img" or request["image_inputs"] is not None
+                    request["operation"] != "txt2img"
+                    or request["image_inputs"] is not None
                     or any(request.get(k) is not None for k in ("pose_control", "start_image", "num_frames"))
-                    or request["batch_size"] != 1 or request["batch_count"] != 1
+                    or request["batch_size"] != 1
+                    or request["batch_count"] != 1
                     or not 1 <= len(request["loras"]) <= 4
                 ):
                     counts["out_of_scope"] += 1
@@ -179,7 +208,7 @@ def comparisons(rows, target):
         for index, item in enumerate(row.stack):
             if target and target.casefold() != item.name.casefold():
                 continue
-            rest = row.stack[:index] + row.stack[index + 1:]
+            rest = row.stack[:index] + row.stack[index + 1 :]
             sweeps[row.key, rest, index, item.name, item.wire, item.digest][item.weight].append(row)
     for (key, rest, _index, name, _wire, _digest), variants in sweeps.items():
         positive = sorted((w for w in variants if w > 0), reverse=True)
@@ -200,26 +229,34 @@ def gallery(cases, state):
         identity = canonical([target, sorted(row.identity for _, row in variants)])
         shuffled = list(variants)
         random.SystemRandom().shuffle(shuffled)
-        payload.append({
-            "id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20],
-            "target": target,
-            "settings": variants[0][1].settings,
-            "images": [
-                {
-                    "label": chr(65 + i), "id": row.identity, "url": row.image.as_uri(),
-                    "file": row.image.name, "weight": weight,
-                    "stack": [[item.name, item.weight, item.digest] for item in row.stack],
-                }
-                for i, (weight, row) in enumerate(shuffled)
-            ],
-        })
+        payload.append(
+            {
+                "id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20],
+                "target": target,
+                "settings": variants[0][1].settings,
+                "images": [
+                    {
+                        "label": chr(65 + i),
+                        "id": row.identity,
+                        "url": row.image.as_uri(),
+                        "file": row.image.name,
+                        "weight": weight,
+                        "stack": [[item.name, item.weight, item.digest] for item in row.stack],
+                    }
+                    for i, (weight, row) in enumerate(shuffled)
+                ],
+            }
+        )
     # Prevent prompt text from terminating the inert JSON script element.
     data = canonical(payload).replace("<", "\\u003c")
     template = Path(__file__).with_name("lora_stack_pilot.html").read_text(encoding="utf-8")
     temp = local_path(Path(tempfile.gettempdir()))
     checkout = Path(__file__).resolve().parents[1]
-    if (temp.is_relative_to(state) or temp.is_relative_to(checkout)
-            or any((parent / ".git").exists() for parent in (temp, *temp.parents))):
+    if (
+        temp.is_relative_to(state)
+        or temp.is_relative_to(checkout)
+        or any((parent / ".git").exists() for parent in (temp, *temp.parents))
+    ):
         raise ValueError("System temp must be outside DTFlow state and Git checkouts.")
     destination = Path(tempfile.mkdtemp(prefix="dtflow-lora-pilot-", dir=temp)) / "index.html"
     destination.write_text(template.replace("<!-- CASE_DATA -->", data), encoding="utf-8", newline="\n")
@@ -228,7 +265,9 @@ def gallery(cases, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state", type=Path, default=Path(".dtflow"), help="DTFlow state directory (default: ./.dtflow)")
+    parser.add_argument(
+        "--state", type=Path, default=Path(".dtflow"), help="DTFlow state directory (default: ./.dtflow)"
+    )
     parser.add_argument("--target", help="exact LoRA identifier (case-insensitive)")
     parser.add_argument("--limit", type=int, default=5, choices=range(1, 21), metavar="1–20")
     args = parser.parse_args()
@@ -238,8 +277,10 @@ def main():
         cases = sorted(
             comparisons(outputs(state, counts), args.target),
             key=lambda case: (
-                -len(case[1]), case[1][0][1].settings["request"]["seed"] == 0,
-                case[0], tuple(row.identity for _, row in case[1]),
+                -len(case[1]),
+                case[1][0][1].settings["request"]["seed"] == 0,
+                case[0],
+                tuple(row.identity for _, row in case[1]),
             ),
         )
         print(
