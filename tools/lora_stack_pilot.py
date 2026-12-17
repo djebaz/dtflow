@@ -25,10 +25,10 @@ import webbrowser
 
 if __package__:
     from . import lora_stack_refine as refine
-    from .lora_stack_results import QUESTIONS, Followups, summarize_votes
+    from .lora_stack_results import summarize_votes
 else:
     import lora_stack_refine as refine
-    from lora_stack_results import QUESTIONS, Followups, summarize_votes
+    from lora_stack_results import summarize_votes
 
 
 FIELD_MAP = {
@@ -630,7 +630,10 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
 def gallery(destination, token):
     data = canonical({"save_token": token, "vote_directory": str(destination.parent)}).replace("<", "\\u003c")
     template = Path(__file__).with_name("lora_stack_pilot.html").read_text(encoding="utf-8")
-    html = template.replace("<!-- CASE_DATA -->", data).encode("utf-8")
+    tokens_path = Path(__file__).resolve().parents[1] / "src/dtflow/resources/styles/tokens.json"
+    tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
+    html = re.sub(r"\$\{((?:color|type|size)\.\w+)\}", lambda match: tokens[match[1]], template)
+    html = html.replace("<!-- CASE_DATA -->", data).encode("utf-8")
     destination.write_bytes(html)
     return html
 
@@ -726,54 +729,26 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
     images = {}
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
-    by_output = {row.identity: row for row in rows}
-    catalog = Followups(rows, {case[0] for case in cases.values()})
-    config_dir = review_path.parent / "refinement-configs"
-    try:
-        require_ignored_output(config_dir)
-        config_allowed = True
-    except (ValueError, subprocess.CalledProcessError):
-        config_allowed = False
+    # Freeze one exact recorded context per target for this gallery. A grade is
+    # scoped to the context identity, not to the LoRA name or discovery verdict.
+    contexts = {}
+    seen = set()
+    for identity, (target, original) in cases.items():
+        if target in seen:
+            continue
+        seen.add(target)
+        _, base = original[0]
+        index = next(i for i, item in enumerate(base.stack) if item.name == target)
+        asset = replace(base.stack[index], weight=0)
+        stack = base.stack[:index] + base.stack[index + 1 :]
+        context = hashlib.sha256(
+            canonical([base.key, index, repr(asset), [repr(item) for item in stack]]).encode()
+        ).hexdigest()
+        contexts[identity] = (target, base, index, asset, stack, context)
 
-    def attempts_connection():
-        path = state / "attempts.sqlite3"
-        if local_path(path) != path:
-            raise ValueError("Redirected attempts database is not supported.")
-        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
-
-    def refinement_records(db):
-        # Experimental positional answers remain in the old table untouched; they are not evidence.
-        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinements_keyed' AND type='table'").fetchone():
-            return {}
-        return {
-            identity: json.loads(data)
-            for identity, data in db.execute("SELECT case_id, data FROM refinements_keyed WHERE session=?", (session,))
-        }
-
-    def joined_case(identity, record):
-        target = record["target_lora"]
-        labels = record["display_to_output"]
-        if set(labels) not in ({"A", "B"}, {"A", "B", "C"}):
-            return None
-        output_ids = {item["output_id"] for item in labels.values()}
-        if len(output_ids) != len(labels) or stable_case_id(target, output_ids) != identity:
-            return None
-        variants = []
-        for item in labels.values():
-            row, weight = by_output.get(item["output_id"]), item["target_weight"]
-            if row is None or item["target_removed"] != (weight is None):
-                return None
-            variants.append((weight, row))
-        variants.sort(key=lambda variant: (variant[0] is not None, variant[0]), reverse=True)
-        weight, base = variants[0]
-        index = next((i for i, item in enumerate(base.stack) if item.name == target), None)
-        if index is None or weight is None or weight <= 0:
-            return None
-        for weight, row in variants:
-            target_entry = () if weight is None else (replace(base.stack[index], weight=weight),)
-            if row.key != base.key or row.stack != base.stack[:index] + target_entry + base.stack[index + 1 :]:
-                return None
-        return target, variants
+    rows_by_settings = defaultdict(list)
+    for row in rows:
+        rows_by_settings[row.key].append(row)
 
     def companion_count(identity, record):
         case = cases.get(identity)
@@ -788,342 +763,194 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             return None
         return sum(not inactive for _, inactive in case_companions(case))
 
+    criteria = ("prompt", "effect")
+    choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
+    grade_table = "refinement_thresholds"
+
+    def saved_grades(db, context):
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
+            return {}
+        return {
+            pair: json.loads(data)
+            for pair, data in db.execute(
+                "SELECT pair, data FROM refinement_thresholds WHERE session=? AND context=?", (session, context)
+            )
+        }
+
+    def candidates(identity):
+        _, base, index, asset, stack, _ = contexts[identity]
+        variants = {}
+        for row in rows_by_settings[base.key]:
+            if local_path(row.image) != row.image or not row.image.is_file():
+                continue
+            if row.stack == stack:
+                weight = None
+            elif (
+                len(row.stack) == len(stack) + 1
+                and row.stack[:index] + row.stack[index + 1 :] == stack
+                and replace(row.stack[index], weight=0) == asset
+            ):
+                weight = row.stack[index].weight
+            else:
+                continue
+            if weight not in variants or row.identity < variants[weight].identity:
+                variants[weight] = row
+        return variants
+
+    def evidence(records):
+        grades = {}
+        for record in records.values():
+            values = choices[record["choice"]]
+            for i, weight in enumerate(record["weights"]):
+                key = (record["criterion"], weight)
+                marks = grades.setdefault(key, set())
+                if values:
+                    marks.add(values[i])
+        return grades
+
+    def status(grades, criterion, weight):
+        marks = grades.get((criterion, weight))
+        if criterion == "effect" and (weight is None or weight == 0):
+            return "not applicable"
+        if marks == {True}:
+            return "accepted"
+        if marks == {False}:
+            return "rejected"
+        return "untested" if marks is None else "uncertain"
+
+    def projection(identity, records, variants):
+        target, base, _, _, stack, _ = contexts[identity]
+        grades = evidence(records)
+        weights = set(variants) | {weight for _, weight in grades}
+        points = [
+            {"weight": weight, **{criterion: status(grades, criterion, weight) for criterion in criteria}}
+            for weight in sorted(weights, key=lambda value: (value is None, value))
+        ]
+        return {
+            "id": identity,
+            "target": target,
+            "stack": [[item.name, item.weight] for item in stack],
+            "model": base.settings["request"]["model_id"],
+            "settings": base.settings,
+            "points": points,
+            "judgments": list(records.values()),
+        }
+
     def results():
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
-            records = dict(db.execute("SELECT case_id, data FROM votes WHERE session=? AND complete=1", (session,)))
-            refinements = refinement_records(db)
-        targets = {}
-        for entry in sorted(summary["completed"], key=lambda item: not item["blind"]):
-            target = entry["target"]
-            directional = entry["blind"] and entry["comparison"] == "different_image"
-            previous = targets.get(target)
-            if previous and (
-                previous["id"] in refinements
-                or (entry["id"] not in refinements and (previous["step"] is not None or not directional))
-            ):
-                continue
-            case = joined_case(entry["id"], json.loads(records[entry["id"]]))
-            base = case[1][0][1] if case else None
-            stack = [[lora.name, lora.weight] for lora in base.stack if lora.name != target] if base else None
-            item = {**entry, "step": None, "stack": stack}
-            if base is not None:
-                request = base.settings["request"]
-                item["settings"] = {
-                    "engine": refine.engine_name(base.settings["backend"]),
-                    **{key: request[key] for key in ("model_id", "seed", "width_px", "height_px", "sampler_id")},
-                }
-            if directional and case is not None:
-                item["step"] = "directional"
-            item["can_refine"] = case is not None
-            test = refinements.get(entry["id"])
-            if case is not None:
-                readiness = refinement_action({"case_id": entry["id"], "kind": "inspect"})
-                item["action"] = readiness["action"]
-            if test:
-                complete = [run for run in [*test.get("history", []), test] if refine.pending_question(run) is None]
-                finding = next(
-                    (run for run in reversed(complete) if not run["exploratory"]), complete[-1] if complete else None
-                )
-                if finding:
-                    weights = {
-                        question: None if pick is None else "Removed" if pick["weight"] is None else pick["weight"]
-                        for question, pick in refine.picks(finding).items()
-                    }
-                    item["refinement"] = {"weights": weights, "controlled": not finding["exploratory"]}
-                item["refinement_count"] = len(complete)
-            if previous is None or item["step"] is not None or test:
-                targets[target] = item
-        for target in {case[0] for case in cases.values()} - targets.keys():
-            targets[target] = {"target": target, "can_refine": False}
-        return {**summary, "targets": [targets[key] for key in sorted(targets)], "pass_id": session[:8], "fresh": fresh}
+            targets = [
+                projection(identity, saved_grades(db, context), candidates(identity))
+                for identity, (_, _, _, _, _, context) in contexts.items()
+            ]
+        return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
 
-    def refinement_action(action):
+    def next_pair(context, variants, records):
+        grades = evidence(records)
+        numeric = sorted(weight for weight in variants if weight is not None)
+        proposals = []
+        for criterion in criteria:
+            ordered = (
+                [weight for weight in numeric if weight > 0]
+                if criterion == "effect"
+                else ([None] if None in variants else []) + numeric
+            )
+            for left, right in zip(ordered, ordered[1:], strict=False):
+                weights = [left, right]
+                unknown = sum(status(grades, criterion, weight) in {"untested", "uncertain"} for weight in weights)
+                if not unknown:
+                    continue
+                pair = hashlib.sha256(
+                    canonical([session, context, criterion, [variants[weight].identity for weight in weights]]).encode()
+                ).hexdigest()
+                if pair in records:
+                    continue
+                # Resolve two missing grades if possible, otherwise extend a
+                # known boundary. Do not enumerate every possible pairing.
+                proposals.append((-unknown, pair, criterion, weights))
+        if not proposals:
+            return None
+        _, pair, criterion, weights = min(proposals)
+        if int(pair[-1], 16) % 2:
+            weights.reverse()
+        return pair, criterion, weights
+
+    def threshold_action(action):
         if not isinstance(action, dict):
             raise ValueError("Invalid refinement action.")
-        kind, identity = action.get("kind"), action.get("case_id")
-        if (
-            kind not in ("open", "next", "refresh", "prepare", "explore", "answer", "inspect")
-            or not isinstance(identity, str)
-            or not re.fullmatch(r"[a-f0-9]{20}", identity)
-        ):
-            raise ValueError("Invalid refinement action.")
-        inspecting = kind == "inspect"
-        with (
-            closing(review_connection(review_path, read_only=inspecting)) as db,
-            db,
-            closing(attempts_connection()) as source,
-        ):
-            if not inspecting:
-                db.execute("BEGIN IMMEDIATE")
-            saved = stored_record(db, session, identity)
-            if saved is None or not saved[2]:
-                raise ValueError("Complete the original discovery case first.")
-            record = saved[0]
-            case = joined_case(identity, record)
-            if case is None:
-                raise ValueError("The original reference images or controls are no longer available.")
-            target, original = case
-            baseline = original[0][1]
-            if not inspecting:
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS refinements_keyed (session TEXT NOT NULL, case_id TEXT NOT NULL,"
-                    " data TEXT NOT NULL, PRIMARY KEY (session, case_id))"
-                )
-            table_exists = db.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name='refinements_keyed' AND type='table'"
-            ).fetchone()
-            stored = (
-                db.execute(
-                    "SELECT data FROM refinements_keyed WHERE session=? AND case_id=?", (session, identity)
-                ).fetchone()
-                if table_exists
-                else None
-            )
-            if stored:
-                test = json.loads(stored[0])
-                replayed_next = (
-                    kind == "next" and test.get("history") and action.get("test_id") == test["history"][-1]["id"]
-                )
-                if kind not in ("open", "inspect") and action.get("test_id") != test["id"] and not replayed_next:
-                    raise ValueError("This refinement changed in another tab. Close it and reopen the card.")
-                if not replayed_next and kind in ("open", "next", "inspect") and refine.pending_question(test) is None:
-                    plan, reason = refine.next_plan(case, catalog, test)
-                    if plan is None:
-                        return {"finished": True, "reason": reason, "test_id": test["id"], "action": "View result"}
-                    history = test.pop("history", [])
-                    # Previously linked generations remain tied to their old config names.
-                    for index, variant in enumerate(test["variants"]):
-                        if variant["output"] not in by_output:
-                            variant.setdefault("config", refine.config_name(test["id"], index))
-                    for variant in plan[:2]:
-                        previous = next(item for item in test["variants"] if item["output"] == variant["output"])
-                        if "config" in previous:
-                            variant["config"] = previous["config"]
-                    test = {
-                        "id": uuid.uuid4().hex,
-                        "variants": plan,
-                        "answers": {},
-                        "order": None,
-                        "exploratory": False,
-                        "history": [*history, test],
-                    }
-            else:
-                if kind not in ("open", "inspect"):
-                    raise ValueError("Open the refinement from its card first.")
-                labels, answers = record["display_to_output"], record["answers"]
-                hints = [
-                    labels.get(answers[q]["choice"], {}).get("target_weight")
-                    if answers[q]["revealed_before_vote"] is False
-                    else None
-                    for q in QUESTIONS
-                ]
-                plan = refine.variant_plan(case, catalog, hints)
-                test = {
-                    "id": uuid.uuid4().hex,
-                    "variants": [{"weight": weight, "output": row.identity if row else None} for weight, row in plan],
-                    "answers": {},
-                    "order": None,
-                    "exploratory": False,
-                }
-            if kind == "answer" and test["order"] is None:
-                raise ValueError("Open the ready blind comparison before answering.")
-
-            def available(attempt, weight):
-                paths = json.loads(attempt[3])
-                if not isinstance(paths, list) or len(paths) != 2:
-                    return None
-                image, sidecar = (local_path(Path(path)) for path in paths)
-                root = state / "outputs"
-                if local_path(root) != root or not all(path.is_relative_to(root) for path in (image, sidecar)):
-                    return None
-                if image.suffix.lower() != ".png" or not image.is_file() or not sidecar.is_file():
-                    return None
-                request = json.loads(attempt[2])
-                if dict(request.get("resolution_evidence", [])).get("source") != "cli":
-                    return None
-                row, _ = read_output(attempt[0], attempt[1], request, image, sidecar)
-                expected = tuple(
-                    replace(item, weight=weight) if item.name == target else item for item in baseline.stack
-                )
-                wanted = [(item.name, item.digest, item.weight) for item in expected]
-                actual = [(item.name, item.digest, item.weight) for item in row.stack]
-                if (
-                    actual != wanted
-                    or row.settings["request"] != baseline.settings["request"]
-                    or row.settings["backend"] != baseline.settings["backend"]
-                ):
-                    return None
-                return row, row.key != baseline.key or row.stack != expected
-
-            columns = "attempt_id, backend_id, request_json, artifacts_json"
-            raw = source.execute(
-                "SELECT request_json FROM attempts WHERE attempt_id=?", (baseline.identity.rsplit(":", 1)[0],)
-            ).fetchone()
-            located, missing, commands, existing_commands = [], [], [], []
-            blocked = None
-            planned_outputs = {variant["output"] for variant in test["variants"]}
-            for weight, row in original:
-                if (
-                    not test.get("history")
-                    and row.identity not in planned_outputs
-                    and (local_path(row.image) != row.image or not row.image.is_file())
-                ):
-                    missing.append({"weight": weight, "reference": True})
-                    blocked = "Restore the missing saved reference; this pilot will not regenerate it."
-            target_asset = next(item for item in baseline.stack if item.name == target)
-            alternatives = {}
-            for index, variant in enumerate(test["variants"]):
-                weight, output = variant["weight"], variant["output"]
-                name = variant.get("config", refine.config_name(test["id"], index))
-                row = by_output.get(output)
-                found = (
-                    (row, variant.get("exploratory", False))
-                    if row is not None and local_path(row.image) == row.image and row.image.is_file()
-                    else None
-                )
-                if found is None and (output is None or output not in by_output):
-                    candidates = source.execute(
-                        f"""SELECT {columns} FROM attempts WHERE state='succeeded'
-                        AND (? IS NULL OR attempt_id=?) AND EXISTS (
-                            SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
-                            WHERE json_extract(evidence.value, '$[0]')='config_file'
-                            AND json_extract(evidence.value, '$[1]')=?
-                        ) ORDER BY attempt_id""",
-                        (output and output.rsplit(":", 1)[0], output and output.rsplit(":", 1)[0], name),
-                    )
-                    for attempt in candidates:
-                        try:
-                            candidate = available(attempt, weight)
-                        except (KeyError, OSError, TypeError, ValueError):
-                            continue
-                        if candidate and (not found or (found[1] and not candidate[1])):
-                            found = candidate
-                        if found and not found[1]:
-                            break
-                located.append(found)
-                if found:
-                    continue
-                missing.append({"weight": weight, "reference": output is not None})
-                if output is not None:
-                    blocked = "Restore the missing saved reference; this pilot will not regenerate it."
-                    continue
-                example = catalog.examples.get((baseline.settings["backend"], target, target_asset.digest, weight))
-                if example is not None and local_path(example.image) == example.image and example.image.is_file():
-                    alternatives[index] = example
-                path = config_dir / name
-                try:
-                    if not raw or not config_allowed or local_path(path) != path:
-                        raise ValueError("A safe ignored config directory or original request is unavailable.")
-                    content, command = refine.config_command(
-                        json.loads(raw[0]), target, weight, baseline.settings["backend"], state, path
-                    )
-                    if path.exists() and (not path.is_file() or path.read_bytes() != content):
-                        raise ValueError("A different config already exists and will not be overwritten.")
-                    if kind == "prepare":
-                        commands.append((path, content, command))
-                    elif path.is_file() and path.read_bytes() == content:
-                        existing_commands.append(command)
-                except (OSError, ValueError) as exc:
-                    blocked = blocked or (
-                        str(exc) if isinstance(exc, ValueError) else "The command files are not accessible."
-                    )
-            can_explore = bool(missing) and len(alternatives) == len(missing) and test["order"] is None
-            if kind == "explore" and can_explore:
-                for index, row in alternatives.items():
-                    located[index] = (row, True)
-                    test["variants"][index]["exploratory"] = True
-                missing.clear()
-                blocked = None
-                can_explore = False
-            if commands and not blocked:
-                config_dir.mkdir(exist_ok=True)
-                for path, content, _ in commands:
-                    try:
-                        with path.open("xb") as stream:
-                            stream.write(content)
-                    except FileExistsError:
-                        if local_path(path) != path or not path.is_file() or path.read_bytes() != content:
-                            raise ValueError("A different config already exists; it was not overwritten.") from None
-            if blocked:
-                label = "View blocker"
-            elif missing and len(commands or existing_commands) == len(missing):
-                label = "View commands"
-            elif missing:
-                label = "View missing images"
-            else:
-                label = "Resume vote" if test["answers"] else "Vote on refinement"
-            if inspecting:
-                return {"action": label}
-            if not missing and test["order"] is None:
-                test["order"] = random.SystemRandom().sample(range(len(located)), len(located))
-                test["exploratory"] = (
-                    any(found[1] for found in located)
-                    or len({found[0].settings["request"]["prompt"] for found in located}) != 1
-                )
-                for index, (variant, found) in enumerate(zip(test["variants"], located, strict=True)):
-                    variant["output"] = found[0].identity
-                    if variant["output"] not in by_output:
-                        variant.setdefault("config", refine.config_name(test["id"], index))
-            test["missing"] = bool(missing)
-            test["waiting"] = bool(missing and (commands or existing_commands or blocked))
-            answers = test["answers"]
+        identity, kind = action.get("case_id"), action.get("kind")
+        if not isinstance(identity, str) or identity not in contexts or kind not in ("open", "answer"):
+            raise ValueError("Open the refinement from its Results card.")
+        _, base, _, _, stack, context = contexts[identity]
+        with closing(review_connection(review_path, read_only=kind == "open")) as db, db:
             if kind == "answer":
-                question, choice = action.get("question"), action.get("choice")
-                if missing or question not in refine.QUESTIONS or not isinstance(choice, str):
-                    raise ValueError("The refinement is not ready for this answer.")
-                allowed = {chr(65 + i) for i in range(len(located))} | refine.NON_IMAGE
-                if question == "prompt_fidelity":
-                    allowed.add("none_fit")
+                db.execute("BEGIN IMMEDIATE")
+            records = saved_grades(db, context)
+            variants = candidates(identity)
+            proposal = next_pair(context, variants, records)
+            if kind == "answer":
+                pair, choice = action.get("pair"), action.get("choice")
+                if not isinstance(pair, str) or not isinstance(choice, str) or choice not in choices:
+                    raise ValueError("Invalid refinement judgment.")
+                if pair in records:
+                    if records[pair]["choice"] != choice:
+                        raise ValueError("This pair was already judged. Return to Results and reopen refinement.")
                 else:
-                    allowed.add("none_useful")
-                if choice not in allowed:
-                    raise ValueError("Invalid refinement choice.")
-                if question == refine.pending_question(test):
-                    answers[question] = choice
-                elif answers.get(question) != choice:
-                    raise ValueError("An answer changed in another tab. Refresh the refinement.")
-            db.execute(
-                "INSERT INTO refinements_keyed VALUES (?, ?, ?) ON CONFLICT(session, case_id) DO UPDATE SET data=excluded.data",
-                (session, identity, canonical(test)),
-            )
-        previews = []
-        question = refine.pending_question(test)
-        if kind != "answer" and question is None:
-            return {"finished": True, "reason": "Both refinement answers are already saved.", "test_id": test["id"]}
-        prompts, companion_context = {}, {}
-        if not missing and question is not None:
-            for i, index in enumerate(test["order"]):
-                label = chr(65 + i)
-                url = f"/refinement-images/{test['id']}/{label}.png"
-                row = located[index][0]
-                images[url] = row.image
+                    if proposal is None or pair != proposal[0]:
+                        raise ValueError("This comparison changed. Return to Results and reopen refinement.")
+                    _, criterion, weights = proposal
+                    record = {
+                        "criterion": criterion,
+                        "weights": weights,
+                        "choice": choice,
+                        "outputs": [variants[weight].identity for weight in weights],
+                    }
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS refinement_thresholds (session TEXT NOT NULL, "
+                        "context TEXT NOT NULL, pair TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session, context, pair))"
+                    )
+                    db.execute(
+                        "INSERT INTO refinement_thresholds VALUES (?, ?, ?, ?)",
+                        (session, context, pair, canonical(record)),
+                    )
+                    records[pair] = record
+                proposal = next_pair(context, variants, records)
+        result = {}
+        if proposal is None:
+            grades = evidence(records)
+            unresolved = [
+                f"{weight if weight is not None else 'removal'} ({criterion})"
+                for weight in sorted(variants, key=lambda value: (value is None, value))
+                for criterion in criteria
+                if status(grades, criterion, weight) in {"untested", "uncertain"}
+            ]
+            if unresolved:
+                result["reason"] = (
+                    "No useful pair is ready for "
+                    + ", ".join(unresolved[:3])
+                    + ". A different neighboring saved image with the same recorded controls is needed."
+                )
+            else:
+                result["reason"] = (
+                    "No unanswered neighboring weights are ready. A new boundary comparison would need "
+                    "another saved weight with the same model, companions and settings."
+                )
+        else:
+            pair, criterion, weights = proposal
+            previews = []
+            for label, weight in zip("AB", weights, strict=True):
+                url = f"/refinement-images/{pair}/{label}.png"
+                images[url] = variants[weight].image
                 previews.append({"label": label, "url": url})
-                prompts[label] = row.settings["request"]["prompt"]
-                companion_context[label] = [item.name for item in row.stack if item.name != target and item.weight != 0]
-        shared_prompt = next(iter(prompts.values())) if len(set(prompts.values())) == 1 else None
-        return {
-            "images": previews,
-            "missing": missing,
-            "question": question,
-            "saved_answers": answers,
-            "shared_prompt": shared_prompt,
-            "different_prompts": prompts if shared_prompt is None else {},
-            "companions": companion_context,
-            "exploratory": test["exploratory"],
-            "commands": (
-                [command for _, _, command in commands]
-                or (existing_commands if len(existing_commands) == len(missing) else [])
-                if missing and not blocked
-                else []
-            ),
-            "blocked": blocked,
-            "prepare_count": len(missing) if label == "View missing images" else 0,
-            "engine": refine.engine_name(baseline.settings["backend"]),
-            "test_id": test["id"],
-            "can_explore": can_explore,
-        }
+            result.update(
+                pair=pair,
+                criterion=criterion,
+                images=previews,
+                prompt=base.settings["request"]["prompt"],
+                companions=[item.name for item in stack if item.weight != 0],
+            )
+        return result
 
     def open_case(position):
         with closing(review_connection(review_path)) as db, db:
@@ -1318,7 +1145,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 self.reply(400, error="Votes do not match this gallery or the answers are invalid.")
                 return
             try:
-                saved = refinement_action(action) if self.path == "/refine" else save_action(action)
+                saved = threshold_action(action) if self.path == "/refine" else save_action(action)
             except ValueError as exc:
                 self.reply(409, error=str(exc))
                 return

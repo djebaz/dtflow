@@ -7,66 +7,85 @@
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { color-scheme: dark; background: #17191e; color: #eceef2; font: 1rem system-ui; margin: 0 auto; padding: .5rem 1rem; height: 100dvh; max-width: 110rem; display: flex; flex-direction: column; gap: .5rem; }
+  body { color-scheme: dark; background: ${color.background}; color: ${color.text}; font: ${type.body} "${type.family}", system-ui, sans-serif; margin: 0 auto; padding: ${size.workspaceGutter}; height: 100dvh; max-width: 110rem; display: flex; flex-direction: column; gap: .5rem; }
   header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
   header { justify-content: space-between; }
   #save-location { overflow-wrap: anywhere; font-size: .9rem; }
-  h1, h2, h3 { font-size: 1.05rem; margin: 0; }
+  h1, h2, h3, h4 { margin: 0; color: ${color.title}; }
+  h1 { font-size: ${type.title}; font-weight: ${type.weightTitle}; }
+  h2 { font-size: ${type.analyticsHeading}; }
+  h3, h4 { font-size: ${type.section}; font-weight: ${type.weightEmphasis}; }
   p, pre { margin: 0; }
   main { flex: 1; min-height: 0; }
   .case { display: flex; flex-direction: column; height: 100%; gap: .5rem; }
   .context, .voting { flex: none; display: grid; gap: .35rem; }
   .context { overflow-wrap: anywhere; }
-  .question-context { flex: none; height: 3.75rem; padding: .25rem .5rem; background: #222630; border-radius: .35rem; display: flex; align-items: center; gap: .5rem; line-height: 1.25; overflow: auto; }
+  .question-context { flex: none; height: 3.75rem; padding: .25rem .5rem; background: ${color.surface}; border-radius: .35rem; display: flex; align-items: center; gap: .5rem; line-height: 1.25; overflow: auto; }
   .prompt-preview { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
   .question-context button { flex: none; }
-  .companion-label { flex: none; padding: .2rem .45rem; border: 1px solid #687995; border-radius: .3rem; background: #303b50; }
+  .companion-label { flex: none; padding: .2rem .45rem; border: 1px solid ${color.selectionBorder}; border-radius: .3rem; background: ${color.selection}; }
   .review { min-height: 8rem; align-content: start; }
   .answer-history { min-height: 2rem; display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .8rem; }
   .pending-answer { min-height: 1.25em; }
   .images { flex: 1 0 10rem; min-height: 10rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: .5rem; }
   .image { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
   .image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
-  button, textarea { font: inherit; }
-  button { padding: .25rem .4rem; }
+  button, textarea, select { font: inherit; border: 1px solid ${color.buttonBorder}; border-radius: ${size.inputRadius}; }
+  button { min-height: ${size.controlContent}; padding: 3px 8px; background: ${color.button}; color: ${color.buttonText}; }
+  textarea, select { background: ${color.input}; color: ${color.inputText}; padding: 4px 6px; }
+  pre, textarea { font-family: "${type.monoFamily}", monospace; }
   textarea { width: min(36rem, 100%); resize: none; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .answer-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
-  dialog { max-width: 95vw; max-height: 93dvh; overflow: auto; }
+  dialog { background: ${color.surface}; color: ${color.text}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; max-width: 95vw; max-height: 93dvh; overflow: auto; }
   dialog[data-panel] { width: min(68rem, 95vw); }
+  dialog::backdrop { background: color-mix(in srgb, ${color.background} 65%, transparent); }
   dialog button { position: sticky; top: 0; margin-bottom: .4rem; }
   dialog img { display: block; max-width: none; }
-  .error { color: #ffbaaa; }
-  :root { --surface: #222630; --line: #495264; --accent: #345b96; --focus: #c4d7ff; --muted: #c3ccdc; }
-  [role="tablist"] { gap: .25rem; border-bottom: 1px solid var(--line); }
-  [role="tab"] { padding: 7px 12px; font-weight: 600; color: var(--muted); background: var(--surface); border: 1px solid transparent; border-bottom-width: 2px; }
-  [role="tab"][aria-selected="true"] { color: #fff; background: var(--accent); border-bottom-color: var(--focus); }
-  button:not(:disabled):hover { filter: brightness(1.16); }
-  button:not(:disabled):active { filter: brightness(.9); }
-  button:disabled { filter: none; opacity: .65; }
-  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .error { color: ${color.error}; }
+  [role="tablist"] { gap: 2px; padding: 2px 2px 0; background: ${color.toolbar}; border-bottom: 1px solid ${color.tabBorder}; }
+  [role="tab"] { padding: 7px 12px; font-weight: ${type.weightEmphasis}; color: ${color.tabText}; background: ${color.surface}; border: 1px solid ${color.tabBorder}; border-radius: ${size.radiusSm} ${size.radiusSm} 0 0; }
+  [role="tab"][aria-selected="true"] { color: ${color.selectionText}; background: ${color.selection}; border-color: ${color.selectionBorder}; border-bottom-color: ${color.focus}; }
+  button:hover:not(:disabled) { background: ${color.buttonHover}; border-color: ${color.buttonBorderHover}; }
+  button:active:not(:disabled) { background: ${color.buttonPressed}; }
+  [role="tab"][aria-selected="true"]:hover:not(:disabled) { background: ${color.selectionHover}; }
+  button:disabled { color: ${color.disabled}; background: ${color.surface}; border-color: ${color.disabledBorder}; }
+  :focus-visible { outline: 2px solid ${color.focus}; outline-offset: 1px; }
   #results { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: .75rem; }
   #results-content, #result-cases { display: grid; gap: .5rem; }
   #target-results { display: grid; gap: .7rem; min-width: 0; }
-  .results-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .65rem; flex-wrap: wrap; border-top: 1px solid #465063; padding-top: .7rem; }
-  #results h2 { font-size: clamp(1.8rem, 3.2vw, 2.65rem); line-height: 1.1; }
-  #results-status { color: #c3ccdc; }
-  .target-result { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem 1rem; padding: .75rem; background: var(--surface); border: 1px solid var(--line); border-radius: .4rem; overflow-wrap: anywhere; min-width: 0; }
-  .target-result.supported { border-inline-start: 3px solid #9ab8e9; }
-  .target-result.compact { padding-block: .45rem; }
-  .card-name h3 { font-size: 1.125rem; line-height: 1.25; }
-  .card-context { font-size: .875rem; color: var(--muted); margin-top: .2rem; }
-  .weight-finding { font-size: 1.1rem; font-weight: 700; line-height: 1.25; }
-  .supported .weight-finding { font-size: 1.25rem; }
-  .compact .weight-finding { font-size: .95rem; font-weight: 500; }
-  .primary-action { justify-self: end; color: #f5f8ff; background: var(--accent); border: 1px solid #8eabe0; border-radius: .35rem; padding: .45rem .7rem; font-weight: 600; }
-  .target-result details { grid-column: 1 / -1; font-size: .875rem; }
-  .target-result summary { cursor: pointer; color: var(--muted); }
-  .variant-prompt { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .results-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: ${color.toolbar}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; }
+  #results-status, .card-context { color: ${color.secondary}; font-size: ${type.small}; }
+  .target-result { min-width: 0; background: ${color.surface}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; overflow-wrap: anywhere; }
+  .target-result > header { background: ${color.sectionHeader}; border-bottom: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius} ${size.panelRadius} 0 0; padding: 6px 12px; }
+  .card-body { padding: 8px 12px 12px; display: grid; gap: 6px; }
+  .card-verdict { font-weight: ${type.weightEmphasis}; }
+  .card-verdict.confirmed { color: ${color.selectionText}; font-size: ${type.analyticsMetric}; }
+  .primary-action { color: ${color.onAccent}; background: ${color.accent}; border-color: ${color.accentEdge}; font-weight: ${type.weightEmphasis}; }
+  .primary-action:hover:not(:disabled) { background: ${color.accentHover}; }
+  .primary-action:active:not(:disabled) { background: ${color.accentPressed}; }
+  .target-result details { border-top: 1px solid ${color.sectionBorder}; padding-top: 6px; font-size: ${type.small}; }
+  .target-result summary { cursor: pointer; color: ${color.secondary}; }
+  .weight-scales { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); align-items: center; gap: 4px 8px; }
+  .scale-label.effect, .axis.effect { --criterion: ${color.ratingQualitySplit}; }
+  .scale-label.prompt, .axis.prompt { --criterion: ${color.ratingFidelitySplit}; }
+  .scale-label { color: var(--criterion); }
+  .axis, .axis-labels { position: relative; margin-inline: 16px; }
+  .axis { min-height: calc(22px * var(--lanes)); }
+  .axis::before { content: ""; position: absolute; inset: auto 0 9px; border-top: 1px dashed ${color.borderStrong}; }
+  .axis-labels { min-height: 18px; }
+  .axis-tick, .weight-mark { position: absolute; transform: translateX(-50%); }
+  .axis-tick { top: 0; color: ${color.secondary}; font-size: ${type.small}; font-variant-numeric: tabular-nums; }
+  .weight-mark { bottom: calc(22px * var(--lane)); min-width: 18px; padding-inline: 3px; white-space: nowrap; font-size: ${type.small}; text-align: center; border: 1px solid ${color.borderStrong}; border-radius: ${size.radiusRound}; background: ${color.canvas}; color: ${color.secondary}; }
   @media (max-width: 36rem) {
-    .target-result { grid-template-columns: minmax(0, 1fr); }
-    .primary-action { justify-self: start; }
+    .weight-scales { grid-template-columns: minmax(0, 1fr); }
+    .axis-tick.optional { display: none; }
   }
+  .weight-mark.accepted { color: var(--criterion); border-color: var(--criterion); }
+  .weight-mark.rejected { color: ${color.error}; }
+  .weight-mark.uncertain { color: ${color.warning}; }
+  .weight-mark.sweet { outline: 1px solid ${color.focus}; outline-offset: 1px; background: ${color.selection}; }
+  .weight-mark:focus-visible { outline: 2px solid ${color.focus}; }
   #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
   #refinement { flex: 1; min-height: 0; }
   #refinement:not(.case) { overflow: auto; display: grid; align-content: start; gap: .55rem; }
@@ -76,7 +95,7 @@
   .table-scroll { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; }
   caption { text-align: left; font-weight: bold; }
-  th, td { padding: .3rem .5rem; text-align: left; vertical-align: top; border-bottom: 1px solid #495268; }
+  th, td { padding: .3rem .5rem; text-align: left; vertical-align: top; border-bottom: 1px solid ${color.border}; }
   td { overflow-wrap: anywhere; }
   @media (max-width: 48rem), (max-height: 34rem) {
     body { height: auto; }
@@ -336,331 +355,206 @@
     const version = ++followupVersion;
     resultsPanel.hidden = true;
     refinementPanel.hidden = false;
-    let working = false, testId, pendingRetry = null;
     const active = () => version === followupVersion && !refinementPanel.hidden;
-    let comparison;
-    function frame(title, vote = false, preserve = false) {
-      if (preserve) {
-        for (const child of [...refinementPanel.children]) {
-          if (child !== comparison.strip) child.remove();
-        }
-      } else {
-        comparison = null;
-        refinementPanel.replaceChildren();
-      }
-      refinementPanel.classList.toggle("case", vote);
+    function back(reason) {
+      leaveRefinement();
+      resultsPanel.hidden = false;
+      loadResults(item.target, reason);
+    }
+    function frame(voting) {
+      refinementPanel.replaceChildren();
+      refinementPanel.classList.toggle("case", voting);
       refinementShortcuts.clear();
       const header = add(refinementPanel, "header");
-      const heading = add(header, "h2", title);
+      const heading = add(header, "h2", "Refine weight · " + displayTarget(item.target));
       heading.id = "followup-heading";
       heading.tabIndex = -1;
       add(header, "button", "Back to Results").onclick = () => {
-        if (refinementSaving) return;
-        leaveRefinement();
-        resultsPanel.hidden = false;
-        loadResults(item.target);
+        if (!refinementSaving) back();
       };
-      const message = add(refinementPanel, "p");
-      message.id = "refinement-status";
-      message.setAttribute("role", "status");
-      const retryButton = add(header, "button", "Retry");
-      retryButton.hidden = true;
-      retryButton.onclick = () => pendingRetry?.();
-      return {heading, message, retryButton};
+      return heading;
     }
-    let view = frame("Refine weight · " + displayTarget(item.target));
-    if (!item.can_refine) {
-      view.heading.textContent = item.id ? "Original comparison unavailable" : "Original vote needed";
-      add(refinementPanel, "p", item.id
-        ? "The original saved comparison is no longer available. Choose another comparison."
-        : "Complete an original comparison before refining this LoRA.");
-      if (!item.id) add(refinementPanel, "button", "Back to Vote").onclick = () => switchTab(voteTab);
-      view.heading.focus();
-      return;
-    }
-
+    let heading = frame(false);
+    let status = add(refinementPanel, "p");
+    status.setAttribute("role", "status");
+    let working = false, retryPending = false;
     function render(result) {
-      if (result.finished) {
-        view = frame("No useful next test");
-        add(refinementPanel, "p", result.reason);
-        view.heading.focus();
+      if (!result.pair) {
+        back(result.reason);
         return;
       }
-      if (result.missing.length) {
-        view = frame(result.blocked ? "Command unavailable" : result.commands.length ? "Commands ready" : "Images needed");
-        if (result.blocked) {
-          const reason = result.blocked;
-          const blocker = result.missing.some(variant => variant.reference)
-            ? "A saved reference is missing. Restore the original, then refresh saved images."
-            : reason.includes("receipt")
-              ? "The original LoRA receipts cannot be verified. Choose another comparison."
-              : reason.includes("recorded engine") || reason.includes("backend")
-                ? "This engine has no supported command handoff. Choose another comparison."
-                : reason.includes("canonical DTFlow configs")
-                  ? "Relaunch the pilot with uv run to prepare commands."
-                  : "A command cannot safely reproduce this saved request here. Choose another comparison.";
-          add(refinementPanel, "p", result.engine + ": " + blocker);
-          const details = add(refinementPanel, "details");
-          add(details, "summary", "Technical details");
-          labeled(details, "Recorded engine", result.engine);
-          add(details, "p", result.blocked);
-        }
-        const list = add(refinementPanel, "ul");
-        for (const variant of result.missing) {
-          add(list, "li", (variant.reference ? "Missing reference: " : "Weight ") +
-            weightText(variant.weight) + (variant.weight === 0 ? " (explicit zero, not removal)" : "") +
-            (variant.reference ? ". Restore the original image." :
-              variant.weight === 0 ? ". Provides a numeric baseline without removing the target." :
-              ". Compares an intermediate weight while holding the recorded controls fixed."));
-        }
-        if (result.can_explore) {
-          add(refinementPanel, "p", "Saved examples are available at these weights, but their recorded controls differ.");
-          add(refinementPanel, "button", "Use existing images · exploratory").onclick = () => act("explore");
-        }
-        if (result.commands.length) {
-          add(refinementPanel, "p", "Run only if you intend to generate. Use PowerShell from the DTFlow checkout with the original DT+ account. One image per command; credits may be used.");
-          for (const command of result.commands) {
-            const row = add(refinementPanel, "div");
-            const textbox = add(row, "textarea");
-            textbox.value = command;
-            textbox.readOnly = true;
-            textbox.rows = 3;
-            textbox.setAttribute("aria-label", "PowerShell generation command");
-            const copy = add(row, "button", "Copy");
-            copy.onclick = async () => {
-              try {
-                await navigator.clipboard.writeText(command);
-                copy.textContent = "✓ Copied";
-                setTimeout(() => { copy.textContent = "Copy"; }, 1400);
-              } catch {
-                textbox.focus();
-                textbox.select();
-                view.message.textContent = "Copy was unavailable. The command is selected for manual copying.";
-              }
-            };
-          }
-        }
-        const missing = result.prepare_count;
-        if (missing) {
-          add(refinementPanel, "button", "Prepare " + missing + (missing === 1 ? " command" : " commands"))
-            .onclick = () => act("prepare");
-        }
-        if (!result.blocked || result.missing.some(variant => variant.reference)) {
-          add(refinementPanel, "button", "Refresh saved images").onclick = () => act("refresh");
-        }
-        view.heading.focus();
-        return;
-      }
-
-      const key = JSON.stringify(result.images);
-      const preserve = comparison?.key === key;
-      view = frame("Refine weight · " + displayTarget(item.target), true, preserve);
-      const fidelity = result.question === "prompt_fidelity";
-      const hasSharedPrompt = result.shared_prompt !== null;
-      view.message.textContent = result.exploratory
-        ? "Exploratory: recorded controls differ. These votes do not support a weight recommendation."
-        : "Blind comparison · weights hidden";
+      heading = frame(true);
+      status = add(refinementPanel, "p", "Controlled comparison · weights hidden");
+      status.setAttribute("role", "status");
+      const prompt = result.criterion === "prompt";
       const context = makeQuestionContext(refinementPanel);
-      if (preserve) {
-        for (const node of [...refinementPanel.children].slice(1)) {
-          refinementPanel.insertBefore(node, comparison.strip);
-        }
-      }
-      if (fidelity) {
-        if (hasSharedPrompt) showPrompt(context, result.shared_prompt);
-        else {
-          const notice = add(context, "p", "No shared effective prompt. This is not a controlled fidelity comparison.");
-          notice.className = "prompt-preview";
-          const prompts = Object.entries(result.different_prompts).map(([label, prompt]) =>
-            "Image " + label + ":\n" + (prompt || "(empty prompt)")).join("\n\n");
-          addPromptButton(context, "Full prompts", prompts);
-          const promptList = add(context, "div");
-          for (const [label, prompt] of Object.entries(result.different_prompts)) {
-            add(promptList, "p", "Image " + label + ": " + (prompt || "(empty prompt)")).className = "variant-prompt";
-          }
-          context.tabIndex = 0;
-        }
-      } else {
+      if (prompt) showPrompt(context, result.prompt);
+      else {
         context.tabIndex = 0;
-        add(context, "strong", "Target LoRA: " + displayTarget(item.target));
-        const entries = Object.entries(result.companions);
-        const same = new Set(entries.map(([, names]) => JSON.stringify(names))).size === 1;
-        if (same) {
-          const names = entries[0][1];
-          add(context, "span", names.length ? "Active companions:" : "No active companions");
-          for (const name of names) add(context, "strong", name).className = "companion-label";
-        } else {
-          for (const [label, names] of entries) {
-            add(context, "span", "Image " + label + " companions: " + (names.join(", ") || "none")).className = "companion-label";
-          }
-        }
+        add(context, "strong", "Target: " + displayTarget(item.target));
+        add(context, "span", result.companions.length ? "Active companions:" : "No active companions");
+        for (const name of result.companions) add(context, "span", displayTarget(name)).className = "companion-label";
       }
-      if (!preserve) {
-        const current = {key, loaded: 0, failed: false};
-        comparison = current;
-        current.strip = addImageStrip(refinementPanel, result.images, () => {
-          current.failed = true;
-          current.update?.();
-        }, () => {
-          current.loaded++;
-          current.update?.();
-        });
-      }
-      const current = comparison;
-      const ready = () => !current.failed && current.loaded === result.images.length;
-      const voting = add(refinementPanel, "footer");
-      voting.className = "voting review";
-      const prior = add(voting, "div");
-      prior.className = "answer-history";
-      const choices = imageChoices(result.images);
-      choices.push(fidelity ? noneFit : ["N", "none_useful", "None useful"]);
-      if (!fidelity && result.saved_answers.prompt_fidelity) {
-        const previous = result.saved_answers.prompt_fidelity;
-        const caption = [...choices, noneFit].find(([, choice]) => choice === previous)?.[2];
-        if (caption) add(prior, "span", "Prompt fidelity: " + caption);
-      }
-      const question = add(voting, "h3", fidelity
-        ? (hasSharedPrompt ? "Question 1: Which image best follows the prompt?"
-          : "Question 1: Which image best follows its own prompt?")
-        : "Question 2: Which image gives the most useful intended effect of the target LoRA?");
+      let loaded = 0, failed = false;
+      const buttons = [];
+      const ready = () => loaded === result.images.length && !failed && !working && !retryPending;
+      const sync = () => { for (const button of buttons) button.disabled = !ready(); };
+      addImageStrip(refinementPanel, result.images, () => {
+        if (!active()) return;
+        failed = true;
+        status.textContent = "An image could not load. Return to Results and reopen refinement.";
+        sync();
+      }, () => {
+        loaded++;
+        sync();
+      });
+      const footer = add(refinementPanel, "footer");
+      footer.className = "voting";
+      const question = add(footer, "h3", prompt ? "Which images follow the prompt well enough?"
+        : "Which images show enough of the intended target effect?");
       question.tabIndex = -1;
-      const options = add(voting, "div");
+      const options = add(footer, "div");
       options.className = "choices";
-      const pending = add(voting, "p");
-      pending.className = "pending-answer";
-      for (const [shortcut, choice, caption] of choices) {
+      for (const [key, choice, label] of [
+        ["A", "a", "A only"], ["B", "b", "B only"], ["T", "both", "Both"],
+        ["N", "neither", "Neither"], ["U", "uncertain", "Cannot tell"],
+      ]) {
         const answer = () => {
-          if (!ready() || working || pendingRetry) return;
-          pending.textContent = "Selected: " + caption + " (waiting for save)";
-          act("answer", {question: result.question, choice});
+          if (!ready()) return;
+          const save = () => act({kind: "answer", pair: result.pair, choice}, sync);
+          save();
         };
-        add(options, "button", shortcut + " — " + caption).onclick = answer;
-        refinementShortcuts.set(shortcut, answer);
+        const button = add(options, "button", key + " — " + label);
+        button.onclick = answer;
+        buttons.push(button);
+        refinementShortcuts.set(key, answer);
       }
-      current.update = () => {
-        if (!active() || comparison !== current) return;
-        for (const button of options.querySelectorAll("button")) button.disabled = !ready();
-        if (current.failed) {
-          view.message.textContent = "An image did not load. Refresh saved images before voting.";
-          view.retryButton.textContent = "Refresh saved images";
-          view.retryButton.onclick = () => { comparison = null; act("refresh"); };
-          view.retryButton.hidden = false;
-        }
-      };
-      current.update();
+      sync();
       question.focus({preventScroll: true});
     }
-
-    async function act(kind, fields = {}) {
+    async function act(fields, sync = () => {}) {
       if (working || !active()) return;
       working = true;
-      refinementSaving = kind === "answer" || kind === "next";
-      pendingRetry = null;
-      view.retryButton.hidden = true;
-      view.message.textContent = kind === "answer" ? "Saving answer…" : "Reading saved refinement…";
-      let operation = kind, payload = fields;
+      refinementSaving = fields.kind === "answer";
+      retryPending = false;
+      sync();
+      status.textContent = refinementSaving ? "Saving judgment…" : "Finding the next saved comparison…";
       try {
-        let result = await request("/refine", JSON.stringify({case_id: item.id, kind, test_id: testId, ...fields}));
-        if (!active()) return;
-        testId = result.test_id;
-        if (kind === "answer" && result.question === null) {
-          operation = "next";
-          payload = {automatic: true};
-          result = await request("/refine", JSON.stringify({case_id: item.id, kind: operation, test_id: testId}));
-          if (!active()) return;
-          testId = result.test_id;
+        const result = await request("/refine", JSON.stringify({case_id: item.id, ...fields}));
+        if (active()) {
+          working = false;
+          render(result);
         }
-        if (result.finished && (operation === "next" || fields.automatic)) {
-          leaveRefinement();
-          resultsPanel.hidden = false;
-          loadResults(item.target, result.reason);
-          return;
-        }
-        render(result);
       } catch (error) {
         if (active()) {
-          view.message.textContent = operation === "answer" ? "Save not confirmed."
-            : operation === "next" ? "Answers saved. The next comparison did not open."
-            : error.message;
-          view.retryButton.textContent = operation === "answer" ? "Retry save"
-            : operation === "next" ? "Retry next comparison" : "Retry";
-          view.retryButton.onclick = () => pendingRetry?.();
-          pendingRetry = () => act(operation, payload);
-          view.retryButton.hidden = false;
+          retryPending = true;
+          status.textContent = (refinementSaving ? "Save not confirmed. " : "") + error.message + " ";
+          const retry = add(status, "button", refinementSaving ? "Retry save" : "Retry");
+          retry.onclick = () => act(fields, sync);
+          retry.focus();
         }
       } finally {
         working = false;
         refinementSaving = false;
+        sync();
       }
     }
-    act("open");
+    heading.focus();
+    act({kind: "open"});
   }
 
-  function targetFinding(item) {
-    const refinement = item.refinement?.controlled ? item.refinement : null;
-    const discoveryWeight = role => item.blind && item.weights && Object.hasOwn(item.weights, role)
-      ? item.weights[role] ?? "Removed" : null;
-    const fidelity = refinement ? refinement.weights.prompt_fidelity : discoveryWeight(item.answers?.prompt_fidelity);
-    const effect = refinement ? refinement.weights.target_effect : discoveryWeight(item.answers?.other_loras);
-    const supported = refinement && typeof effect === "number" && effect === fidelity;
-    const effectLabel = refinement ? "Target LoRA effect" : "Companion effects";
-    const effectShort = refinement ? "target effect" : "companions";
-    const named = value => value === "Removed" ? "Removal" : String(value);
-    let verdict = "No weight recommendation yet";
-    let context = item.can_refine ? "" : "An original completed comparison is needed.";
-    if (supported) {
-      verdict = effect === 0 ? "The result without the target LoRA was preferred in this case" : "Try " + effect;
-      context = effect === 0 ? "Both questions picked explicit zero, not removal." : "Both questions picked this tested weight.";
-    } else if (fidelity !== null && effect !== null && fidelity !== effect) {
-      verdict = named(fidelity) + " for fidelity · " + named(effect) + " for " + effectShort;
-    } else if (fidelity !== null) {
-      verdict = named(fidelity) + " led on prompt fidelity";
-    } else if (effect !== null) {
-      verdict = named(effect) + " led on " + effectShort;
+  const thresholdLabels = {effect: "Useful target LoRA effect", prompt: "Good enough prompt match"};
+  const gradeSymbol = {accepted: "✓", rejected: "×", uncertain: "?", untested: "○", "not applicable": "–"};
+  const sweet = point => point.weight > 0 && point.effect === "accepted" && point.prompt === "accepted";
+
+  function placeOnAxis(node, weight, min, max) {
+    node.style.left = (100 * (weight - min) / (max - min)) + "%";
+  }
+
+  function ruler(grid, points, criterion, min, max) {
+    add(grid, "h4", thresholdLabels[criterion]).className = "scale-label " + criterion;
+    const axis = add(grid, "div");
+    axis.className = "axis " + criterion;
+    axis.setAttribute("role", "group");
+    axis.setAttribute("aria-label", thresholdLabels[criterion]);
+    // Stagger close observations vertically rather than implying a continuous band.
+    const lanes = [];
+    for (const point of points.filter(point => point.weight !== null)) {
+      const grade = point[criterion];
+      const position = (point.weight - min) / (max - min);
+      let lane = lanes.findIndex(previous => position - previous >= .15);
+      if (lane < 0) lane = lanes.length;
+      lanes[lane] = position;
+      const marker = add(axis, "span", gradeSymbol[grade] + " " + point.weight);
+      marker.className = "weight-mark " + grade.replaceAll(" ", "-") + (sweet(point) ? " sweet" : "");
+      marker.tabIndex = 0;
+      marker.title = point.weight + " · " + grade + (sweet(point) ? " · Sweet spot" : "");
+      marker.setAttribute("aria-label", marker.title);
+      marker.style.setProperty("--lane", lane);
+      placeOnAxis(marker, point.weight, min, max);
     }
-    const partial = fidelity !== null || effect !== null;
-    if (partial && !refinement) context = "Target effect not rated in discovery.";
-    if (item.refinement && !item.refinement.controlled) context = "Exploratory votes do not support a recommendation.";
-    return {fidelity, effect, effectLabel, verdict, context, rank: supported ? 0 : partial ? 1 : 2};
+    axis.style.setProperty("--lanes", Math.max(1, lanes.length));
   }
 
   function showTargets(targets) {
     targetResults.replaceChildren();
-    if (!targets.length) add(targetResults, "p", "No targets found in this pass.");
-    const cards = targets.map(item => ({item, ...targetFinding(item)}));
-    cards.sort((a, b) => a.rank - b.rank || a.item.target.localeCompare(b.item.target));
-    for (const {item, verdict, context, rank} of cards) {
+    if (!targets.length) add(targetResults, "p", "No comparable saved LoRA stacks in this gallery.");
+    const rank = item => item.points.some(sweet) ? 0
+      : item.points.some(point => ["accepted", "rejected"].includes(point.prompt) ||
+        ["accepted", "rejected"].includes(point.effect)) ? 1 : 2;
+    for (const item of [...targets].sort((a, b) => rank(a) - rank(b) || a.target.localeCompare(b.target))) {
       const card = add(targetResults, "article");
-      card.className = "target-result" + (rank === 0 ? " supported" : rank === 2 ? " compact" : "");
+      card.className = "target-result";
       card.dataset.target = item.target;
+      const header = add(card, "header");
       const name = displayTarget(item.target);
-      const identity = add(card, "div");
-      identity.className = "card-name";
-      add(identity, "h3", name);
-      add(identity, "p", verdict).className = "weight-finding";
-      const names = item.stack?.filter(([, weight]) => weight !== 0).map(([name]) => displayTarget(name));
-      if (names?.length) add(identity, "p", "With " + names.join(", ")).className = "card-context";
-      if (context) add(identity, "p", context).className = "card-context";
-      const actionText = item.action ?? "View blocker";
-      const action = add(card, "button", actionText);
-      if (/^(Vote|Resume)/.test(actionText)) action.className = "primary-action";
-      action.setAttribute("aria-label", actionText + ": " + name);
+      add(header, "h3", name);
+      const action = add(header, "button", "Refine weight");
+      action.className = "primary-action";
+      action.setAttribute("aria-label", "Refine weight: " + name);
       action.onclick = () => openFollowup(item);
-      const details = add(card, "details");
+      const body = add(card, "div");
+      body.className = "card-body";
+      const names = item.stack.filter(([, weight]) => weight !== 0).map(([name]) => displayTarget(name));
+      add(body, "p", displayTarget(item.model) + " · " + (names.length ? "With " + names.join(", ") : "No active companions")).className = "card-context";
+      const confirmed = item.points.filter(sweet).map(point => point.weight);
+      const verdict = add(body, "p", confirmed.length ? "Sweet spot · " + confirmed.join(", ") : "Sweet spot not established yet.");
+      verdict.className = "card-verdict" + (confirmed.length ? " confirmed" : "");
+      const weights = item.points.filter(point => point.weight !== null).map(point => point.weight);
+      const min = Math.min(0, ...weights), max = Math.max(1.5, ...weights);
+      const grid = add(body, "div");
+      grid.className = "weight-scales";
+      grid.setAttribute("role", "group");
+      grid.setAttribute("aria-label", "Two criteria on a common target weight axis");
+      add(grid, "span", "Target weight").className = "card-context";
+      const ticks = add(grid, "div");
+      ticks.className = "axis-labels";
+      const interior = [0, .25, .5, .75, 1, 1.25, 1.5].filter(
+        weight => weight - min > (max - min) * .045 && max - weight > (max - min) * .045
+      );
+      for (const weight of [min, ...interior, max]) {
+        const tick = add(ticks, "span", String(weight));
+        tick.className = "axis-tick" + ([min, max, .5, 1].includes(weight) ? "" : " optional");
+        placeOnAxis(tick, weight, min, max);
+      }
+      ruler(grid, item.points, "effect", min, max);
+      ruler(grid, item.points, "prompt", min, max);
+      const removed = item.points.find(point => point.weight === null);
+      if (removed) add(body, "p", "Removed (not zero) · Prompt: " + removed.prompt +
+        " · Target effect: not applicable").className = "card-context";
+      if (confirmed.length) add(body, "p", "Only the marked weights passed both. Gaps are not inferred.").className = "card-context";
+      add(body, "p", "✓ Accepted · × Rejected · ? Uncertain or conflicting · ○ Untested · – Not applicable").className = "card-context";
+      const details = add(body, "details");
       add(details, "summary", "Details");
       labeled(details, "LoRA identifier", item.target);
-      if (item.id) {
-        labeled(details, "Case ID", item.id);
-        labeled(details, "Discovery sample", item.blind ? "Both answers saved before reveal" : "Other completed case");
-        labeled(details, "Companion stack", item.stack ? stackText(item.stack) || "None" : "Unknown");
-        labeled(details, "Discovery weights", Object.values(item.weights).map(weightText).join(" / "));
-        if (item.settings) {
-          const settings = item.settings;
-          labeled(details, "Recorded settings", settings.engine + " · " + settings.model_id + " · seed " +
-            settings.seed + " · " + settings.width_px + " × " + settings.height_px + " · " + settings.sampler_id);
-        }
-        labeled(details, "Completed refinements", String(item.refinement_count ?? 0));
+      labeled(details, "Case ID", item.id);
+      labeled(details, "Companion stack", stackText(item.stack) || "None");
+      for (const point of item.points) {
+        labeled(details, weightText(point.weight), thresholdLabels.effect + ": " + point.effect +
+          " · " + thresholdLabels.prompt + ": " + point.prompt);
       }
+      labeled(details, "Recorded settings", JSON.stringify(item.settings));
+      labeled(details, "Saved threshold judgments", JSON.stringify(item.judgments));
     }
   }
 
@@ -709,12 +603,12 @@
       targetResults.hidden = resultsDetails.hidden = false;
       if (typeof focusTarget === "string") {
         const card = [...targetResults.children].find(node => node.dataset.target === focusTarget);
-        if (card && reason) add(card.querySelector(".card-verdict"), "p", reason).className = "card-context";
+        if (card && reason) add(card.querySelector(".card-body"), "p", reason).className = "card-context";
         card?.querySelector("button")?.focus();
       }
       resultsStatus.textContent = "Current " + (result.fresh ? "fresh (-r)" : "ordinary") + " review pass (" +
         result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded." +
-        (reason ? " Refinement saved. " + reason : "");
+        (reason ? " " + reason : "");
     } catch (error) {
       if (version === resultsVersion) resultsStatus.textContent = error.message;
     }
