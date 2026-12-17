@@ -40,6 +40,13 @@
   [role="tab"][aria-selected="true"] { border-color: #9ab4eb; background: #303b50; }
   #results { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: .75rem; }
   #results-content, #result-cases { display: grid; gap: .5rem; }
+  #target-results { display: grid; gap: .75rem; }
+  .target-result { display: grid; gap: .35rem; padding: .65rem; background: #222630; overflow-wrap: anywhere; }
+  #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
+  #followup-content { display: grid; gap: .5rem; }
+  .followup-images { display: flex; flex-wrap: wrap; gap: .5rem; }
+  .followup-images figure { flex: 1 1 14rem; min-width: 0; margin: 0; }
+  .followup-images img { width: 100%; max-height: 55vh; object-fit: contain; }
   .results-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
   .results-controls select { font: inherit; max-width: min(25rem, 75vw); }
   .table-scroll { overflow-x: auto; }
@@ -75,16 +82,20 @@
     <button id="refresh-results" type="button">Refresh</button>
   </div>
   <p id="results-status" role="status"></p>
-  <div id="results-content"></div>
-  <section id="result-cases" aria-labelledby="result-cases-heading" hidden>
-    <h3 id="result-cases-heading">Completed cases · disagreements first</h3>
-    <div class="results-controls">
-      <label>Target LoRA <select id="target-filter"></select></label>
-      <label>Active companions <select id="companion-filter"></select></label>
-    </div>
-    <div id="case-results"></div>
-    <div><button id="more-results" type="button" hidden>Show more cases</button></div>
-  </section>
+  <div id="target-results"></div>
+  <details id="results-details" hidden>
+    <summary>Details</summary>
+    <div id="results-content"></div>
+    <section id="result-cases" aria-labelledby="result-cases-heading" hidden>
+      <h3 id="result-cases-heading">Completed cases · disagreements first</h3>
+      <div class="results-controls">
+        <label>Target LoRA <select id="target-filter"></select></label>
+        <label>Active companions <select id="companion-filter"></select></label>
+      </div>
+      <div id="case-results"></div>
+      <div><button id="more-results" type="button" hidden>Show more cases</button></div>
+    </section>
+  </details>
 </section>
 <dialog id="image-dialog" aria-label="Full-size image inspection">
   <button type="button" autofocus>Close full-size image</button>
@@ -97,6 +108,11 @@
 <dialog id="settings-dialog" data-panel aria-label="Revealed weights and settings">
   <button type="button" autofocus>Close settings</button>
   <pre></pre>
+</dialog>
+<dialog id="followup-dialog" data-panel aria-labelledby="followup-heading">
+  <button type="button" autofocus>Close follow-up</button>
+  <h2 id="followup-heading"></h2>
+  <div id="followup-content"></div>
 </dialog>
 <script type="application/json" id="cases"><!-- CASE_DATA --></script>
 <script>
@@ -126,6 +142,11 @@
   const refreshResults = document.querySelector("#refresh-results");
   const resultsStatus = document.querySelector("#results-status");
   const resultsContent = document.querySelector("#results-content");
+  const targetResults = document.querySelector("#target-results");
+  const resultsDetails = document.querySelector("#results-details");
+  const followupDialog = document.querySelector("#followup-dialog");
+  const followupHeading = document.querySelector("#followup-heading");
+  const followupContent = document.querySelector("#followup-content");
   const resultCases = document.querySelector("#result-cases");
   const targetFilter = document.querySelector("#target-filter");
   const companionFilter = document.querySelector("#companion-filter");
@@ -142,14 +163,14 @@
     removed: "Removed", tie: "Tie", none_fit: "None fit", none_visible: "None visible",
     cannot_tell: "Cannot tell", skip: "Skip",
   };
-  let voteFocus, voteScroll, resultsVersion = 0, completedCases = [], caseLimit = 20;
+  let voteFocus, voteScroll, resultsVersion = 0, followupVersion = 0, completedCases = [], caseLimit = 20;
   function add(parent, tag, text) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
     parent.append(node);
     return node;
   }
-  for (const panel of [dialog, promptDialog, settingsDialog]) {
+  for (const panel of [dialog, promptDialog, settingsDialog, followupDialog]) {
     panel.querySelector("button").onclick = () => panel.close();
   }
   retry.onclick = () => pendingRetry?.();
@@ -215,11 +236,112 @@
     moreResults.hidden = caseLimit >= cases.length;
   }
 
+  const weightText = value => value === null ? "removed" : String(value);
+  const stackText = stack => stack.map(([name, weight]) => name + " @ " + weightText(weight)).join(" → ");
+
+  function labeled(parent, label, content) {
+    const line = add(parent, "p");
+    add(line, "strong", label + " ");
+    line.append(content);
+  }
+
+  function openFollowup(item) {
+    const version = ++followupVersion;
+    followupContent.replaceChildren();
+    followupHeading.textContent = item.target + " · case " + item.id;
+    followupDialog.showModal();
+    followupDialog.scrollTop = 0;
+    if (item.step === "prepare") {
+      const settings = item.proposed_settings;
+      add(followupContent, "p", "Proposed test · one image · no cost estimate available from this pilot.");
+      labeled(followupContent, "Change only:", "target weight to " + weightText(item.proposed_weight) + ".");
+      labeled(followupContent, "Ordered LoRA stack:", stackText(settings.stack));
+      labeled(followupContent, "Hold fixed:", settings.backend + " · " + settings.model_id + " · seed " +
+        settings.seed + " · " + settings.width_px + " × " + settings.height_px + " · " +
+        settings.steps + " steps · guidance " + settings.guidance + " · " + settings.sampler_id +
+        ". Keep the original prompts, companion weights, asset versions and all other generation controls.");
+      add(followupContent, "p", "No draft was created. The pilot has no supported handoff that can restore these recorded controls and prepared-asset bindings in an editable DTFlow draft.");
+      add(followupContent, "p", "In DTFlow Images, use settings from a matching original with the target still present. Verify the original backend, prompts, seed, asset versions and controls, change only the target weight, and use Queues → Use Generate settings. Set the plan to one image with the same seed. Leave it unsubmitted.");
+      return;
+    }
+    const message = add(followupContent, "p", "Opening completed images…");
+    message.setAttribute("role", "status");
+    request("/results/review/" + item.id).then(result => {
+      if (version !== followupVersion || !followupDialog.open) return;
+      message.textContent = "Disclosed review only. No vote is recorded and these images are not a new blind case.";
+      const strip = add(followupContent, "div");
+      strip.className = "followup-images";
+      for (const variant of result.images) {
+        const figure = add(strip, "figure");
+        const picks = [];
+        if (result.answers.prompt_fidelity === variant.label) picks.push("Fidelity pick");
+        if (result.answers.other_loras === variant.label) picks.push("Companion-effects pick");
+        const caption = [variant.label, weightText(variant.weight), variant.context, ...picks].join(" · ");
+        const image = add(figure, "img");
+        image.alt = caption;
+        image.onerror = () => add(figure, "p", "Image unavailable.").classList.add("error");
+        image.src = variant.url;
+        add(figure, "figcaption", caption);
+        if (variant.stack) labeled(figure, "Ordered LoRA stack:", stackText(variant.stack));
+      }
+    }).catch(error => {
+      if (version === followupVersion && followupDialog.open) message.textContent = error.message;
+    });
+  }
+
+  function showTargets(targets) {
+    targetResults.replaceChildren();
+    if (!targets.length) add(targetResults, "p", "No completed targets in this pass yet.");
+    for (const item of targets) {
+      const card = add(targetResults, "article");
+      card.className = "target-result";
+      add(card, "h3", item.target);
+      const describe = role => Object.hasOwn(item.weights, role)
+        ? (role === "removed" ? "target removed" : "weight " + weightText(item.weights[role]))
+        : resultLabels[role];
+      const picks = [item.answers.prompt_fidelity, item.answers.other_loras];
+      const tested = Object.values(item.weights).map(weightText).join(" / ");
+      const stack = item.stack === null ? "not recoverable" : stackText(item.stack) || "none";
+      labeled(card, "What we know:", "Case " + item.id + " · tested " + tested + " · companions: " + stack +
+        ". " + (item.blind ? "Before reveal" : "Other completed") + " — fidelity: " + describe(picks[0]) +
+        "; companion effects: " + describe(picks[1]) + ".");
+      if (!item.step) {
+        let unresolved = "No directional trade-off established by two different image picks before reveal.";
+        if (item.blind && item.comparison === "different_image") {
+          unresolved = item.stack === null ? "The picks differ, but the original controls and stack could not be verified."
+            : "The picks differ, but no companions were active in this case.";
+        }
+        labeled(card, "What's unresolved:", unresolved);
+        labeled(card, "What to do next:", "No test suggested.");
+        continue;
+      }
+      const weight = weightText(item.proposed_weight);
+      const unresolved = {
+        tested: "Weight " + weight + " was tested, but the votes don't tell us whether it was an acceptable compromise.",
+        removal: "The votes don't establish an acceptable compromise. Removal isn't a numeric weight.",
+        no_editable_midpoint: "The votes don't establish a compromise, and no editable midpoint is available.",
+        matching: "The saved votes don't establish whether weight " + weight + " is an acceptable compromise.",
+        exploratory: "Weight " + weight + " hasn't been tested under these recorded controls.",
+        prepare: "No existing image at an intermediate weight was found under these recorded controls.",
+      };
+      labeled(card, "What's unresolved:", unresolved[item.step]);
+      const next = {
+        tested: "Inspect the tested intermediate alongside the two picks.",
+        removal: "Inspect the original comparison; don't interpolate from removal.",
+        no_editable_midpoint: "Inspect the original comparison.",
+        matching: "Review the existing weight " + weight + " image with matching recorded controls.",
+        exploratory: "Inspect the weight " + weight + " example for ideas only; its different controls cannot resolve this case.",
+        prepare: "Inspect the proposed settings for one image at weight " + weight + " with the original controls held fixed.",
+      };
+      labeled(card, "What to do next:", next[item.step]);
+      const action = add(add(card, "div"), "button", item.step === "prepare" ? "Prepare test" : "Review existing images");
+      action.onclick = () => openFollowup(item);
+    }
+  }
+
   function showResults(result) {
     const {coverage, agreement} = result;
     resultsContent.replaceChildren();
-    add(resultsContent, "p", "Scope: current " + (result.fresh ? "fresh (-r)" : "ordinary") +
-      " review pass (" + result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded.");
     add(resultsContent, "p", "Completed before reveal: " + coverage.blind +
       " · Other completed: " + coverage.other_completed + " · Partial (one answer): " + coverage.partial +
       " · Opened without an answer: " + coverage.opened_only +
@@ -248,18 +370,20 @@
     updateFilter(companionFilter, companions.sort((a, b) => (a ?? Infinity) - (b ?? Infinity)).map(companionText));
     showCompleted(true);
     resultCases.hidden = false;
+    showTargets(result.targets);
   }
 
   async function loadResults() {
     const version = ++resultsVersion;
     resultsStatus.textContent = "Reading saved votes…";
-    resultsContent.hidden = resultCases.hidden = true;
+    targetResults.hidden = resultsDetails.hidden = true;
     try {
       const result = await request("/results");
       if (version !== resultsVersion) return;
       showResults(result);
-      resultsContent.hidden = false;
-      resultsStatus.textContent = "Saved results updated.";
+      targetResults.hidden = resultsDetails.hidden = false;
+      resultsStatus.textContent = "Current " + (result.fresh ? "fresh (-r)" : "ordinary") + " review pass (" +
+        result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded.";
     } catch (error) {
       if (version === resultsVersion) resultsStatus.textContent = error.message;
     }

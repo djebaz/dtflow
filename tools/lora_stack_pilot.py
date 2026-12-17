@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -24,9 +24,9 @@ import uuid
 import webbrowser
 
 if __package__:
-    from .lora_stack_results import summarize_votes
+    from .lora_stack_results import QUESTIONS, Followups, summarize_votes
 else:
-    from lora_stack_results import summarize_votes
+    from lora_stack_results import QUESTIONS, Followups, summarize_votes
 
 
 FIELD_MAP = {
@@ -715,10 +715,40 @@ def open_gallery_browser(url):
     print("Could not open the default browser. Open the printed gallery URL manually.", flush=True)
 
 
-def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser, fresh=False):
+def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser, fresh=False, rows=()):
     images = {}
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
+    by_output = {row.identity: row for row in rows}
+    catalog = Followups(rows, {case[0] for case in cases.values()})
+
+    def joined_case(identity, record):
+        target = record["target_lora"]
+        labels = record["display_to_output"]
+        if set(labels) not in ({"A", "B"}, {"A", "B", "C"}):
+            return None
+        output_ids = {item["output_id"] for item in labels.values()}
+        if len(output_ids) != len(labels) or stable_case_id(target, output_ids) != identity:
+            return None
+        variants = []
+        for item in labels.values():
+            row, weight = by_output.get(item["output_id"]), item["target_weight"]
+            if row is None or item["target_removed"] != (weight is None):
+                return None
+            variants.append((weight, row))
+        variants.sort(key=lambda variant: (variant[0] is not None, variant[0]), reverse=True)
+        weight, base = variants[0]
+        index = next((i for i, item in enumerate(base.stack) if item.name == target), None)
+        if index is None or weight is None or weight <= 0:
+            return None
+        for weight, row in variants:
+            target_entry = () if weight is None else (replace(base.stack[index], weight=weight),)
+            if row.key != base.key or row.stack != base.stack[:index] + target_entry + base.stack[index + 1 :]:
+                return None
+        return target, variants
+
+    def stack_settings(row, target, weight):
+        return [[item.name, weight if item.name == target else item.weight] for item in row.stack]
 
     def companion_count(identity, record):
         case = cases.get(identity)
@@ -735,8 +765,73 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
 
     def results():
         with closing(review_connection(review_path, read_only=True)) as db:
+            db.execute("BEGIN")
             summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
-        return {**summary, "pass_id": session[:8], "fresh": fresh}
+            records = dict(db.execute("SELECT case_id, data FROM votes WHERE session=? AND complete=1", (session,)))
+        targets = {}
+        for entry in sorted(summary["completed"], key=lambda item: not item["blind"]):
+            target = entry["target"]
+            directional = entry["blind"] and entry["comparison"] == "different_image"
+            previous = targets.get(target)
+            if previous and (previous["step"] is not None or not directional):
+                continue
+            case = joined_case(entry["id"], json.loads(records[entry["id"]]))
+            base = case[1][0][1] if case else None
+            stack = [[lora.name, lora.weight] for lora in base.stack if lora.name != target] if base else None
+            item = {**entry, "step": None, "stack": stack}
+            if directional and stack and any(weight != 0 for _, weight in stack):
+                fidelity, companions = (entry["weights"][entry["answers"][q]] for q in QUESTIONS)
+                step, weight, _ = catalog.plan(case, fidelity, companions)
+                item.update(step=step, proposed_weight=weight)
+                if step == "prepare":
+                    request = base.settings["request"]
+                    fields = ("model_id", "seed", "width_px", "height_px", "steps", "guidance", "sampler_id")
+                    item["proposed_settings"] = {
+                        **{key: request[key] for key in fields},
+                        "backend": base.settings["backend"],
+                        "stack": stack_settings(base, target, weight),
+                    }
+            if previous is None or item["step"] is not None:
+                targets[target] = item
+        return {**summary, "targets": [targets[key] for key in sorted(targets)], "pass_id": session[:8], "fresh": fresh}
+
+    def review_completed(identity):
+        with closing(review_connection(review_path, read_only=True)) as db:
+            saved = stored_record(db, session, identity)
+        if saved is None or not saved[2]:
+            return None
+        record = saved[0]
+        labels, answers = record["display_to_output"], record["answers"]
+        if any(answers[q]["choice"] is None for q in QUESTIONS):
+            return None
+        case = joined_case(identity, record)
+        if case is None:
+            return None
+
+        def image_view(row, label, weight, context):
+            key = hashlib.sha256(row.identity.encode("utf-8")).hexdigest()[:20]
+            url = f"/results-images/{identity}/{key}.png"
+            images[url] = row.image
+            return {"label": label, "weight": weight, "context": context, "url": url}
+
+        variants = [
+            image_view(by_output[item["output_id"]], label, item["target_weight"], "Original comparison")
+            for label, item in sorted(labels.items())
+        ]
+        picks = [answers[q]["choice"] for q in QUESTIONS]
+        if all(answers[q]["revealed_before_vote"] is False for q in QUESTIONS) and (
+            all(pick in labels for pick in picks) and picks[0] != picks[1]
+        ):
+            step, weight, extra = catalog.plan(case, *(labels[pick]["target_weight"] for pick in picks))
+            if extra is not None:
+                context = (
+                    "Matching recorded controls" if step == "matching" else "Exploratory · different recorded controls"
+                )
+                variant = image_view(extra, "Existing variant", weight, context)
+                if step == "exploratory":
+                    variant["stack"] = stack_settings(extra, case[0], weight)
+                variants.append(variant)
+        return {"id": identity, "images": variants, "answers": {q: answers[q]["choice"] for q in QUESTIONS}}
 
     def open_case(position):
         with closing(review_connection(review_path)) as db, db:
@@ -859,15 +954,18 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             elif self.path in ("/", "/index.html"):
                 self.start_response(200, "text/html; charset=utf-8", len(html))
                 self.wfile.write(html)
-            elif self.path == "/results":
+            elif (route := re.fullmatch(r"/results(?:/review/([a-f0-9]{20}))?", self.path)) is not None:
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
                     return
                 try:
-                    summary = results()
+                    summary = results() if route[1] is None else review_completed(route[1])
                 except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
                 else:
+                    if summary is None:
+                        self.reply(404, error="The completed original comparison is not available in this gallery.")
+                        return
                     self.reply(200, **summary)
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
                 if not self.valid_token():
@@ -1048,7 +1146,15 @@ def main():
             flush=True,
         )
         serve_gallery(
-            review_path, session, queue, unique, html, token, open_browser=not args.no_open, fresh=args.ignore_history
+            review_path,
+            session,
+            queue,
+            unique,
+            html,
+            token,
+            open_browser=not args.no_open,
+            fresh=args.ignore_history,
+            rows=rows,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)

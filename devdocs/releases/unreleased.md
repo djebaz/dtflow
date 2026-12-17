@@ -6,7 +6,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- The private LoRA stack pilot has a read-only Results tab for the current review pass, with saved vote counts, agreement and filterable completed cases.
+- The private LoRA stack pilot has a read-only Results tab for the current review pass. See one case-specific follow-up per target, review existing images with disclosed weights, or inspect a one-image test proposal without submitting work. Expand Details for vote counts, agreement and filterable completed cases.
 
 - Browse Civitai cards offer read-only LoRA Details before and after download. Example thumbnails sit beside their own prompts and settings, with expandable prompt previews and full settings values on hover, and photos without settings share a compact grid. Details can fill in missing settings from Civitai when you open it or switch versions, without downloading the LoRA or changing your download selection (#677, iteration 2).
 
