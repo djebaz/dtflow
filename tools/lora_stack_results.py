@@ -77,19 +77,12 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
                 "size": len(images),
                 "options": options,
                 "cases": 0,
-                "none_visible_available": 0,
-                "none_visible_unknown": 0,
                 "answers": {question: Counter() for question in QUESTIONS},
             },
         )
         group["cases"] += 1
         for question, pick in picks.items():
             group["answers"][question][pick] += 1
-        if companions or picks["other_loras"] == "none_visible":
-            # A saved None visible answer also proves that the option was offered.
-            group["none_visible_available"] += 1
-        elif companions is None:
-            group["none_visible_unknown"] += 1
 
     completed.sort(
         key=lambda case: (

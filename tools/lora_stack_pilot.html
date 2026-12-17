@@ -228,20 +228,15 @@
     add(resultsContent, "p", "Within-case agreement (before reveal): " + agreement.same_image + " same image / " +
       agreement.different_image + " different, out of " + both + " cases with two image choices. " +
       agreement.without_two_images + " without two image choices. Ties are not assigned to images.");
-    add(resultsContent, "p", "Answer counts use completed cases with both answers cast before reveal. Each denominator counts cases known to offer that choice. Skip is an explicit answer.");
+    add(resultsContent, "p", "Answer counts use completed cases with both answers cast before reveal. Skip is an explicit answer. None visible shows only saved votes because historical option availability was not recorded.");
     if (!result.option_groups.length) add(resultsContent, "p", "No completed cases with both answers cast before reveal yet.");
     for (const group of result.option_groups) {
       const rows = [...group.options, "tie", "none_fit", "none_visible", "cannot_tell", "skip"].map(choice => {
-        const unknown = choice === "none_visible" ? group.none_visible_unknown : 0;
-        const available = choice === "none_visible" ? group.none_visible_available : group.cases;
-        const format = (question, offered) => {
-          if (!offered) return "—";
-          const count = group.answers[question][choice] ?? 0;
-          return (available ? count + " / " + available : unknown ? "Unknown (" + unknown + " cases)" : "—") +
-            (unknown && available ? " (+" + unknown + " unknown)" : "");
-        };
-        return [resultLabels[choice], format("prompt_fidelity", choice !== "none_visible"),
-          format("other_loras", choice !== "none_fit")];
+        const fidelity = group.answers.prompt_fidelity[choice] ?? 0;
+        const companions = group.answers.other_loras[choice] ?? 0;
+        if (choice === "none_visible") return [resultLabels[choice], "—", String(companions)];
+        return [resultLabels[choice], fidelity + " / " + group.cases,
+          choice === "none_fit" ? "—" : companions + " / " + group.cases];
       });
       table(resultsContent, (group.size === 2 ? "Pair" : "Triplet") + " · " +
         group.options.map(role => resultLabels[role]).join(" / ") + " (" + group.cases + " cases)",
