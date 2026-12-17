@@ -1365,7 +1365,8 @@ class GalleryTab(QObject):
             item.setData(CARD_ROLE, card)
             choice = "Download directly" if len(card.options) == 1 else "Choose download versions"
             item.setData(
-                Qt.ItemDataRole.AccessibleTextRole, f"{card.tooltip()}. {choice}. Shift+F10 for Details and Civitai links."
+                Qt.ItemDataRole.AccessibleTextRole,
+                f"{card.tooltip()}. {choice}. Shift+F10 for Details and Civitai links.",
             )
             item.setToolTip(card.tooltip())
         self._fit()

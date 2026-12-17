@@ -402,8 +402,10 @@ def details_sections(
 
     for observation in providers:
         title = (
-            "Civitai" if observation.get("provider") == "civitai" else "Provider"
-        ) if len(providers) == 1 else _provider_title(observation)
+            ("Civitai" if observation.get("provider") == "civitai" else "Provider")
+            if len(providers) == 1
+            else _provider_title(observation)
+        )
         details = observation.get("details", {})
         version = details.get("version", {})
         file = details.get("file", {})
@@ -425,7 +427,9 @@ def details_sections(
         )
         append(f"Training · {title}", _fact_rows(version.get("trainingDetails", {})), icon="settings")
         for scope, metrics in observation.get("statistics", {}).items():
-            scope_label = {"model": "Model", "version": "Selected version"}.get(scope, scope.replace("version:", "Version "))
+            scope_label = {"model": "Model", "version": "Selected version"}.get(
+                scope, scope.replace("version:", "Version ")
+            )
             append(
                 f"{scope_label} statistics · {title}",
                 (
@@ -455,7 +459,9 @@ def details_sections(
                     file_name = _value(related_file.get("name"))
                     file_id = _value(related_file.get("id"))
                     if file_name or file_id:
-                        values.append(" · ".join(part for part in (file_name, f"ID: {file_id}" if file_id else "") if part))
+                        values.append(
+                            " · ".join(part for part in (file_name, f"ID: {file_id}" if file_id else "") if part)
+                        )
                 rows.append((name, "\n".join(part for part in values if part)))
             append(f"{label} · {title}", rows, icon="layers", kind="inventory")
         append(f"License · {title}", _fact_rows(observation.get("license", {})), icon="shield-check")
