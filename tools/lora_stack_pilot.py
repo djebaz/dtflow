@@ -952,7 +952,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         # Older text-to-image records omit these optional fields. The CLI
         # materializes their None defaults; non-null values still must match.
         request = dict(output.settings["request"])
-        for field in ("advanced", "num_frames", "start_image", "start_image_sha256"):
+        for field in ("advanced", "num_frames", "pose_control", "start_image", "start_image_sha256"):
             if request.get(field) is None:
                 request.pop(field, None)
         return {**output.settings, "request": request}
