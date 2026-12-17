@@ -819,35 +819,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             item["can_refine"] = case is not None
             test = refinements.get(entry["id"])
             if case is not None:
-                hints = [entry["weights"].get(entry["answers"][q]) if entry["blind"] else None for q in QUESTIONS]
-                if test and refine.pending_question(test) is None:
-                    plan, _ = refine.next_plan(case, catalog, test)
-                    item["action"] = (
-                        "View result"
-                        if plan is None
-                        else "Prepare commands"
-                        if any(not variant["output"] for variant in plan)
-                        else "Vote"
-                    )
-                elif test:
-                    item["action"] = (
-                        "Refresh saved images"
-                        if test.get("waiting")
-                        else "Prepare commands"
-                        if test.get("missing")
-                        else "Resume vote"
-                        if test["answers"]
-                        else "Vote"
-                    )
-                else:
-                    plan = refine.variant_plan(case, catalog, hints)
-                    item["action"] = (
-                        "Refresh saved images"
-                        if any(row and not row.image.is_file() for _, row in plan)
-                        else "Prepare commands"
-                        if any(row is None for _, row in plan)
-                        else "Vote"
-                    )
+                readiness = refinement_action({"case_id": entry["id"], "kind": "inspect"})
+                item["action"] = readiness["action"]
             if test:
                 complete = [run for run in [*test.get("history", []), test] if refine.pending_question(run) is None]
                 finding = next(
@@ -871,13 +844,19 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             raise ValueError("Invalid refinement action.")
         kind, identity = action.get("kind"), action.get("case_id")
         if (
-            kind not in ("open", "next", "refresh", "prepare", "explore", "answer")
+            kind not in ("open", "next", "refresh", "prepare", "explore", "answer", "inspect")
             or not isinstance(identity, str)
             or not re.fullmatch(r"[a-f0-9]{20}", identity)
         ):
             raise ValueError("Invalid refinement action.")
-        with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
-            db.execute("BEGIN IMMEDIATE")
+        inspecting = kind == "inspect"
+        with (
+            closing(review_connection(review_path, read_only=inspecting)) as db,
+            db,
+            closing(attempts_connection()) as source,
+        ):
+            if not inspecting:
+                db.execute("BEGIN IMMEDIATE")
             saved = stored_record(db, session, identity)
             if saved is None or not saved[2]:
                 raise ValueError("Complete the original discovery case first.")
@@ -887,13 +866,21 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 raise ValueError("The original reference images or controls are no longer available.")
             target, original = case
             baseline = original[0][1]
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS refinements_keyed (session TEXT NOT NULL, case_id TEXT NOT NULL,"
-                " data TEXT NOT NULL, PRIMARY KEY (session, case_id))"
-            )
-            stored = db.execute(
-                "SELECT data FROM refinements_keyed WHERE session=? AND case_id=?", (session, identity)
+            if not inspecting:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS refinements_keyed (session TEXT NOT NULL, case_id TEXT NOT NULL,"
+                    " data TEXT NOT NULL, PRIMARY KEY (session, case_id))"
+                )
+            table_exists = db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='refinements_keyed' AND type='table'"
             ).fetchone()
+            stored = (
+                db.execute(
+                    "SELECT data FROM refinements_keyed WHERE session=? AND case_id=?", (session, identity)
+                ).fetchone()
+                if table_exists
+                else None
+            )
             if stored:
                 test = json.loads(stored[0])
                 replayed_next = (
@@ -901,10 +888,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 )
                 if kind != "open" and action.get("test_id") != test["id"] and not replayed_next:
                     raise ValueError("This refinement changed in another tab. Close it and reopen the card.")
-                if not replayed_next and kind in ("open", "next") and refine.pending_question(test) is None:
+                if not replayed_next and kind in ("open", "next", "inspect") and refine.pending_question(test) is None:
                     plan, reason = refine.next_plan(case, catalog, test)
                     if plan is None:
-                        return {"finished": True, "reason": reason, "test_id": test["id"]}
+                        return {"finished": True, "reason": reason, "test_id": test["id"], "action": "View result"}
                     history = test.pop("history", [])
                     # Previously linked generations remain tied to their old config names.
                     for index, variant in enumerate(test["variants"]):
@@ -923,7 +910,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         "history": [*history, test],
                     }
             else:
-                if kind != "open":
+                if kind not in ("open", "inspect"):
                     raise ValueError("Open the refinement from its card first.")
                 labels, answers = record["display_to_output"], record["answers"]
                 hints = [
@@ -1038,8 +1025,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         commands.append((path, content, command))
                     elif path.is_file() and path.read_bytes() == content:
                         existing_commands.append(command)
-                except ValueError as exc:
-                    blocked = str(exc)
+                except (OSError, ValueError) as exc:
+                    blocked = blocked or (
+                        str(exc) if isinstance(exc, ValueError) else "The command files are not accessible."
+                    )
             can_explore = bool(missing) and len(alternatives) == len(missing) and test["order"] is None
             if kind == "explore" and can_explore:
                 for index, row in alternatives.items():
@@ -1057,6 +1046,16 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     except FileExistsError:
                         if local_path(path) != path or not path.is_file() or path.read_bytes() != content:
                             raise ValueError("A different config already exists; it was not overwritten.") from None
+            if blocked:
+                label = "View blocker"
+            elif missing and len(commands or existing_commands) == len(missing):
+                label = "View commands"
+            elif missing:
+                label = "View missing images"
+            else:
+                label = "Resume vote" if test["answers"] else "Vote on refinement"
+            if inspecting:
+                return {"action": label}
             if not missing and test["order"] is None:
                 test["order"] = random.SystemRandom().sample(range(len(located)), len(located))
                 test["exploratory"] = (
@@ -1120,6 +1119,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 else []
             ),
             "blocked": blocked,
+            "prepare_count": len(missing) if label == "View missing images" else 0,
             "engine": refine.engine_name(baseline.settings["backend"]),
             "test_id": test["id"],
             "can_explore": can_explore,
