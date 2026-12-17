@@ -90,6 +90,7 @@
   #results-details > summary { cursor: pointer; margin-bottom: .5rem; }
   #refinement { flex: 1; min-height: 0; }
   #refinement:not(.case) { overflow: auto; display: grid; align-content: start; gap: .55rem; }
+  #refinement .voting h3 { min-block-size: 2lh; }
   #refinement-status { min-height: 1.25em; }
   .handoff-slot { background: ${color.surface}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; padding: 8px 12px; min-width: 0; }
   .handoff-slot > header { justify-content: flex-start; }
@@ -372,7 +373,7 @@
     resultsPanel.hidden = true;
     refinementPanel.hidden = false;
     const active = () => version === followupVersion && !refinementPanel.hidden;
-    let backReason;
+    let backReason, comparison;
     function back(reason) {
       leaveRefinement();
       resultsPanel.hidden = false;
@@ -386,6 +387,7 @@
       (card?.querySelector("button") ?? card?.querySelector("h3"))?.focus({preventScroll: true});
     }
     function frame(voting) {
+      comparison = undefined;
       refinementPanel.replaceChildren();
       refinementPanel.classList.toggle("case", voting);
       refinementShortcuts.clear();
@@ -514,54 +516,64 @@
         return;
       }
       backReason = undefined;
-      heading = frame(true);
-      status = add(refinementPanel, "p", result.exploratory
-        ? "Exploratory · recorded controls differ; judgments do not count toward the Sweet spot."
-        : "Controlled comparison · weights hidden");
-      status.setAttribute("role", "status");
+      if (comparison?.pair !== result.pair) {
+        heading = frame(true);
+        status = add(refinementPanel, "p");
+        status.setAttribute("role", "status");
+        const context = makeQuestionContext(refinementPanel);
+        let loaded = 0, failed = false;
+        const buttons = [];
+        const ready = () => loaded === result.images.length && !failed && !working && !retryPending;
+        const sync = () => { for (const button of buttons) button.disabled = !ready(); };
+        addImageStrip(refinementPanel, result.images, () => {
+          if (!active()) return;
+          failed = true;
+          status.textContent = "An image could not load. Return to Results and reopen refinement.";
+          sync();
+        }, () => {
+          loaded++;
+          sync();
+        });
+        const footer = add(refinementPanel, "footer");
+        footer.className = "voting";
+        const question = add(footer, "h3");
+        question.tabIndex = -1;
+        const options = add(footer, "div");
+        options.className = "choices";
+        comparison = {pair: result.pair, context, question, sync, criterion: result.criterion};
+        for (const [key, choice, label] of [
+          ["A", "a", "A only"], ["B", "b", "B only"], ["T", "both", "Both"],
+          ["N", "neither", "Neither"], ["U", "uncertain", "Cannot tell"],
+        ]) {
+          const answer = () => {
+            if (!ready() || comparison?.pair !== result.pair) return;
+            act({kind: "answer", pair: result.pair, criterion: comparison.criterion, choice}, sync);
+          };
+          const button = add(options, "button", key + " — " + label);
+          button.onclick = answer;
+          buttons.push(button);
+          refinementShortcuts.set(key, answer);
+        }
+      }
+      comparison.criterion = result.criterion;
+      const {context, question, sync} = comparison;
       const prompt = result.criterion === "prompt";
-      const context = makeQuestionContext(refinementPanel);
-      if (prompt) showPrompt(context, result.prompt);
-      else {
+      status.textContent = (prompt ? "Question 1 of 2" : "Question 2 of 2") +
+        (result.exploratory ? " · Exploratory: recorded controls differ; judgments do not count toward the Sweet spot."
+          : " · Controlled comparison · weights hidden");
+      context.replaceChildren();
+      context.scrollLeft = context.scrollTop = 0;
+      if (prompt) {
+        context.removeAttribute("tabindex");
+        showPrompt(context, result.prompt);
+      } else {
         context.tabIndex = 0;
         add(context, "strong", "Target: " + displayTarget(item.target));
         add(context, "span", result.companions.length ? "Active companions:" : "No active companions");
         for (const name of result.companions) add(context, "span", displayTarget(name)).className = "companion-label";
       }
-      let loaded = 0, failed = false;
-      const buttons = [];
-      const ready = () => loaded === result.images.length && !failed && !working && !retryPending;
-      const sync = () => { for (const button of buttons) button.disabled = !ready(); };
-      addImageStrip(refinementPanel, result.images, () => {
-        if (!active()) return;
-        failed = true;
-        status.textContent = "An image could not load. Return to Results and reopen refinement.";
-        sync();
-      }, () => {
-        loaded++;
-        sync();
-      });
-      const footer = add(refinementPanel, "footer");
-      footer.className = "voting";
-      const question = add(footer, "h3", prompt ? "Which images follow the prompt well enough?"
-        : "Which images show enough of the intended target effect?");
-      question.tabIndex = -1;
-      const options = add(footer, "div");
-      options.className = "choices";
-      for (const [key, choice, label] of [
-        ["A", "a", "A only"], ["B", "b", "B only"], ["T", "both", "Both"],
-        ["N", "neither", "Neither"], ["U", "uncertain", "Cannot tell"],
-      ]) {
-        const answer = () => {
-          if (!ready()) return;
-          const save = () => act({kind: "answer", pair: result.pair, choice}, sync);
-          save();
-        };
-        const button = add(options, "button", key + " — " + label);
-        button.onclick = answer;
-        buttons.push(button);
-        refinementShortcuts.set(key, answer);
-      }
+      question.textContent = prompt ? "Which images follow the prompt well enough?"
+        : "Which images show enough of the intended target LoRA effect?";
       sync();
       question.focus({preventScroll: true});
     }

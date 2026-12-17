@@ -827,17 +827,27 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 variants[weight] = row
         return variants
 
+    def judgments(record):
+        if "answers" in record:
+            return record["answers"]
+        # Legacy single-question records remain evidence for that question only.
+        return {record["criterion"]: {"choice": record["choice"], "exploratory": record.get("exploratory", False)}}
+
+    def pending_criterion(records, pair):
+        answers = judgments(records[pair]) if pair in records else {}
+        return next((criterion for criterion in criteria if criterion not in answers), None)
+
     def evidence(records):
         grades = {}
         for record in records.values():
-            if record.get("exploratory"):
-                continue
-            values = choices[record["choice"]]
-            for i, weight in enumerate(record["weights"]):
-                key = (record["criterion"], weight)
-                marks = grades.setdefault(key, set())
-                if values:
-                    marks.add(values[i])
+            for criterion, answer in judgments(record).items():
+                if answer.get("exploratory"):
+                    continue
+                values = choices[answer["choice"]]
+                for i, weight in enumerate(record["weights"]):
+                    marks = grades.setdefault((criterion, weight), set())
+                    if values:
+                        marks.add(values[i])
         return grades
 
     def status(grades, criterion, weight):
@@ -884,7 +894,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             if any(variant.get("config") for variant in plan["variants"]):
                 return {"action": "View commands"}
             return {"action": "View missing images"}
-        if next_pair(context, variants, records):
+        if next_pair(variants, records):
             return {"action": "Vote on this pair"}
         if missing_pair(variants, records):
             if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
@@ -917,39 +927,26 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 )
         return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
 
-    def next_pair(context, variants, records):
+    def next_pair(variants, records):
         grades = evidence(records)
-        numeric = sorted(weight for weight in variants if weight is not None)
+        covered = defaultdict(set)
+        for record in records.values():
+            covered[frozenset(record["outputs"])].update(judgments(record))
+        ordered = sorted(variants, key=lambda value: (value is not None, value))
         proposals = []
-        for criterion in criteria:
-            ordered = (
-                [weight for weight in numeric if weight > 0]
-                if criterion == "effect"
-                else ([None] if None in variants else []) + numeric
+        for left, right in zip(ordered, ordered[1:], strict=False):
+            outputs = frozenset((variants[left].identity, variants[right].identity))
+            if all(criterion in covered[outputs] for criterion in criteria):
+                continue
+            # Prefer a pair that resolves more unanswered scale points. A new
+            # combination is still useful when both images have prior grades.
+            unresolved = sum(
+                status(grades, criterion, weight) in {"untested", "uncertain"}
+                for criterion in criteria
+                for weight in (left, right)
             )
-            for left, right in zip(ordered, ordered[1:], strict=False):
-                weights = [left, right]
-                unknown = sum(status(grades, criterion, weight) in {"untested", "uncertain"} for weight in weights)
-                if not unknown:
-                    continue
-                pair = hashlib.sha256(
-                    canonical([session, context, criterion, [variants[weight].identity for weight in weights]]).encode()
-                ).hexdigest()
-                if pair in records or any(
-                    record["criterion"] == criterion
-                    and set(record["outputs"]) == {variants[weight].identity for weight in weights}
-                    for record in records.values()
-                ):
-                    continue
-                # Resolve two missing grades if possible, otherwise extend a
-                # known boundary. Do not enumerate every possible pairing.
-                proposals.append((-unknown, pair, criterion, weights))
-        if not proposals:
-            return None
-        _, pair, criterion, weights = min(proposals)
-        if int(pair[-1], 16) % 2:
-            weights.reverse()
-        return pair, criterion, weights
+            proposals.append((unresolved, [left, right]))
+        return max(proposals, key=lambda proposal: proposal[0])[1] if proposals else None
 
     def comparable_settings(output):
         # Older text-to-image records omit these optional fields. The CLI
@@ -1060,7 +1057,12 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
 
     def missing_pair(variants, records):
         grades = evidence(records)
-        attempted = {(record["criterion"], weight) for record in records.values() for weight in record["weights"]}
+        attempted = {
+            (criterion, weight)
+            for record in records.values()
+            for criterion in judgments(record)
+            for weight in record["weights"]
+        }
         positive = sorted(weight for weight in variants if weight is not None and weight > 0)
         for criterion in criteria:
             numeric = positive if criterion == "effect" else sorted(weight for weight in variants if weight is not None)
@@ -1071,7 +1073,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     left, right, {}, {weight for key, weight in attempted if key == criterion}
                 )
                 if candidate:
-                    return criterion, [left, candidate[0]], "Test the gap between an accepted and a rejected weight."
+                    return [left, candidate[0]], "Test the gap between an accepted and a rejected weight."
         if len(positive) == 1 and None in variants:
             high = positive[0]
             candidate = refine.intermediate(0, high, {}, {weight for _, weight in attempted})
@@ -1079,12 +1081,11 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 mid = candidate[0]
                 if ("prompt", 0) not in attempted and 0 not in variants:
                     return (
-                        "prompt",
                         [0, mid],
                         "Compare explicit zero with a lighter weight; removal is a separate control.",
                     )
                 if ("effect", mid) not in attempted:
-                    return "effect", [high, mid], "Compare the saved positive weight with a lighter target effect."
+                    return [high, mid], "Compare the saved positive weight with a lighter target effect."
         return None
 
     def threshold_action(action):
@@ -1167,24 +1168,33 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 pair = action.get("pair")
                 if not isinstance(pair, str):
                     raise ValueError("Invalid refinement identity.")
-                if kind == "answer" and pair in records:
-                    if records[pair]["choice"] != action.get("choice"):
-                        raise ValueError("This pair already has a different judgment.")
+                criterion, choice = action.get("criterion"), action.get("choice")
+                previous = judgments(records[pair]) if pair in records else {}
+                if kind == "answer" and (
+                    criterion not in criteria or not isinstance(choice, str) or choice not in choices
+                ):
+                    raise ValueError("Invalid refinement judgment.")
+                if kind == "answer" and criterion in previous:
+                    if previous[criterion]["choice"] != choice:
+                        raise ValueError("This question already has a different judgment.")
                 elif not plan or pair != plan["pair"]:
                     raise ValueError("This comparison changed. Reopen refinement from Results.")
                 elif kind == "answer":
-                    choice = action.get("choice")
-                    if not isinstance(choice, str) or choice not in choices:
-                        raise ValueError("Invalid refinement judgment.")
+                    if criterion != pending_criterion(records, pair):
+                        raise ValueError("Answer the prompt question before judging the target effect.")
                     located = locate(plan, frozen=True)
                     if not plan.get("ready") or not all(located):
                         raise ValueError("Both original comparison images must still be available.")
+                    outputs = [found[0].identity for found in located]
+                    if previous and records[pair]["outputs"] != outputs:
+                        raise ValueError("The original A/B images are no longer available.")
                     record = {
-                        "criterion": plan["criterion"],
+                        "answers": {
+                            **previous,
+                            criterion: {"choice": choice, "exploratory": any(found[1] for found in located)},
+                        },
                         "weights": [variant["weight"] for variant in plan["variants"]],
-                        "choice": choice,
-                        "outputs": [found[0].identity for found in located],
-                        "exploratory": any(found[1] for found in located),
+                        "outputs": outputs,
                         "linked": [variant for variant in plan["variants"] if variant.get("config")],
                     }
                     db.execute(
@@ -1192,7 +1202,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         "context TEXT NOT NULL, pair TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session, context, pair))"
                     )
                     db.execute(
-                        "INSERT INTO refinement_thresholds VALUES (?, ?, ?, ?)",
+                        "INSERT INTO refinement_thresholds VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(session, context, pair) DO UPDATE SET data=excluded.data",
                         (session, context, pair, canonical(record)),
                     )
                     records[pair] = record
@@ -1200,28 +1211,26 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         if not found[1]:
                             variants[variant["weight"]] = found[0]
                             available[found[0].identity] = found[0]
-                    db.execute(
-                        "DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
-                    )
-                    plan = None
+                    if pending_criterion(records, pair) is None:
+                        db.execute(
+                            "DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+                        )
+                        plan = None
 
             card = projection(identity, records, variants)
             if plan is None:
-                proposal = next_pair(context, variants, records)
+                weights = next_pair(variants, records)
                 reason = "Compare neighboring saved weights."
-                if proposal:
-                    pair, criterion, weights = proposal
-                elif proposal := missing_pair(variants, records):
-                    criterion, weights, reason = proposal
-                    pair = uuid.uuid4().hex
-                    if int(pair[-1], 16) % 2:
-                        weights.reverse()
-                else:
-                    return {"card": {**card, "notice": no_pair}, "reason": no_pair}
+                if weights is None:
+                    proposal = missing_pair(variants, records)
+                    if proposal is None:
+                        return {"card": {**card, "notice": no_pair}, "reason": no_pair}
+                    weights, reason = proposal
+                pair = uuid.uuid4().hex
+                random.SystemRandom().shuffle(weights)
                 plan = {
                     "pair": pair,
                     "anchor": identity,
-                    "criterion": criterion,
                     "reason": reason,
                     "variants": [
                         {"weight": weight, "output": variants[weight].identity if weight in variants else None}
@@ -1289,7 +1298,6 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     "reason": plan["reason"],
                     "missing": missing,
                     "slots": slot_status,
-                    "criterion": plan["criterion"],
                     "blocked": blocked,
                     "can_check": not blocked or recoverable,
                     "commands": commands if not blocked else [],
@@ -1322,7 +1330,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             return {
                 "card": card,
                 "pair": plan["pair"],
-                "criterion": plan["criterion"],
+                "criterion": pending_criterion(records, plan["pair"]),
                 "images": previews,
                 "exploratory": any(found[1] for found in located),
                 "prompt": base.settings["request"]["prompt"],
