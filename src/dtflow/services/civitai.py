@@ -849,6 +849,23 @@ def validate_download(version: CivitaiVersion) -> None:
         raise CivitaiError("The download address does not match this Civitai version.")
 
 
+def fetch_exact_version_metadata(
+    model_id: int, version_id: int, token: str | None = None, *, client: httpx.Client | None = None
+) -> dict:
+    """One bounded exact-version request for explicitly opened Details or download enrichment."""
+    with nullcontext(client) if client is not None else new_client() as metadata_client:
+        detail = _fetch_json(
+            metadata_client,
+            f"{API_ROOT}/model-versions/{version_id}",
+            token,
+            attempts=1,
+            timeout=httpx.Timeout(5.0),
+        )
+    if detail.get("id") != version_id or detail.get("modelId") != model_id:
+        raise CivitaiError("The version metadata does not match the selected model and version.")
+    return detail
+
+
 def _enrich_download(
     version: CivitaiVersion,
     downloaded: DownloadedFile,
@@ -860,17 +877,7 @@ def _enrich_download(
     if version.exact_version or (cancel is not None and cancel.is_set()):
         return downloaded
     try:
-        # Reuse the transfer client, including injected transports. Reused files may need a temporary client.
-        with nullcontext(client) if client is not None else new_client() as metadata_client:
-            detail = _fetch_json(
-                metadata_client,
-                f"{API_ROOT}/model-versions/{version.version_id}",
-                token,
-                attempts=1,
-                timeout=httpx.Timeout(5.0),
-            )
-        if detail.get("id") != version.version_id or detail.get("modelId") != version.model_id:
-            raise CivitaiError("The version metadata does not match the selected model and version.")
+        detail = fetch_exact_version_metadata(version.model_id, version.version_id, token, client=client)
         files = detail.get("files")
         chosen = {}
         if isinstance(files, list):

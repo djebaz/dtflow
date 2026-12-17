@@ -187,7 +187,14 @@ def section_widget(
         return host
     if section.kind == "example":
         if photo is not None:
-            column.addWidget(photo)
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            row.addWidget(photo, 0, Qt.AlignmentFlag.AlignTop)
+            settings_host = QWidget()
+            settings_host.setProperty("role", "metadataContents")
+            row.addWidget(settings_host, 1)
+            column.addLayout(row)
+            column = _column(settings_host, spacing=7)
         elif framed:
             column.addWidget(metadata_label("Example photo not available in this listing.", "metadataCaption"))
         if framed and not section.rows:

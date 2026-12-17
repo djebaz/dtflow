@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import quote, urljoin, urlsplit
@@ -361,6 +361,36 @@ def _example_thumbnails(version: dict, observations: dict) -> tuple[tuple[int, s
 def _stat(stats, key: str) -> int | None:
     value = stats.get(key) if isinstance(stats, dict) else None
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def fetch_detail_examples(model_id: int, version_id: int) -> tuple[dict, dict[str, str]]:
+    """Best-effort public metadata for the active Details version; never called by browsing."""
+    try:
+        detail = civitai.fetch_exact_version_metadata(model_id, version_id)
+    except civitai.CivitaiError:
+        return {}, {}
+    examples = capture_provider_examples(detail)
+    media = {key: url for _, key, url in _example_thumbnails(detail, examples)}
+    return examples, media
+
+
+def match_detail_examples(examples: dict, media: dict[str, str], listing_media: dict[str, str]) -> dict:
+    """Fill listed images by ID or identical public rendition, never by order or filename alone."""
+    by_url: dict[str, list[str]] = {}
+    for key, url in media.items():
+        by_url.setdefault(url, []).append(key)
+    listing_counts = Counter(listing_media.values())
+    matched = {}
+    for key, url in listing_media.items():
+        if key in examples:
+            matched[key] = examples[key]
+            continue
+        candidates = by_url.get(url, ())
+        if listing_counts[url] == 1 and len(candidates) == 1:
+            other = candidates[0]
+            if other in examples and not (key.startswith("id:") and other.startswith("id:")):
+                matched[key] = examples[other]
+    return matched
 
 
 def _resolve(model: dict, version: dict, model_id: int, version_id: int) -> civitai.CivitaiVersion:

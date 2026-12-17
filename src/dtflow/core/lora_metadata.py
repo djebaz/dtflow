@@ -212,7 +212,7 @@ _TRAINING_FIELDS = (
 ).split()
 _GENERATION_FIELDS = (
     "prompt negativePrompt negative_prompt seed steps sampler scheduler cfgScale guidance guidanceScale "
-    "clipSkip Size size width height Model model ModelHash modelHash denoisingStrength "
+    "clipSkip Size size width height Model model Checkpoint checkpoint ModelHash modelHash denoisingStrength "
     "denoising_strength strength VAE vae vaeHash hiresUpscale hiresSteps hiresSampler hiresUpscaler "
     "denoise RNG engine ecosystem models vaes quantity resolution outputFormat priority Version"
 ).split() + [
@@ -431,6 +431,9 @@ def _example(value: object) -> dict:
     raw = value.get("meta")
     meta = _fields(raw, _GENERATION_FIELDS)
     if isinstance(raw, dict):
+        seed = raw.get("seed")
+        if type(seed) is int and 2**63 <= seed < 2**64:
+            meta["seed"] = str(seed)  # Preserve an explicitly supplied unsigned seed without rounding.
         for key in ("resources", "civitaiResources", "additionalResources"):
             if resources := _related(raw.get(key), lambda item: _fields(item, _RESOURCE_FIELDS)):
                 meta[key] = resources

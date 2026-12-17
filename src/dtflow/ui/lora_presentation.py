@@ -90,7 +90,7 @@ def _section(title: str, rows, *, kind: str = "usage", icon: str = "") -> Metada
 # Keep the generation context separate from training and provenance. Aliases
 # with distinct supplied values remain visible rather than silently overriding.
 _SETTINGS = (
-    ("Checkpoint", "Model", "model"),
+    ("Checkpoint", "Model", "model", "Checkpoint", "checkpoint"),
     ("VAE", "VAE", "vae"),
     ("LoRA/resource models", "models"),
     ("VAEs", "vaes"),
@@ -152,7 +152,10 @@ def _resource(value: dict) -> str:
     return " · ".join(parts)
 
 
-def example_section(title: str, example: dict) -> MetadataSection | None:
+_LORA_TAG = re.compile(r"<lora:([^<>:\r\n]+):([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)>", re.IGNORECASE)
+
+
+def example_section(title: str, example: dict, *, details: bool = False) -> MetadataSection | None:
     """One retained example, keeping its prompts, parameters and resources together."""
     meta = example.get("meta") or {}
     rows = list(_aliases(meta, "Positive prompt", "prompt"))
@@ -165,6 +168,25 @@ def example_section(title: str, example: dict) -> MetadataSection | None:
         rows.append(("Negative prompt", negative or alternate))
     for label, *keys in _SETTINGS:
         rows.extend(_aliases(meta, label, *keys))
+    if details:
+        if not any(label == "Checkpoint" for label, _ in rows):
+            checkpoints = dict.fromkeys(
+                _resource(item)
+                for key in ("resources", "civitaiResources", "additionalResources")
+                for item in meta.get(key, ())
+                if str(item.get("modelType") or item.get("type")).lower() in {"model", "checkpoint"}
+            )
+            if checkpoints:
+                rows.append(("Checkpoint resource", "\n".join(checkpoints)))
+        # Some examples declare LoRA names/weights only in literal generation prompt tags.
+        # Keep them distinct from structured provider resources; never default a missing weight.
+        tags = dict.fromkeys(
+            tag
+            for key in ("prompt", "negativePrompt", "negative_prompt")
+            for tag in _LORA_TAG.findall(_value(meta.get(key)))
+        )
+        if tags:
+            rows.append(("LoRAs in prompt", "\n".join(f"{name} · Weight: {weight}" for name, weight in tags)))
     for label, key in (
         ("Resources", "resources"),
         ("Civitai resources", "civitaiResources"),
@@ -177,6 +199,10 @@ def example_section(title: str, example: dict) -> MetadataSection | None:
             rows.append((key, "\n".join(f"{name}: {value}" for name, value in templates.items())))
     if ratio := meta.get("aspectRatio"):
         rows.append(("Aspect ratio", " · ".join(f"{key}: {value}" for key, value in ratio.items())))
+    if details and rows and not any(label in {"Size", "Width", "Height"} for label, _ in rows):
+        width, height = example.get("width"), example.get("height")
+        if type(width) is int and type(height) is int and width > 0 and height > 0:
+            rows.append(("Image dimensions", f"{width} × {height}"))
     return _section(title, rows, kind="example")
 
 
@@ -321,14 +347,16 @@ def _details_examples(providers, thumbnails: dict[str, str]) -> tuple[MetadataSe
     for provider in providers:
         observed = provider.get("examples", {})
         media = thumbnails if len(providers) == 1 else {}
-        origin = "Civitai" if len(providers) == 1 and provider.get("provider") == "civitai" else _provider_title(provider)
+        origin = (
+            "Civitai" if len(providers) == 1 and provider.get("provider") == "civitai" else _provider_title(provider)
+        )
         for key in dict.fromkeys((*media, *observed)):
             item = observed.get(key, {})
             url = media.get(key)
             number = len(examples) + 1
             identifier = _value(item.get("id"))
             title = f"Example {number} · {origin}" + (f" · image {identifier}" if identifier else "")
-            section = example_section(title, item)
+            section = example_section(title, item, details=True)
             if section is None and url is None:
                 continue
             if section is None:
@@ -340,7 +368,7 @@ def _details_examples(providers, thumbnails: dict[str, str]) -> tuple[MetadataSe
         else "No example photos or creation settings were provided for this version or retained locally."
     )
     heading = MetadataSection("Generation examples", (("", note),), kind="note", icon="image")
-    return (heading, *examples)
+    return (heading, *sorted(examples, key=lambda section: not section.rows))
 
 
 def details_sections(

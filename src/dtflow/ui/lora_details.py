@@ -1,4 +1,4 @@
-"""Read-only LoRA Details popup and the Downloads Gallery's local metadata adapter."""
+"""Read-only LoRA Details popup for the Downloads Gallery."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -28,8 +27,9 @@ from dtflow.core.lora_metadata import (
     merge_provider_observations,
 )
 from dtflow.persistence.assets import AssetRegistry
-from dtflow.services.civitai_gallery import GalleryCard, VersionOption
+from dtflow.services.civitai_gallery import GalleryCard, VersionOption, fetch_detail_examples, match_detail_examples
 from dtflow.services.lora_descriptions import OPTIONAL_FAILURES, descriptive_metadata
+from dtflow.ui.flow_layout import FlowLayout
 from dtflow.ui.lora_metadata_widgets import metadata_label, section_widget
 from dtflow.ui.lora_presentation import details_sections
 from dtflow.ui.runner import AsyncRunner
@@ -121,6 +121,7 @@ class LoraDetailsPopup(QFrame):
         self._pending: set[int] = set()
         self._choices: list[tuple[dict, VersionOption | None]] = []
         self._cache = {}
+        self._version_examples: dict[int, asyncio.Task[tuple[dict, dict[str, str]]]] = {}
         self._source_url = None
         self._cover_url = None
         self._cover_pixmap: QPixmap | None = None
@@ -337,6 +338,7 @@ class LoraDetailsPopup(QFrame):
         self._session = None
         self._pending.clear()
         self._cache.clear()
+        self._version_examples = {}
         self._choices.clear()
         self._source_url = None
         self._cover_url = None
@@ -358,15 +360,17 @@ class LoraDetailsPopup(QFrame):
 
     def _render(self, sections) -> None:
         self._clear_sections()
+        gallery = None
         for section in sections:
             photo = None
             if section.thumbnail_url and self._load_thumbnail is not None:
+                compact = not section.rows
                 url = section.thumbnail_url
                 photo = QLabel()
                 photo.setProperty("role", "metadataDetailsCover")
                 photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                photo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-                photo.setFixedHeight(224)
+                width, height = (112, 90) if compact else (140, 160)
+                photo.setFixedSize(width, height)
                 photo.setWordWrap(True)
                 photo.setAccessibleName(f"Photo for {section.title}")
                 if url in self._failed_photos:
@@ -374,6 +378,16 @@ class LoraDetailsPopup(QFrame):
                 else:
                     photo.setText("Example photo loads when visible")
                     self._waiting_photos.append((url, photo))
+                if compact:
+                    if gallery is None:
+                        photos = QWidget()
+                        gallery = FlowLayout(photos)
+                        self._sections.addWidget(
+                            metadata_label("Examples without generation settings", "metadataHeading")
+                        )
+                        self._sections.addWidget(photos)
+                    gallery.addWidget(photo)
+                    continue
             self._sections.addWidget(section_widget(section, framed=True, photo=photo))
         if not sections:
             self._sections.addWidget(metadata_label("No additional metadata available.", "metadataCaption"))
@@ -389,12 +403,14 @@ class LoraDetailsPopup(QFrame):
         if not self.isVisible() or self._photo_pending or self._load_thumbnail is None:
             return
         viewport = self._scroll.viewport()
-        for url, label in self._waiting_photos:
+        for photo in self._waiting_photos:
+            _, label = photo
             top = label.mapTo(viewport, QPoint(0, 0)).y()
             if top < viewport.height() and top + label.height() > 0:
                 break
         else:
             return
+        url, label = photo
         self._photo_pending = True
         session = self._session
         label.setText("Loading example photo…")
@@ -439,6 +455,7 @@ class LoraDetailsPopup(QFrame):
         self._versions.setToolTip(option.version.file.name if option else "")
         self._scroll.verticalScrollBar().setValue(0)
         session = self._session
+        version_examples = self._version_examples
         thumbnails = {
             key: url for version_id, key, url in self._example_thumbnails if version_id == listing["version_id"]
         }
@@ -466,6 +483,21 @@ class LoraDetailsPopup(QFrame):
             for key, url in thumbnails.items():
                 target = matching_provider_example_key(key, listed.get(key, {}), observed) or key
                 matched.setdefault(target, url)
+            if any(
+                not {"prompt", "steps", "sampler", "seed"} <= observed.get(key, {}).get("meta", {}).keys()
+                for key in matched
+            ):
+                version_id = listing["version_id"]
+                if version_id not in version_examples:
+                    version_examples[version_id] = asyncio.create_task(
+                        asyncio.to_thread(fetch_detail_examples, listing["model_id"], version_id)
+                    )
+                examples, media = await version_examples[version_id]
+                if extra := await asyncio.to_thread(match_detail_examples, examples, media, matched):
+                    combined = await asyncio.to_thread(
+                        merge_provider_observations, metadata["providers"][0], {"examples": extra}, fill_only=True
+                    )
+                    metadata = {**metadata, "providers": [combined]}
             return await asyncio.to_thread(details_sections, metadata, example_thumbnails=matched)
 
         def delivered(result, failure):
