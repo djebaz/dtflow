@@ -196,11 +196,14 @@ def _prompt_card(label: str, text: str, action_for, *, compact: bool = False) ->
 
 
 class _ExampleSettingLabel(QLabel):
-    def __init__(self, text: str, role: str):
+    """Keep a whole label–value pair in one grid cell so the texts cannot overlap."""
+
+    def __init__(self, label: str, value: str):
         super().__init__()
-        self._full = " ".join(text.split())
+        text = f"{label}: {value}"
+        self._full = f"{label}: {' '.join(value.split())}"
         self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setProperty("role", role)
+        self.setProperty("role", "metadataValue")
         self.setAccessibleName(text)
         self.setToolTip("<qt>" + escape(text).replace("\n", "<br>") + "</qt>")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -242,15 +245,7 @@ def _example_settings(rows: list[tuple[str, str]]) -> QWidget:
         )
     }
     for index, (label, value) in enumerate(sorted(rows, key=lambda row: order.get(row[0], len(order)))):
-        pair = QWidget()
-        line = QHBoxLayout(pair)
-        line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(4)
-        key = _ExampleSettingLabel(label + ":", "metadataCaption")
-        key.setFixedWidth(min(86, key.sizeHint().width()))
-        line.addWidget(key)
-        line.addWidget(_ExampleSettingLabel(value, "metadataValue"), 1)
-        grid.addWidget(pair, index // 2, index % 2)
+        grid.addWidget(_ExampleSettingLabel(label, value), index // 2, index % 2)
     column.addLayout(grid)
     return host
 
