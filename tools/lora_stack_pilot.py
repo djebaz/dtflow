@@ -924,8 +924,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     local_path(row.image) != row.image or not row.image.is_file()
                 ):
                     missing.append({"weight": weight, "reference": True})
-                    if kind == "prepare":
-                        blocked = "Restore the missing saved reference; this pilot will not regenerate it."
+                    blocked = "Restore the missing saved reference; this pilot will not regenerate it."
             for index, variant in enumerate(test["variants"]):
                 weight, output = variant["weight"], variant["output"]
                 name = f"{refine.PREFIX}{test['id']}-{index + 1}.json"
@@ -958,8 +957,6 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 if found:
                     continue
                 missing.append({"weight": weight, "reference": output is not None})
-                if kind != "prepare":
-                    continue
                 if output is not None:
                     blocked = "Restore the missing saved reference; this pilot will not regenerate it."
                     continue
@@ -970,7 +967,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     content, command = refine.config_command(
                         json.loads(raw[0]), target, weight, baseline.settings["backend"], state, path
                     )
-                    commands.append((path, content, command))
+                    if kind == "prepare":
+                        commands.append((path, content, command))
                 except ValueError as exc:
                     blocked = str(exc)
             if commands and not blocked:
@@ -1017,6 +1015,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             "exploratory": test["exploratory"],
             "commands": [command for _, _, command in commands] if not blocked else [],
             "blocked": blocked,
+            "engine": refine.engine_name(baseline.settings["backend"]),
         }
 
     def open_case(position):

@@ -295,6 +295,10 @@
           return;
         }
         if (result.missing.length) {
+          if (result.blocked) {
+            add(content, "h3", "Command unavailable for this engine");
+            add(content, "p", result.engine + ": " + result.blocked);
+          }
           add(content, "p", "Blind refinement opens only when all reference and comparison images are available.");
           for (const variant of result.missing) {
             add(content, "p", (variant.reference ? "Missing saved reference: " : "Needed variant: ") +
@@ -303,7 +307,9 @@
                 variant.weight === 0 ? ". Provides a numeric baseline without removing the target." :
                 ". Tests an intermediate weight while holding the original controls fixed."));
           }
-          if (result.blocked) add(content, "p", result.blocked);
+          if (result.blocked) {
+            add(content, "p", "Restore any missing original image or LoRA receipt, then refresh. If this engine cannot reproduce the case, choose another comparison. No command was prepared.");
+          }
           if (result.commands.length) {
             add(content, "p", "Run only if you intend to generate. Use PowerShell from the DTFlow checkout with the original DT+ account. One image per command; credits may be used. Saved outputs are checked against the original controls before use.");
             for (const command of result.commands) {
@@ -327,7 +333,7 @@
               };
             }
           }
-          if (!result.commands.length && result.missing.every(variant => !variant.reference)) {
+          if (!result.blocked && !result.commands.length && result.missing.every(variant => !variant.reference)) {
             add(content, "button", "Prepare commands").onclick = () => act("prepare");
           }
           add(content, "button", "Refresh saved images").onclick = () => act("open");
