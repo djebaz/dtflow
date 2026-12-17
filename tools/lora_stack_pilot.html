@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Private LoRA stack pilot</title>
+<style>
+  body { color-scheme: dark; background: #17191e; color: #eceef2; font: 1rem system-ui; margin: 2rem auto; padding: 0 1rem; max-width: 90rem; }
+  section { border-top: 1px solid #6c7484; padding: 1rem 0 2rem; }
+  .images { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .75rem; }
+  .image { padding: .4rem; width: 100%; }
+  .image img { display: block; width: 100%; height: clamp(12rem, 55vh, 42rem); object-fit: contain; }
+  button, select, textarea { font: inherit; }
+  button, select { padding: .35rem; }
+  label { display: block; margin: .75rem 0; }
+  textarea { display: block; width: min(95%, 40rem); }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  dialog { max-width: 95vw; max-height: 93vh; }
+  dialog img { display: block; max-width: none; }
+  .error { color: #ffbaaa; }
+</style>
+<h1>Private LoRA stack pilot</h1>
+<p>Compare the shuffled images before revealing the settings. Click an image for a scrollable, native-size view. Vote only on effects you recognize; overall preference is a separate question.</p>
+<p>The page and exported votes stay local. Keep both private. Export before closing or reloading this page.</p>
+<button id="export" type="button">Export votes as JSON</button>
+<span id="status" role="status"></span>
+<main></main>
+<dialog aria-label="Full-size image inspection">
+  <button type="button" autofocus>Close full-size image</button>
+  <img alt="">
+</dialog>
+<script type="application/json" id="cases"><!-- CASE_DATA --></script>
+<script>
+  "use strict";
+  const cases = JSON.parse(document.querySelector("#cases").textContent);
+  const dialog = document.querySelector("dialog");
+  const detail = dialog.querySelector("img");
+  const questions = [
+    ["keep", "Which image would you keep?"],
+    ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
+  ];
+  const records = [];
+  function add(parent, tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    parent.append(node);
+    return node;
+  }
+  dialog.querySelector("button").onclick = () => dialog.close();
+  for (const [index, item] of cases.entries()) {
+    const section = add(document.querySelector("main"), "section");
+    add(section, "h2", "Case " + (index + 1));
+    const strip = add(section, "div");
+    strip.className = "images";
+    for (const image of item.images) {
+      const button = add(strip, "button");
+      button.className = "image";
+      add(button, "span", "Inspect " + image.label);
+      const preview = add(button, "img");
+      preview.alt = "Image " + image.label;
+      preview.addEventListener("error", () => {
+        button.disabled = true;
+        const warning = add(section, "p", "Image " + image.label + " could not load. Skip this case.");
+        warning.className = "error";
+      });
+      preview.src = image.url;
+      button.onclick = () => {
+        detail.src = image.url;
+        detail.alt = "Image " + image.label + " at original size";
+        dialog.showModal();
+        dialog.scrollTop = dialog.scrollLeft = 0;
+      };
+    }
+    let revealed = false;
+    const answers = {};
+    for (const [key, wording] of questions) {
+      const label = add(section, "label", wording + " ");
+      const select = add(label, "select");
+      const choices = [
+        ["skip", "Skip"], ...item.images.map(image => [image.label, image.label]),
+        ["tie", "Tie"], ["cannot_tell", "Cannot tell"],
+      ];
+      for (const [value, caption] of choices) add(select, "option", caption).value = value;
+      answers[key] = {choice: "skip", revealed_before_vote: null};
+      select.onchange = () => {
+        answers[key] = {choice: select.value, revealed_before_vote: revealed};
+      };
+    }
+    const note = add(add(section, "label", "Optional note"), "textarea");
+    note.maxLength = 400;
+    note.rows = 2;
+    const reveal = add(section, "button", "Reveal weights and settings");
+    const settings = add(section, "pre");
+    settings.hidden = true;
+    reveal.onclick = () => {
+      if (!revealed) {
+        revealed = true;
+        settings.textContent = JSON.stringify({
+          target: item.target,
+          images: item.images.map(({label, file, weight, stack}) => ({
+            label, file, target_weight: weight === null ? "removed" : weight, stack,
+          })),
+          settings: item.settings,
+        }, null, 2);
+      }
+      settings.hidden = !settings.hidden;
+      reveal.textContent = settings.hidden ? "Reveal weights and settings" : "Hide weights and settings";
+    };
+    records.push(() => ({
+      case_id: item.id,
+      display_to_output: Object.fromEntries(item.images.map(image => [image.label, image.id])),
+      answers,
+      note: note.value,
+    }));
+  }
+  document.querySelector("#export").onclick = () => {
+    const contents = JSON.stringify({schema_version: 1, cases: records.map(record => record())}, null, 2);
+    const url = URL.createObjectURL(new Blob([contents + "\n"], {type: "application/json"}));
+    const link = add(document.body, "a");
+    link.href = url;
+    link.download = "dtflow-lora-pilot-votes.json";
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    document.querySelector("#status").textContent = "Download requested. Check your browser’s downloads.";
+  };
+</script>
