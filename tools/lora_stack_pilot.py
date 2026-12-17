@@ -873,8 +873,14 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         if plan:
             if plan.get("ready"):
                 return {"action": "Vote on this pair"}
-            if reason := blockers.get(context):
-                return {"notice": "Generation unavailable. " + reason}
+            if blocker := blockers.get(context):
+                if blocker["recoverable"]:
+                    return {
+                        "notice": blocker["reason"],
+                        "action": "Check for saved images",
+                        "check_pair": plan["pair"],
+                    }
+                return {"notice": "Generation unavailable. " + blocker["reason"]}
             if any(variant.get("config") for variant in plan["variants"]):
                 return {"action": "View commands"}
             return {"action": "View missing images"}
@@ -1157,7 +1163,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     located.append(found)
                 return located
 
-            if kind in ("prepare", "start", "answer"):
+            if kind in ("refresh", "prepare", "start", "answer"):
                 pair = action.get("pair")
                 if not isinstance(pair, str):
                     raise ValueError("Invalid refinement identity.")
@@ -1238,7 +1244,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     reference = variant["output"] is not None
                     missing.append({"weight": weight, "reference": reference})
                     if reference:
-                        blocked = "Restore the original saved reference, then refresh saved images."
+                        blocked = "Restore the original saved reference, then use Check for saved images."
                         continue
                     name = variant.get("config") or refine.config_name(plan["pair"], slot)
                     path = config_dir / name
@@ -1271,8 +1277,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         variant["config"] = path.name
                         commands.append({"weight": variant["weight"], "command": command})
                     pending_configs.clear()
+                recoverable = any(variant["reference"] for variant in missing)
                 if blocked:
-                    blockers[context] = blocked
+                    blockers[context] = {"reason": blocked, "recoverable": recoverable}
                 else:
                     blockers.pop(context, None)
                 store(plan)
@@ -1284,6 +1291,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     "slots": slot_status,
                     "criterion": plan["criterion"],
                     "blocked": blocked,
+                    "can_check": not blocked or recoverable,
                     "commands": commands if not blocked else [],
                     "prepare_count": len(pending_configs) if not blocked else 0,
                     "engine": refine.engine_name(base.settings["backend"]),

@@ -419,7 +419,8 @@
         status = add(refinementPanel, "p");
         status.setAttribute("role", "status");
         if (result.blocked) {
-          add(refinementPanel, "p", "Generation unavailable · " + result.engine + ": " + result.blocked);
+          add(refinementPanel, "p", result.can_check ? result.blocked
+            : "Generation unavailable · " + result.engine + ": " + result.blocked);
         }
         const order = (a, b) => (a.weight ?? -1) - (b.weight ?? -1);
         const commands = [...(result.commands ?? [])].sort(order);
@@ -496,13 +497,9 @@
           const start = add(actions, "button", "Start vote");
           start.className = "primary-action";
           start.onclick = () => act({kind: "start", pair: result.pending});
-        } else if (!result.blocked || result.missing.some(variant => variant.reference)) {
+        } else if (result.can_check) {
           add(actions, "button", "Check for saved images").onclick = () => {
-            for (const badge of refinementPanel.querySelectorAll(".handoff-state:not([data-state='Image ready'])")) {
-              badge.textContent = "Checking";
-              badge.dataset.state = "Checking";
-            }
-            act({kind: "refresh"});
+            act({kind: "refresh", pair: result.pending});
           };
         }
         heading.focus();
@@ -570,6 +567,10 @@
       refinementSaving = fields.kind === "answer" || fields.kind === "prepare";
       retryPending = false;
       sync();
+      const checking = fields.kind === "refresh"
+        ? [...refinementPanel.querySelectorAll(".handoff-state:not([data-state='Image ready'])")]
+        : [];
+      for (const badge of checking) badge.textContent = "Checking";
       status.textContent = fields.kind === "answer" ? "Saving judgment…"
         : fields.kind === "prepare" ? "Preparing local commands…" : "Checking saved comparisons…";
       try {
@@ -587,13 +588,14 @@
           retry.focus();
         }
       } finally {
+        for (const badge of checking) badge.textContent = badge.dataset.state;
         working = false;
         refinementSaving = false;
         sync();
       }
     }
     heading.focus();
-    act({kind: "open"});
+    act(item.check_pair ? {kind: "refresh", pair: item.check_pair} : {kind: "open"});
   }
 
   const thresholdLabels = {effect: "Useful target LoRA effect", prompt: "Good enough prompt match"};

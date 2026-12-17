@@ -100,6 +100,7 @@ Open the loopback URL in Chrome or Edge and answer one question. Reload and veri
 - **Ready pair:** Open a card with two matching saved images. It must open the blind threshold question directly, with no command step.
 - **Missing images and partial return:** Use a supported DT+ context with one positive weight and a removal control, complete its ready comparisons, then check the explicit-zero and lighter-weight plan. Prepare only the missing configurations, confirm one image per command, and reload/restart without changing the review pass. If you separately elect to generate, run one prepared command manually: only its matching committed output should fill a slot. An unrelated output must not count. After the other matching output arrives, check for saved images and use Start vote to open the original blind pair. If execution controls differ, it must be marked exploratory, not counted on the scales.
 - **Unsupported engine:** Reach a missing-image plan on an engine with no eligible handoff. Confirm the blocker is shown, no Prepare button is present, and Back returns to the same card without reloading Results.
+- **Restore a reference:** In disposable saved state, temporarily move one reference out of the way after its pair is opened. Reopen or check the pair: the missing reference must have no Prepare action. Return to Results, restore the file at its original path, then use **Check for saved images** on that card. Both slots should become ready for the same pair, without refreshing the other cards.
 
 ## What makes a case eligible
 
