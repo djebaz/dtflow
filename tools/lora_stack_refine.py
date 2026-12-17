@@ -10,7 +10,7 @@ import sqlite3
 
 
 PREFIX = "dtflow-pilot-refine-"
-QUESTIONS = ("target_effect", "prompt_fidelity")
+QUESTIONS = ("prompt_fidelity", "target_effect")
 NON_IMAGE = {"tie", "cannot_tell", "skip"}
 ENGINES = {"drawthings-cloud": ("DT+ Cloud", "cloud"), "drawthings-grpc": ("Draw Things Local", "local")}
 
@@ -97,31 +97,45 @@ def intermediate(low, high, matching, tested):
 
 
 def picks(test):
-    return [
-        test["variants"][test["order"][ord(choice) - ord("A")]] if choice in ("A", "B", "C") else None
-        for choice in test["answers"]
-    ]
+    return {
+        question: test["variants"][test["order"][ord(choice) - ord("A")]] if choice in ("A", "B", "C") else None
+        for question, choice in test["answers"].items()
+    }
+
+
+def pending_question(test):
+    return next((question for question in QUESTIONS if question not in test["answers"]), None)
 
 
 def next_plan(case, catalog, test):
     """Keep the useful anchors, and add at most one new weight to a controlled comparison."""
     if test["exploratory"]:
         return None, "Exploratory results can't define a controlled follow-up."
-    selected = picks(test)
+    selected = list(picks(test).values())
     if any(item is None or item["weight"] is None for item in selected):
         return None, "The last comparison did not pick two numeric reference weights."
     low, high = sorted(selected, key=lambda item: item["weight"])
-    if low["weight"] == high["weight"]:
-        lower = [item for item in test["variants"] if item["weight"] is not None and item["weight"] < high["weight"]]
-        if not lower:
-            return None, "Both questions picked the lightest numeric weight in the comparison."
-        low = max(lower, key=lambda item: item["weight"])
+    if low["weight"] == high["weight"] == 0:
+        return None, "Both questions preferred the image at explicit zero; there is no lower positive weight to try."
     target, variants = case
     baseline = variants[0][1]
     index = next(i for i, item in enumerate(baseline.stack) if item.name == target)
     context, _ = catalog.keys(baseline, index)
     tested = {item["weight"] for run in [*test.get("history", []), test] for item in run["variants"]}
-    candidate = intermediate(low["weight"], high["weight"], catalog.matching.get(context, {}), tested)
+    matching = catalog.matching.get(context, {})
+    if low["weight"] == high["weight"]:
+        lower = [item for item in test["variants"] if item["weight"] is not None and item["weight"] < high["weight"]]
+        if not lower:
+            lighter = [weight for weight in matching if 0 < weight < high["weight"] and weight not in tested]
+            if not lighter:
+                return (
+                    None,
+                    "Both questions picked the lightest tested weight, and no new lower positive match is saved.",
+                )
+            weight = max(lighter)
+            return [dict(high), {"weight": weight, "output": matching[weight].identity}], None
+        low = max(lower, key=lambda item: item["weight"])
+    candidate = intermediate(low["weight"], high["weight"], matching, tested)
     if candidate is None:
         return (
             None,

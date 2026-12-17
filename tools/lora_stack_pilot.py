@@ -742,11 +742,12 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
 
     def refinement_records(db):
-        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinements' AND type='table'").fetchone():
+        # Experimental positional answers remain in the old table untouched; they are not evidence.
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinements_keyed' AND type='table'").fetchone():
             return {}
         return {
             identity: json.loads(data)
-            for identity, data in db.execute("SELECT case_id, data FROM refinements WHERE session=?", (session,))
+            for identity, data in db.execute("SELECT case_id, data FROM refinements_keyed WHERE session=?", (session,))
         }
 
     def joined_case(identity, record):
@@ -819,23 +820,44 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             test = refinements.get(entry["id"])
             if case is not None:
                 hints = [entry["weights"].get(entry["answers"][q]) if entry["blind"] else None for q in QUESTIONS]
-                item["needs_images"] = (
-                    test.get("missing", True)
-                    if test
-                    else any(
-                        row is None or not row.image.is_file() for _, row in refine.variant_plan(case, catalog, hints)
+                if test and refine.pending_question(test) is None:
+                    plan, _ = refine.next_plan(case, catalog, test)
+                    item["action"] = (
+                        "View result"
+                        if plan is None
+                        else "Prepare commands"
+                        if any(not variant["output"] for variant in plan)
+                        else "Vote"
                     )
-                )
+                elif test:
+                    item["action"] = (
+                        "Refresh saved images"
+                        if test.get("waiting")
+                        else "Prepare commands"
+                        if test.get("missing")
+                        else "Resume vote"
+                        if test["answers"]
+                        else "Vote"
+                    )
+                else:
+                    plan = refine.variant_plan(case, catalog, hints)
+                    item["action"] = (
+                        "Refresh saved images"
+                        if any(row and not row.image.is_file() for _, row in plan)
+                        else "Prepare commands"
+                        if any(row is None for _, row in plan)
+                        else "Vote"
+                    )
             if test:
-                complete = [run for run in [*test.get("history", []), test] if len(run["answers"]) == 2]
+                complete = [run for run in [*test.get("history", []), test] if refine.pending_question(run) is None]
                 finding = next(
                     (run for run in reversed(complete) if not run["exploratory"]), complete[-1] if complete else None
                 )
                 if finding:
-                    weights = [
-                        None if pick is None else "Removed" if pick["weight"] is None else pick["weight"]
-                        for pick in refine.picks(finding)
-                    ]
+                    weights = {
+                        question: None if pick is None else "Removed" if pick["weight"] is None else pick["weight"]
+                        for question, pick in refine.picks(finding).items()
+                    }
                     item["refinement"] = {"weights": weights, "controlled": not finding["exploratory"]}
                 item["refinement_count"] = len(complete)
             if previous is None or item["step"] is not None or test:
@@ -849,7 +871,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             raise ValueError("Invalid refinement action.")
         kind, identity = action.get("kind"), action.get("case_id")
         if (
-            kind not in ("open", "refresh", "prepare", "explore", "answer")
+            kind not in ("open", "next", "refresh", "prepare", "explore", "answer")
             or not isinstance(identity, str)
             or not re.fullmatch(r"[a-f0-9]{20}", identity)
         ):
@@ -866,20 +888,23 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             target, original = case
             baseline = original[0][1]
             db.execute(
-                "CREATE TABLE IF NOT EXISTS refinements (session TEXT NOT NULL, case_id TEXT NOT NULL,"
+                "CREATE TABLE IF NOT EXISTS refinements_keyed (session TEXT NOT NULL, case_id TEXT NOT NULL,"
                 " data TEXT NOT NULL, PRIMARY KEY (session, case_id))"
             )
             stored = db.execute(
-                "SELECT data FROM refinements WHERE session=? AND case_id=?", (session, identity)
+                "SELECT data FROM refinements_keyed WHERE session=? AND case_id=?", (session, identity)
             ).fetchone()
             if stored:
                 test = json.loads(stored[0])
-                if kind != "open" and action.get("test_id") != test["id"]:
+                replayed_next = (
+                    kind == "next" and test.get("history") and action.get("test_id") == test["history"][-1]["id"]
+                )
+                if kind != "open" and action.get("test_id") != test["id"] and not replayed_next:
                     raise ValueError("This refinement changed in another tab. Close it and reopen the card.")
-                if kind == "open" and len(test["answers"]) == 2:
+                if not replayed_next and kind in ("open", "next") and refine.pending_question(test) is None:
                     plan, reason = refine.next_plan(case, catalog, test)
                     if plan is None:
-                        return {"answered": 2, "reason": reason, "test_id": test["id"]}
+                        return {"finished": True, "reason": reason, "test_id": test["id"]}
                     history = test.pop("history", [])
                     # Previously linked generations remain tied to their old config names.
                     for index, variant in enumerate(test["variants"]):
@@ -892,7 +917,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     test = {
                         "id": uuid.uuid4().hex,
                         "variants": plan,
-                        "answers": [],
+                        "answers": {},
                         "order": None,
                         "exploratory": False,
                         "history": [*history, test],
@@ -911,7 +936,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 test = {
                     "id": uuid.uuid4().hex,
                     "variants": [{"weight": weight, "output": row.identity if row else None} for weight, row in plan],
-                    "answers": [],
+                    "answers": {},
                     "order": None,
                     "exploratory": False,
                 }
@@ -1034,38 +1059,59 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                             raise ValueError("A different config already exists; it was not overwritten.") from None
             if not missing and test["order"] is None:
                 test["order"] = random.SystemRandom().sample(range(len(located)), len(located))
-                test["exploratory"] = any(found[1] for found in located)
+                test["exploratory"] = (
+                    any(found[1] for found in located)
+                    or len({found[0].settings["request"]["prompt"] for found in located}) != 1
+                )
                 for index, (variant, found) in enumerate(zip(test["variants"], located, strict=True)):
                     variant["output"] = found[0].identity
                     if variant["output"] not in by_output:
                         variant.setdefault("config", refine.config_name(test["id"], index))
             test["missing"] = bool(missing)
+            test["waiting"] = bool(missing and (commands or existing_commands or blocked))
             answers = test["answers"]
             if kind == "answer":
-                index, choice = action.get("index"), action.get("choice")
-                if missing or type(index) is not int or index not in (0, 1) or not isinstance(choice, str):
+                question, choice = action.get("question"), action.get("choice")
+                if missing or question not in refine.QUESTIONS or not isinstance(choice, str):
                     raise ValueError("The refinement is not ready for this answer.")
-                if choice not in {chr(65 + i) for i in range(len(located))} | refine.NON_IMAGE:
+                allowed = {chr(65 + i) for i in range(len(located))} | refine.NON_IMAGE
+                if question == "prompt_fidelity":
+                    allowed.add("none_fit")
+                else:
+                    allowed.add("none_useful")
+                if choice not in allowed:
                     raise ValueError("Invalid refinement choice.")
-                if index == len(answers):
-                    answers.append(choice)
-                elif index >= len(answers) or answers[index] != choice:
+                if question == refine.pending_question(test):
+                    answers[question] = choice
+                elif answers.get(question) != choice:
                     raise ValueError("An answer changed in another tab. Refresh the refinement.")
             db.execute(
-                "INSERT INTO refinements VALUES (?, ?, ?) ON CONFLICT(session, case_id) DO UPDATE SET data=excluded.data",
+                "INSERT INTO refinements_keyed VALUES (?, ?, ?) ON CONFLICT(session, case_id) DO UPDATE SET data=excluded.data",
                 (session, identity, canonical(test)),
             )
         previews = []
-        if not missing and len(answers) < 2:
+        question = refine.pending_question(test)
+        if kind != "answer" and question is None:
+            return {"finished": True, "reason": "Both refinement answers are already saved.", "test_id": test["id"]}
+        prompts, companion_context = {}, {}
+        if not missing and question is not None:
             for i, index in enumerate(test["order"]):
                 label = chr(65 + i)
                 url = f"/refinement-images/{test['id']}/{label}.png"
-                images[url] = located[index][0].image
+                row = located[index][0]
+                images[url] = row.image
                 previews.append({"label": label, "url": url})
+                prompts[label] = row.settings["request"]["prompt"]
+                companion_context[label] = [item.name for item in row.stack if item.name != target and item.weight != 0]
+        shared_prompt = next(iter(prompts.values())) if len(set(prompts.values())) == 1 else None
         return {
             "images": previews,
             "missing": missing,
-            "answered": len(answers),
+            "question": question,
+            "saved_answers": answers,
+            "shared_prompt": shared_prompt,
+            "different_prompts": prompts if shared_prompt is None else {},
+            "companions": companion_context,
             "exploratory": test["exploratory"],
             "commands": (
                 [command for _, _, command in commands]
