@@ -29,6 +29,8 @@
   .pending-answer { min-height: 1.25em; }
   .images { flex: 1 0 10rem; min-height: 10rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: .5rem; }
   .image { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .image.discovery-selected { outline: 2px solid ${color.focus}; outline-offset: -2px; background: ${color.selection}; }
+  .image.discovery-selected:focus-visible { box-shadow: inset 0 0 0 4px ${color.selectionBorder}; }
   .image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
   button, textarea, select { font: inherit; border: 1px solid ${color.buttonBorder}; border-radius: ${size.inputRadius}; }
   button { min-height: ${size.controlContent}; padding: 3px 8px; background: ${color.button}; color: ${color.buttonText}; }
@@ -773,6 +775,13 @@
       (!targetFilter.value || item.target === targetFilter.value) &&
       (!companionFilter.value || companionText(item.companions) === companionFilter.value));
     caseResults.replaceChildren();
+    const describeAnswer = (item, question) => {
+      const selections = item.set_answers?.[question];
+      if (!selections) return resultLabels[item.answers[question]];
+      const describe = accepted => selections.filter(image => image.passed === accepted)
+        .map(image => image.label + " (" + weightText(image.weight) + ")").join(", ") || "none";
+      return "Discovery set · Pass: " + describe(true) + " · Fail: " + describe(false);
+    };
     add(caseResults, "p", "Showing " + Math.min(caseLimit, cases.length) + " of " + cases.length + " completed cases.");
     if (cases.length) {
       table(caseResults, "Saved answers",
@@ -782,10 +791,10 @@
           item.id, item.position ?? "Unknown", item.target, companionText(item.companions),
           ["highest", "lighter", "zero", "removed"].filter(role => Object.hasOwn(item.weights, role))
             .map(role => item.weights[role] ?? "Removed").join(" / "),
-          resultLabels[item.answers.prompt_fidelity], resultLabels[item.answers.other_loras],
+          describeAnswer(item, "prompt_fidelity"), describeAnswer(item, "other_loras"),
           (item.blind ? "Before reveal" : "Other completed") + " · " +
             ({same_image: "Same image", different_image: "Different images",
-              without_two_images: "Not two image choices"})[item.comparison],
+              without_two_images: "Not two image choices", set_answer: "Contains a Discovery set answer"})[item.comparison],
         ]));
     }
     moreResults.hidden = caseLimit >= cases.length;
@@ -829,12 +838,13 @@
     addPromptButton(context, "Full prompt", text);
   }
 
-  function addImageStrip(section, images, onMissing, onLoad) {
+  function addImageStrip(section, images, onMissing, onLoad, onToggle) {
     const strip = add(section, "div");
     strip.className = "images";
     for (const image of images) {
       const button = add(strip, "button");
       button.className = "image";
+      button.dataset.label = image.label;
       add(button, "span", "Inspect " + image.label);
       const preview = add(button, "img");
       preview.alt = "Image " + image.label;
@@ -844,7 +854,12 @@
       });
       if (onLoad) preview.addEventListener("load", onLoad, {once: true});
       preview.src = image.url;
-      button.onclick = () => {
+      button.onclick = event => {
+        if (onToggle && event.ctrlKey) {
+          event.preventDefault();
+          onToggle(image.label);
+          return;
+        }
         detail.src = image.url;
         detail.alt = "Image " + image.label + " at original size";
         dialog.showModal();
@@ -1449,6 +1464,27 @@
         }
       }
     }
+    if (item.discovery_answered_sets?.length || item.discovery_set_details?.length || item.discovery_estimate_blocks?.length) {
+      const signed = add(details, "details");
+      add(signed, "summary", "Discovery pass/fail evidence");
+      labeled(signed, "Context", item.discovery_context);
+      const offered = (item.discovery_answered_sets ?? []).flatMap(answer => answer.outputs.map(mark => [
+        answer.question === "prompt_fidelity" ? "Prompt match" : "Companion effects",
+        weightText(mark.weight), mark.passed ? "Pass" : "Fail", answer.case.slice(0, 12), mark.output.slice(0, 12),
+      ]));
+      if (offered.length) table(signed, "Answers on all offered images",
+        ["Criterion", "Weight", "Result", "Case", "Output"], offered);
+      const lanes = {prompt: "Prompt match", plum: "Companions preserved", lavender: "Visible companion",
+        companion_group: "Companion group (individual effect not determined)"};
+      const rows = (item.discovery_set_details ?? []).map(mark => [
+        weightText(mark.weight), lanes[mark.lane], mark.passed ? "Pass" : "Fail",
+        mark.case.slice(0, 12), mark.output.slice(0, 12),
+      ]);
+      if (rows.length) table(signed, "Evidence attributed to this LoRA", ["Weight", "Criterion", "Result", "Case", "Output"], rows);
+      for (const [weight, reason] of item.discovery_estimate_blocks ?? []) {
+        labeled(signed, "Estimate at " + weightText(weight) + ":", reason);
+      }
+    }
     labeled(details, "Recorded settings", JSON.stringify(item.settings));
     labeled(details, "Saved threshold judgments", JSON.stringify(item.judgments));
     const group = item.analysis_group || "complete";
@@ -1504,22 +1540,34 @@
       " · Opened without an answer: " + coverage.opened_only +
       (coverage.inconsistent ? " · Inconsistent records excluded: " + coverage.inconsistent : ""));
     const both = agreement.same_image + agreement.different_image;
-    add(resultsContent, "p", "Within-case agreement (before reveal): " + agreement.same_image + " same image / " +
+    add(resultsContent, "p", "Legacy preference agreement (before reveal): " + agreement.same_image + " same image / " +
       agreement.different_image + " different, out of " + both + " cases with two image choices. " +
       agreement.without_two_images + " without two image choices. Ties are not assigned to images.");
-    add(resultsContent, "p", "Answer counts use completed cases with both answers cast before reveal. Skip is an explicit answer. None visible shows only saved votes because historical option availability was not recorded.");
-    if (!result.option_groups.length) add(resultsContent, "p", "No completed cases with both answers cast before reveal yet.");
+    add(resultsContent, "p", "Preference counts use the legacy answers to each question in cases completed before reveal. Skip is an explicit answer; None visible shows saved votes only.");
+    if (!result.option_groups.length) add(resultsContent, "p", "No legacy preference answers in cases completed before reveal yet.");
     for (const group of result.option_groups) {
       const rows = [...group.options, "tie", "none_fit", "none_visible", "cannot_tell", "skip"].map(choice => {
         const fidelity = group.answers.prompt_fidelity[choice] ?? 0;
         const companions = group.answers.other_loras[choice] ?? 0;
         if (choice === "none_visible") return [resultLabels[choice], "—", String(companions)];
-        return [resultLabels[choice], fidelity + " / " + group.cases,
-          choice === "none_fit" ? "—" : companions + " / " + group.cases];
+        const promptTotal = group.legacy_denominators?.prompt_fidelity ?? 0;
+        const effectTotal = group.legacy_denominators?.other_loras ?? 0;
+        return [resultLabels[choice], promptTotal ? fidelity + " / " + promptTotal : "—",
+          choice === "none_fit" || !effectTotal ? "—" : companions + " / " + effectTotal];
       });
-      table(resultsContent, (group.size === 2 ? "Pair" : "Triplet") + " · " +
+      table(resultsContent, (group.size === 2 ? "Pair" : group.size === 3 ? "Triplet" : "Four images") + " · " +
         group.options.map(role => resultLabels[role]).join(" / ") + " (" + group.cases + " cases)",
         ["Choice", "Prompt fidelity", "Companion effects"], rows);
+    }
+    const setStats = result.set_stats ?? {};
+    if (questions.some(([key]) => setStats[key]?.answers)) {
+      table(resultsContent, "Discovery selections · cases completed before reveal",
+        ["Criterion", "Set answers", "Image judgments", "Pass", "Fail"],
+        questions.map(([key], index) => {
+          const counts = setStats[key] ?? {};
+          return [index === 0 ? "Prompt match" : "Companion effects", counts.answers ?? 0, counts.offered ?? 0,
+            counts.passed ?? 0, counts.failed ?? 0];
+        }));
     }
     completedCases = result.completed;
     updateFilter(targetFilter, [...new Set(completedCases.map(item => item.target))].sort());
@@ -1660,8 +1708,10 @@
     run(() => request(url), "Opening case…", showCase);
   }
 
+  let discoveryKeys;
   function showCase(view) {
     const {index, total, case: item, state} = view;
+    discoveryKeys = undefined;
     shortcuts.clear();
     main.replaceChildren();
     detail.removeAttribute("src");
@@ -1690,9 +1740,11 @@
     // Matching already guarantees that only the target entry can differ.
     const activeCompanions = item.companions.filter(([name, inactive]) => name !== item.target && !inactive);
     const questionContext = makeQuestionContext(section);
-    addImageStrip(section, item.images, label => {
+    let toggleDiscoveryImage;
+    const strip = addImageStrip(section, item.images, label => {
       add(section, "p", "Image " + label + " could not load. Consider skipping both questions.").className = "error";
-    });
+    }, undefined, label => toggleDiscoveryImage?.(label));
+    const discoveryImages = [...strip.querySelectorAll("button.image")];
     const voting = add(section, "footer");
     voting.className = "voting";
     const review = add(voting, "div");
@@ -1740,9 +1792,17 @@
     const noneVisible = ["N", "none_visible", "None visible"];
     const captions = new Map([...choices, noneFit, noneVisible].map(([, value, caption]) => [value, caption]));
     const unanswered = () => questions.findIndex(([key]) => state.answers[key].choice === null);
+    const answerCaption = answer => answer.choice === "set"
+      ? "Accepted images: " + answer.selected.join(", ")
+      : captions.get(answer.choice);
 
     function showQuestion(active, focusQuestion = false) {
       shortcuts.clear();
+      toggleDiscoveryImage = discoveryKeys = undefined;
+      for (const image of discoveryImages) {
+        image.classList.remove("discovery-selected");
+        image.removeAttribute("aria-pressed");
+      }
       questionContext.replaceChildren();
       questionContext.removeAttribute("tabindex");
       questionContext.scrollLeft = questionContext.scrollTop = 0;
@@ -1763,7 +1823,7 @@
       for (const [questionIndex, [key, wording]] of questions.entries()) {
         if (questionIndex !== active) {
           if (state.answers[key].choice !== null) {
-            const summary = add(history, "div", (questionIndex === 0 ? "Prompt fidelity: " : "Companion effects: ") + captions.get(state.answers[key].choice));
+            const summary = add(history, "div", (questionIndex === 0 ? "Prompt fidelity: " : "Companion effects: ") + answerCaption(state.answers[key]));
             summary.className = "answer-summary";
             const edit = add(summary, "button", "Edit answer");
             edit.setAttribute("aria-label", "Edit answer: " + wording);
@@ -1774,11 +1834,14 @@
       if (active !== -1) {
         const [key, wording] = questions[active];
         if (state.answers[key].choice !== null) {
-          add(history, "span", "Current answer: " + captions.get(state.answers[key].choice));
+          add(history, "span", "Current answer: " + answerCaption(state.answers[key]));
         }
         const heading = add(review, "h3", "Question " + (active + 1) + ": " + wording);
         heading.tabIndex = -1;
         if (focusQuestion) heading.focus({preventScroll: true});
+        add(review, "p", "Ctrl+click or 1–" + item.images.length +
+          " to select every image that passes. Enter saves the selection. Plain click opens zoom.")
+          .className = "card-context";
         const options = add(review, "div");
         options.className = "choices";
         const optionsForQuestion = [...choices];
@@ -1786,20 +1849,72 @@
         else if (activeCompanions.length) optionsForQuestion.push(noneVisible);
         const pending = add(review, "p");
         pending.className = "pending-answer";
+        pending.setAttribute("role", "status");
+        const selected = new Set(state.answers[key].choice === "set" ? state.answers[key].selected : []);
+        let selecting = state.answers[key].choice === "set";
+        const allLoaded = () => discoveryImages.every(button => {
+          const image = button.querySelector("img");
+          return !button.disabled && image.complete && image.naturalWidth > 0;
+        });
+        function paintSelection() {
+          heading.textContent = "Question " + (active + 1) + ": " + (selecting
+            ? (key === "prompt_fidelity" ? "Which images follow the prompt well enough?"
+              : "Which images preserve the companion LoRA effects?")
+            : wording);
+          for (const image of discoveryImages) {
+            const on = selected.has(image.dataset.label);
+            image.classList.toggle("discovery-selected", on);
+            if (selecting) image.setAttribute("aria-pressed", String(on));
+            else image.removeAttribute("aria-pressed");
+          }
+          pending.textContent = selecting
+            ? (selected.size ? "Selected: " + [...selected].sort().join(", ") + " · Enter to save"
+              : "No images selected. Use the explicit None option if none pass.")
+            : "";
+        }
+        function submitAnswer(choice, caption, extra = {}) {
+          if (busy || pendingRetry) return;
+          pending.textContent = "Selected: " + caption + " (waiting for save)";
+          saveAction({kind: "answer", question: key, choice, ...extra}, "Saving answer…", () => {
+            pending.textContent = "Saved: " + caption;
+            const remaining = unanswered();
+            if (remaining === -1) loadCase(index + 1);
+            else showQuestion(remaining, true);
+          });
+        }
+        toggleDiscoveryImage = label => {
+          if (busy || pendingRetry) return;
+          const image = discoveryImages.find(button => button.dataset.label === label);
+          if (!image || image.disabled) return;
+          selecting = true;
+          if (selected.has(label)) selected.delete(label);
+          else selected.add(label);
+          paintSelection();
+        };
+        discoveryKeys = event => {
+          const digit = /^(?:Digit|Numpad)([1-4])$/.exec(event.code);
+          if (digit) {
+            const image = item.images[Number(digit[1]) - 1];
+            if (image) toggleDiscoveryImage(image.label);
+            return true;
+          }
+          if (selecting && (event.key === "Enter" || event.code === "NumpadEnter")) {
+            if (selected.size && allLoaded()) {
+              const labels = [...selected].sort();
+              submitAnswer("set", labels.join(", "), {selected: labels});
+            } else if (selected.size) {
+              pending.textContent = "Wait for all offered images to load before saving a selection.";
+            }
+            return true;
+          }
+          return false;
+        };
+        paintSelection();
         for (const [shortcut, value, caption] of optionsForQuestion) {
           const button = add(options, "button", shortcut + " — " + caption);
           if (value === "none_fit") button.title = "No image follows the prompt well enough.";
           if (value === "none_visible") button.title = "You know the intended companion effects, but no image shows them well enough.";
-          const answer = () => {
-            if (busy || pendingRetry) return;
-            pending.textContent = "Selected: " + caption + " (waiting for save)";
-            saveAction({kind: "answer", question: key, choice: value}, "Saving answer…", () => {
-              pending.textContent = "Saved: " + caption;
-              const remaining = unanswered();
-              if (remaining === -1) loadCase(index + 1);
-              else showQuestion(remaining, true);
-            });
-          };
+          const answer = () => submitAnswer(value, caption);
           button.onclick = answer;
           shortcuts.set(shortcut, answer);
         }
@@ -1821,6 +1936,10 @@
       return;
     }
     if ((!refining && main.hidden) || focused?.closest("[role='tablist']")) return;
+    if (!refining && discoveryKeys?.(event)) {
+      event.preventDefault();
+      return;
+    }
     const answer = (refining ? refinementShortcuts : shortcuts).get(event.key.toUpperCase());
     if (answer) {
       event.preventDefault();
