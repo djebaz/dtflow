@@ -22,9 +22,11 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
-- In LoRA refinement, edit the first answer from the second question without changing the comparison images or their order.
+- In LoRA refinement, edit the first answer from the second question without changing the image order. Returning to Results scrolls to the LoRA card and highlights it in blue for five seconds.
 
-- The LoRA pilot only proposes new refinement generations for weight gaps of at least 0.08. Closer comparisons still work with saved images.
+- The LoRA pilot only proposes new refinement generations for weight gaps of at least 0.08. When eligible, adaptive proposals prefer 0.2 and 0.8 over 0.25 and 0.75. Closer comparisons still work with saved images.
+
+- Pilot debug logs include DTFlow queue dispatch validation. A missing cloud API key is identified without recording its value.
 
 - LoRA prompt hints in Generate, Queues and Workflows use native full-width, collapsed-by-default accordion headers (only one open at a time), with locally retained descriptions, distinct trigger/tag declarations and text-only generation examples loaded on expansion. In Generate, explicit per-field actions apply representable example prompts and generation settings without submitting; other fields, selections and weights remain unchanged (#677, iteration 1).
 
