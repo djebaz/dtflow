@@ -307,7 +307,7 @@
   };
   const selectedPairs = new Map();
   let batches = [], sendingBatch = false, batchNotice = "", observePair, blindRefinement = false;
-  let batchIntent;
+  let batchIntent, awaitingBatch;
   batchHistory.addEventListener("close", () => {
     if (!sendingBatch && batchHistory.contains(batchIntent?.button)) clearBatchIntent();
     scheduleBatchWatch();
@@ -329,17 +329,17 @@
     const running = batches.some(batch => batch.active);
     generation.hidden = !main.hidden || (!showSelection && !running && !batchNotice);
     const slots = [...selectedPairs.values()].flat();
-    const selectionKey = JSON.stringify([showSelection, slots, running, sendingBatch]);
+    const selectionKey = JSON.stringify([showSelection, slots, running, sendingBatch, awaitingBatch]);
     if (!generationSelection.contains(batchIntent?.button) && generationSelection.dataset.key !== selectionKey) {
       generationSelection.dataset.key = selectionKey;
       generationSelection.replaceChildren();
       if (showSelection) {
         const n = slots.length;
         const launch = add(generationSelection, "button", "Generate " + n + " missing image" + (n === 1 ? "" : "s"));
-        launch.disabled = running || sendingBatch;
+        launch.disabled = running || sendingBatch || !!awaitingBatch;
         launch.onclick = () => launchBatch(launch, {slots});
         add(generationSelection, "button", "Clear batch selection").onclick = () => {
-          if (sendingBatch) return;
+          if (sendingBatch || awaitingBatch) return;
           clearBatchIntent();
           selectedPairs.clear();
           generationView();
@@ -363,7 +363,7 @@
 
   function renderBatchHistory() {
     const visible = batches.filter(batch => batch.active || (!batch.dismissed && !removedBatches.has(batch.id)));
-    const key = JSON.stringify([historyLoaded, visible, [...batchActions], sendingBatch]);
+    const key = JSON.stringify([historyLoaded, visible, [...batchActions], sendingBatch, awaitingBatch]);
     if (historyKey === key) return;
     historyKey = key;
     renderBatchList(historyDetail, visible);
@@ -408,7 +408,7 @@
           const n = batch.retry_count;
           const retry = add(actions, "button", "Retry " + n + " failed image" + (n === 1 ? "" : "s"));
           retry.dataset.action = "retry";
-          retry.disabled = sendingBatch || batches.some(item => item.active);
+          retry.disabled = sendingBatch || !!awaitingBatch || batches.some(item => item.active);
           retry.onclick = () => launchBatch(retry, {retry_batch: batch.id}, message => {
             historyStatus.textContent = message;
           });
@@ -485,7 +485,7 @@
   }
 
   function clearBatchIntent(focus = false) {
-    if (!batchIntent) return;
+    if (!batchIntent || awaitingBatch) return;
     const {button, label, title, action, note, keydown} = batchIntent;
     batchIntent = undefined;
     note?.remove();
@@ -516,7 +516,7 @@
   }
 
   async function launchBatch(button, selection, onError = null) {
-    if (sendingBatch || batches.some(batch => batch.active)) return;
+    if (sendingBatch || awaitingBatch || batches.some(batch => batch.active)) return;
     clearBatchIntent();
     if (!button.isConnected) return;
     const keydown = event => {
@@ -542,8 +542,8 @@
       const quote = await request(batchRoute, JSON.stringify({kind: "quote", ...selection}));
       if (!visible()) return;
       if (quote.batch) {
-        batchNotice = "Batch already confirmed. Watching the DTFlow queue…";
-        scheduleBatchWatch();
+        intent.armed = true;
+        awaitBatch(quote.batch, button);
         return;
       }
       const note = add(button.closest(".batch-row") ?? button.parentElement, "div");
@@ -566,7 +566,7 @@
       paintBatchButton(button, label, false);
       if (document.activeElement === document.body) button.focus({preventScroll: true});
       button.onclick = async event => {
-        if (event.detail > 1 || sendingBatch || !visible()) return;
+        if (event.detail > 1 || sendingBatch || awaitingBatch || !visible()) return;
         if (batches.some(batch => batch.active)) {
           clearBatchIntent();
           report(new Error("A batch is already running."));
@@ -578,10 +578,10 @@
         paintBatchButton(button, "Starting…", true);
         let entry;
         try {
-          await request(batchRoute, JSON.stringify({
+          const confirmed = await request(batchRoute, JSON.stringify({
             kind: "confirm", ...selection, ...(isRetry ? {quote: quote.quote} : {}),
           }));
-          batchNotice = "Batch confirmed. Watching the durable DTFlow queue…";
+          awaitBatch(confirmed.batch, button);
           if (!isRetry) selectedPairs.clear();
           entry = quote.slots[0];
         } catch (error) {
@@ -603,6 +603,13 @@
       if (!intent.armed || !visible()) clearBatchIntent();
       generationView();
     }
+  }
+
+  function awaitBatch(id, button) {
+    awaitingBatch = id;
+    paintBatchButton(button, "Starting…", true);
+    batchNotice = "Batch confirmed. Waiting for the DTFlow queue…";
+    scheduleBatchWatch();
   }
 
   let batchWatchTimer, batchWatchInFlight = false, batchWatchAgain = false;
@@ -629,16 +636,19 @@
     let failed = false;
     try {
       const includeHistory = batchHistory.open;
-      const data = await request(batchRoute + (includeHistory ? "?history=1" : ""));
+      const data = await request(batchRoute + (includeHistory || awaitingBatch ? "?history=1" : ""));
       if (document.hidden) return;
       batches = data.batches;
+      if (awaitingBatch && batches.some(batch => batch.id === awaitingBatch)) {
+        awaitingBatch = undefined;
+        clearBatchIntent();
+      }
       hasHistory = data.has_history;
       historyLoaded = includeHistory;
       if (includeHistory && historyStatus.textContent === "Could not read batch history. Still trying.") {
         historyStatus.textContent = "";
       }
-      if (batches.length && (batchNotice.startsWith("Batch confirmed.") ||
-          batchNotice.startsWith("Batch already confirmed.") ||
+      if (!awaitingBatch && batches.length && (batchNotice.startsWith("Batch confirmed.") ||
           batchNotice.startsWith("Cancellation requested."))) batchNotice = "";
       if (restorePair && !busy) {
         const pair = batches.flatMap(batch => batch.slots).find(slot => slot.pair === restorePair);
@@ -657,7 +667,8 @@
       }
     } finally {
       batchWatchInFlight = false;
-      const delay = batchWatchAgain ? 0 : failed ? 5000 : batches.some(batch => batch.active) ? 1500 : 15000;
+      const active = awaitingBatch || batches.some(batch => batch.active);
+      const delay = batchWatchAgain ? 0 : failed ? 5000 : active ? 1500 : 15000;
       batchWatchAgain = false;
       scheduleBatchWatch(delay);
     }
