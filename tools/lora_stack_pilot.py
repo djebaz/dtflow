@@ -3207,7 +3207,7 @@ def serve_gallery(
             elif self.path in ("/", "/index.html"):
                 page = (
                     b'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="1">'
-                    b'<title>Applying selection</title><p>Applying the LoRA selection&hellip;</p>'
+                    b"<title>Applying selection</title><p>Applying the LoRA selection&hellip;</p>"
                     if changing_scope.is_set()
                     else html
                 )
@@ -3460,7 +3460,8 @@ def main():
             while True:
                 lora_selection = read_lora_selection(review_path)
                 rows = [
-                    row for row in eligible_rows
+                    row
+                    for row in eligible_rows
                     if lora_selection is None or all(item.name in lora_selection for item in row.stack)
                 ]
                 print("Selecting cases…", flush=True)
@@ -3502,7 +3503,9 @@ def main():
                 total = len(unique)
                 print(f"Excluded {excluded} reviewed cases.", flush=True)
                 if unavailable:
-                    print(f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True)
+                    print(
+                        f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True
+                    )
                 if not unfinished:
                     print("No unfinished cases in this review queue; opening the gallery for Results.")
                 targets = len({unique[key][0] for key in queue})
