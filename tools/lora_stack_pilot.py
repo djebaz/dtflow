@@ -1667,9 +1667,11 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         kind = action["kind"]
         selected = {}
         retry = action.get("retry_batch")
+        retry_sources = {}
         quote_id = None
         retry_slot = action.get("retry_slot")
-        retry_fields = {"kind", "retry_batch"} if kind == "quote" else {"kind", "retry_batch", "quote"}
+        quote_fields = {"kind"} if kind == "quote" else {"kind", "quote"}
+        retry_fields = quote_fields | {"retry_batch"}
         if set(action) in (retry_fields, retry_fields | {"retry_slot"}):
             if not isinstance(retry, str) or not re.fullmatch(r"[a-f0-9]{32}", retry):
                 raise ValueError("Invalid refinement batch.")
@@ -1685,9 +1687,23 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 ):
                     raise ValueError("Invalid refinement slot.")
             selection = canonical(("retry", retry, pair, slot) if retry_slot else ("retry", retry))
-            quote_id = uuid.uuid4().hex if kind == "quote" else action["quote"]
-            if not isinstance(quote_id, str) or not re.fullmatch(r"[a-f0-9]{32}", quote_id):
-                raise ValueError("Invalid retry confirmation.")
+            retry_sources[retry] = {(pair, slot)} if retry_slot else None
+        elif set(action) == quote_fields | {"retry_pair"}:
+            retry_pair = action["retry_pair"]
+            if not isinstance(retry_pair, dict) or set(retry_pair) != {"pair", "batches"}:
+                raise ValueError("Invalid comparison to retry.")
+            pair, batches = retry_pair["pair"], retry_pair["batches"]
+            if (
+                not isinstance(pair, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", pair)
+                or not isinstance(batches, list)
+                or len(batches) != 2
+                or any(not isinstance(batch, str) or not re.fullmatch(r"[a-f0-9]{32}", batch) for batch in batches)
+            ):
+                raise ValueError("Invalid comparison to retry.")
+            for slot, batch in enumerate(batches):
+                retry_sources.setdefault(batch, set()).add((pair, slot))
+            selection = canonical(("retry_pair", pair, batches))
         else:
             if set(action) != {"kind", "slots"}:
                 raise ValueError("Expected selected slots or a refinement batch to retry.")
@@ -1712,6 +1728,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     raise ValueError("A refinement slot was selected twice.")
                 selected[key] = identity
             selection = canonical(sorted((pair, slot, identity) for (pair, slot), identity in selected.items()))
+        if retry_sources:
+            quote_id = uuid.uuid4().hex if kind == "quote" else action["quote"]
+            if not isinstance(quote_id, str) or not re.fullmatch(r"[a-f0-9]{32}", quote_id):
+                raise ValueError("Invalid retry confirmation.")
         entries, requests, plans = [], [], {}
         with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
             db.execute("BEGIN IMMEDIATE")
@@ -1727,18 +1747,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     raise ValueError("A batch is already running. Wait for it to finish before launching another.")
             if not config_allowed:
                 raise ValueError("A safe configuration destination is unavailable.")
-            if retry:
+            if retry_sources:
                 from dtflow.persistence.queues import QueueError, read_queues
 
-                history = db.execute(
-                    "SELECT slots FROM refinement_batches WHERE session=? AND batch=?", (session, retry)
-                ).fetchone()
-                if not history:
-                    raise ValueError("This batch does not belong to the current review pass.")
-                try:
-                    view = read_queues(state, retry)[0]
-                except QueueError as exc:
-                    raise ValueError("Unable to confirm the previous results. No images were retried.") from exc
                 pending = {
                     plan["pair"]: plan
                     for (data,) in db.execute(
@@ -1746,9 +1757,22 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     )
                     if (plan := json.loads(data))
                 }
-                selected = retryable_slots(source, json.loads(history[0]), pending, view)
-                if retry_slot:
-                    selected = {key: identity for key, identity in selected.items() if key == (pair, slot)}
+                for batch, keys in retry_sources.items():
+                    history = db.execute(
+                        "SELECT slots FROM refinement_batches WHERE session=? AND batch=?", (session, batch)
+                    ).fetchone()
+                    if not history:
+                        raise ValueError("This batch does not belong to the current review pass.")
+                    try:
+                        view = read_queues(state, batch)[0]
+                    except QueueError as exc:
+                        raise ValueError("Unable to confirm the previous results. No images were retried.") from exc
+                    eligible = retryable_slots(source, json.loads(history[0]), pending, view)
+                    if keys is not None:
+                        if not keys.issubset(eligible):
+                            raise ValueError("An image is no longer eligible for retry. Check the comparison again.")
+                        eligible = {key: identity for key, identity in eligible.items() if key in keys}
+                    selected.update(eligible)
                 if not selected:
                     raise ValueError("There are no confirmed failures to retry in this batch.")
             for (pair, slot), identity in selected.items():
@@ -1771,7 +1795,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     variant["output"] is not None
                     or found
                     or (
-                        not retry
+                        not retry_sources
                         and (
                             variant.get("request_id")
                             or report["state"] != "Waiting"

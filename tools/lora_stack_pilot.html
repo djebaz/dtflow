@@ -426,13 +426,14 @@
     openFollowup({...pair, observe_pair: pair.pair});
   }
 
-  async function launchBatch(slots, retryBatch = null, retrySlot = null, onError = null) {
+  async function launchBatch(slots, retryBatch = null, retrySlot = null, onError = null, retryPair = null) {
     if (sendingBatch || batches.some(batch => batch.active)) return;
     sendingBatch = true;
     batchNotice = "";
-    if (retryBatch) historyStatus.textContent = "";
+    const isRetry = !!(retryBatch || retryPair);
+    if (retryBatch && !onError) historyStatus.textContent = "";
     generationView();
-    const selection = retryBatch ? {
+    const selection = retryPair ? {retry_pair: retryPair} : retryBatch ? {
       retry_batch: retryBatch, ...(retrySlot ? {retry_slot: retrySlot} : {}),
     } : {slots};
     try {
@@ -440,7 +441,7 @@
       if (!quote.batch) {
         const n = quote.slots.length;
         document.querySelector("#generation-heading").textContent =
-          (retryBatch ? "Retry " + n + " failed image" : "Generate " + n + " missing image") +
+          (isRetry ? "Retry " + n + " failed image" : "Generate " + n + " missing image") +
           (n === 1 ? "" : "s") + " · " + quote.engine;
         document.querySelector("#generation-warning").textContent =
           "This uses DT+ credits. " + n + " image" + (n === 1 ? "" : "s") +
@@ -456,11 +457,11 @@
         await done;
         if (generationConfirm.returnValue !== "confirm") return;
         await request(batchRoute, JSON.stringify({
-          kind: "confirm", ...selection, ...(retryBatch ? {quote: quote.quote} : {}),
+          kind: "confirm", ...selection, ...(isRetry ? {quote: quote.quote} : {}),
         }));
         batchNotice = "Batch confirmed. Watching the durable DTFlow queue…";
       }
-      if (!retryBatch) selectedPairs.clear();
+      if (!isRetry) selectedPairs.clear();
       const entry = quote.slots?.[0];
       if (entry && main.hidden && refinementPanel.hidden) {
         showRefinementPair({id: entry.case_id, pair: entry.pair, target: entry.target});
@@ -635,7 +636,7 @@
     resultsPanel.hidden = true;
     refinementPanel.hidden = false;
     const active = () => version === followupVersion && !refinementPanel.hidden;
-    let backReason, comparison, watchedPair = item.observe_pair, advanceBatch;
+    let backReason, comparison, watchedPair = item.observe_pair, advanceBatch, pairRetry;
     function back(reason) {
       leaveRefinement();
       resultsPanel.hidden = false;
@@ -649,7 +650,7 @@
       (card?.querySelector("button") ?? card?.querySelector("h3"))?.focus({preventScroll: true});
     }
     function frame(voting) {
-      comparison = undefined;
+      comparison = pairRetry = undefined;
       blindRefinement = voting;
       generationView();
       refinementPanel.replaceChildren();
@@ -799,6 +800,8 @@
           add(actions, "button", "Check for saved images").onclick = () => {
             act({kind: "refresh", pair: result.pending});
           };
+          pairRetry = add(actions, "button", "Retry 2 failed images");
+          pairRetry.hidden = true;
         }
         heading.focus();
         return;
@@ -919,6 +922,21 @@
           }
         }
       }
+      const running = current.some(batch => batch.active);
+      const showRetryError = error => {
+        if (active()) status.textContent = error;
+      };
+      if (pairRetry) {
+        const first = latestSlots.get(0), second = latestSlots.get(1);
+        pairRetry.hidden = !(first?.slot.can_retry && second?.slot.can_retry);
+        pairRetry.disabled = running;
+        pairRetry.onclick = pairRetry.hidden ? null : () => {
+          status.textContent = "";
+          launchBatch([], null, null, showRetryError, {
+            pair: watchedPair, batches: [first.batch.id, second.batch.id],
+          });
+        };
+      }
       for (const {batch, slot} of latestSlots.values()) {
         const row = refinementPanel.querySelector(`[data-slot="${slot.slot}"]`);
         if (!row) continue;
@@ -937,12 +955,10 @@
             retry.className = "retry-slot";
             retry.setAttribute("aria-label", "Retry image at weight " + slot.weight);
           }
-          retry.disabled = current.some(item => item.active);
+          retry.disabled = running;
           retry.onclick = () => {
             status.textContent = "";
-            launchBatch([], batch.id, {pair: slot.pair, slot: slot.slot}, error => {
-              if (active()) status.textContent = error;
-            });
+            launchBatch([], batch.id, {pair: slot.pair, slot: slot.slot}, showRetryError);
           };
         }
       }
