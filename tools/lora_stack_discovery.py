@@ -2,8 +2,8 @@
 
 import hashlib
 import json
-from collections import Counter, defaultdict
-from itertools import combinations
+from collections import Counter, defaultdict, deque
+from itertools import combinations, islice
 
 
 def fingerprint(value):
@@ -36,7 +36,29 @@ def case_info(case, keys, kind="exact", shared=()):
     stacks = {row.identity: tuple(map(entry_key, row.stack)) for _, row in variants}
     options = sorted(set(stacks.values()))
     query = fingerprint([target, keys[base.identity], options])
-    return {"query": query, "subject": target, "kind": kind, "shared": shared, "stacks": stacks}
+    # Use exact asset identities for evidence and omit weight-only differences
+    # from the diversity keys. A shared stack is its own evidence subject.
+    common = set.intersection(*(set(stack) for stack in options))
+    anchor = tuple(entry for entry in options[0] if entry in common and entry[3] > 0)
+    if kind == "stack":
+        subject = ("stack", anchor)
+        companions = tuple(entry[:3] for entry in anchor)
+    else:
+        assets = sorted({entry[:3] for stack in options for entry in stack if entry[0] == target})
+        subject = ("weight", tuple(assets))
+        companions = tuple(entry[:3] for entry in options[0] if entry[0] != target and entry[3] > 0)
+    request = base.settings["request"]
+    context = fingerprint([request.get(key) for key in ("model", "prompt", "negative_prompt", "width", "height")])
+    return {
+        "query": query,
+        "subject": target,
+        "evidence_subject": subject,
+        "kind": kind,
+        "shared": shared,
+        "stacks": stacks,
+        "companions": companions,
+        "context": context,
+    }
 
 
 def extra_cases(rows, keys, target):
@@ -103,45 +125,95 @@ def extra_cases(rows, keys, target):
         )
 
 
-def rank_cases(ids, metadata, history):
-    """Rank unresolved questions, not differences in seed or sampler."""
+def rank_cases(ids, metadata, history, previous=None):
+    """Interleave subjects and contexts before using informative evidence to break ties."""
     coverage = Counter()
-    seen_variants = defaultdict(lambda: defaultdict(set))
+    observations = defaultdict(lambda: defaultdict(set))
     strength = defaultdict(set)
     for identity, record in history:
         info = metadata.get(identity)
         if not info or record.get("target_lora") != info["subject"]:
             continue
-        answers = record["answers"]
-        if any(answer["revealed_before_vote"] is not False for answer in answers.values()):
-            continue
-        coverage[info["subject"]] += 1
-        images = record["display_to_output"]
-        for question, answer in answers.items():
-            ids_by_label = {key: value["output_id"] for key, value in images.items()}
-            selected = (
-                answer["selected"]
-                if answer["choice"] == "set"
-                else [ids_by_label[answer["choice"]]]
-                if answer["choice"] in ids_by_label
-                else []
-            )
-            if selected:
+        subject = info["evidence_subject"]
+        labels = {key: value["output_id"] for key, value in record["display_to_output"].items()}
+        offered = tuple(sorted(set(info["stacks"].values())))
+        informative = False
+        for question, answer in record["answers"].items():
+            choice = answer["choice"]
+            if answer["revealed_before_vote"] is not False or choice in (None, "skip", "cannot_tell"):
+                continue
+            if choice == "set" or choice in labels:
+                selected = answer["selected"] if choice == "set" else [labels[choice]]
                 observed = frozenset(info["stacks"][key] for key in selected if key in info["stacks"])
-                if observed:
-                    seen_variants[info["subject"]][question, info["query"]].add(observed)
-                    strength[info["subject"]].add(info["query"])
+                if not observed:
+                    continue
+                outcome = ("selected", observed)
+            elif choice in ("none_fit", "none_visible", "tie"):
+                outcome = (choice, frozenset())
+            else:
+                continue
+            informative = True
+            # Compare the same offered weight/stack alternatives across contexts,
+            # not identical image fingerprints. Context-dependent preferences
+            # are a reason to explore, not proof that either vote was wrong.
+            observations[subject][question, offered].add(outcome)
+        if informative:
+            coverage[subject] += 1
+            strength[subject].add(info["query"])
 
     def priority(identity):
         info = metadata[identity]
-        subject = info["subject"]
+        subject = info["evidence_subject"]
         if not coverage[subject]:
-            return (0, 0, info["kind"] != "stack", identity), "First blind evidence for this target"
-        if any(len(variants) > 1 for variants in seen_variants[subject].values()):
-            return (1, coverage[subject], info["kind"] != "stack", identity), "Check differing preferences"
-        if strength[subject] and info["query"] not in strength[subject]:
-            return (2, coverage[subject], info["kind"] != "stack", identity), "Check a preference in another context"
-        return (3, coverage[subject], info["kind"] != "stack", identity), "Add evidence from saved images"
+            return (0, 0, identity), "Explore a subject with no informative blind evidence"
+        offered = tuple(sorted(set(info["stacks"].values())))
+        if any(
+            len(outcomes) > 1
+            for (_, options), outcomes in observations[subject].items()
+            if options == offered
+        ):
+            return (1, coverage[subject], identity), "Explore differing preferences in comparable alternatives"
+        if info["query"] not in strength[subject]:
+            return (2, coverage[subject], identity), "Explore a new comparison context"
+        return (3, coverage[subject], identity), "Diversify evidence from saved images"
 
-    ranked = sorted((priority(identity), identity) for identity in ids)
-    return [identity for _, identity in ranked], {identity: reason for (_, reason), identity in ranked}
+    priorities = {identity: priority(identity) for identity in ids}
+    buckets = defaultdict(lambda: defaultdict(deque))
+    for identity in sorted(priorities, key=lambda key: priorities[key][0]):
+        info = metadata[identity]
+        buckets[info["evidence_subject"]][info["companions"], info["context"]].append(identity)
+
+    # Each round visits every remaining subject once. Within each subject,
+    # rotate through distinct companion/context groups before repeating one.
+    groups = {
+        subject: deque(sorted(by_context.values(), key=lambda items: priorities[items[0]][0]))
+        for subject, by_context in buckets.items()
+    }
+    ranked = []
+    last = metadata.get(previous)
+    while groups:
+        subjects = deque(sorted(groups, key=lambda subject: priorities[groups[subject][0][0]][0]))
+        while subjects:
+            # Bounded lookahead avoids consecutive contexts where alternatives
+            # exist without repeatedly sorting the entire remaining library.
+            def diversity(subject):
+                info = metadata[groups[subject][0][0]]
+                return (
+                    bool(last and info["evidence_subject"] == last["evidence_subject"]),
+                    bool(last and info["context"] == last["context"]),
+                    bool(last and info["companions"] == last["companions"]),
+                    priorities[groups[subject][0][0]][0],
+                )
+
+            subject = min(islice(subjects, 8), key=diversity)
+            subjects.remove(subject)
+            contexts = groups[subject]
+            options = contexts.popleft()
+            identity = options.popleft()
+            ranked.append(identity)
+            last = metadata[identity]
+            if options:
+                contexts.append(options)
+            if not contexts:
+                del groups[subject]
+    return ranked, {identity: reason for identity, (_, reason) in priorities.items()}
