@@ -740,8 +740,9 @@
       const expectedBatch = awaitingBatch;
       const data = await request(batchRoute + (includeHistory || expectedBatch ? "?history=1" : ""));
       if (document.hidden) return;
-      const gridSettled = data.batches.some(batch => !batch.active && batch.slots.some(slot => slot.grid)
+      const settledGridBatch = data.batches.find(batch => !batch.active && batch.slots.some(slot => slot.grid)
         && (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
+      const gridTarget = settledGridBatch?.slots.find(slot => slot.grid)?.target;
       batches = data.batches;
       if (expectedBatch && awaitingBatch === expectedBatch && batches.some(batch => batch.id === expectedBatch)) {
         awaitingBatch = undefined;
@@ -762,7 +763,9 @@
         }
       }
       observePair?.(batches);
-      if (gridSettled && !resultsPanel.hidden && !batchIntent) void loadResults();
+      if (gridTarget && !resultsPanel.hidden && !batchIntent) {
+        void loadResults(gridTarget, undefined, {highlight: true});
+      }
       generationView();
     } catch {
       failed = true;
@@ -931,6 +934,23 @@
     generationView();
   }
 
+  function highlightResultCard(target) {
+    requestAnimationFrame(() => {
+      if (resultsPanel.hidden) return;
+      const card = targetCards.get(target)?.node;
+      if (!card?.isConnected) return;
+      const group = card.closest(".result-group");
+      if (group) group.open = true;
+      const title = card.querySelector("h3");
+      title.tabIndex = -1;
+      title.focus({preventScroll: true});
+      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      card.scrollIntoView({block: "start", inline: "nearest", behavior: reducedMotion ? "instant" : "smooth"});
+      card.classList.add("refinement-updated");
+      setTimeout(() => card.classList.remove("refinement-updated"), 5000);
+    });
+  }
+
   function openFollowup(item) {
     const version = ++followupVersion;
     resultsPanel.hidden = true;
@@ -952,20 +972,7 @@
         (card?.querySelector("button") ?? card?.querySelector("h3"))?.focus({preventScroll: true});
         return;
       }
-      requestAnimationFrame(() => {
-        if (resultsPanel.hidden) return;
-        const updated = targetCards.get(item.target)?.node;
-        if (!updated?.isConnected) return;
-        const group = updated.closest(".result-group");
-        if (group) group.open = true;
-        const title = updated.querySelector("h3");
-        title.tabIndex = -1;
-        title.focus({preventScroll: true});
-        const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-        updated.scrollIntoView({block: "start", inline: "nearest", behavior: reducedMotion ? "instant" : "smooth"});
-        updated.classList.add("refinement-updated");
-        setTimeout(() => updated.classList.remove("refinement-updated"), 5000);
-      });
+      highlightResultCard(item.target);
     }
     function frame(voting) {
       if (!sendingBatch && refinementPanel.contains(batchIntent?.button)) clearBatchIntent();
@@ -1783,7 +1790,7 @@
     renderTargetOrder();
   }
 
-  async function loadResults(focusTarget, reason) {
+  async function loadResults(focusTarget, reason, {highlight = false} = {}) {
     const version = ++resultsVersion;
     const preferenceVersion = orderRevision;
     resultsStatus.textContent = "Reading saved votes…";
@@ -1801,7 +1808,8 @@
       if (typeof focusTarget === "string") {
         const card = targetCards.get(focusTarget)?.node;
         if (card && reason) add(card.querySelector(".card-body"), "p", reason).className = "card-context";
-        card?.querySelector("button")?.focus();
+        if (highlight) highlightResultCard(focusTarget);
+        else card?.querySelector("button")?.focus();
       }
       resultsStatus.textContent = "Current " + (result.fresh ? "fresh (-r)" : "ordinary") + " review pass (" +
         result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded." +
