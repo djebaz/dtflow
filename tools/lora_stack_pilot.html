@@ -303,12 +303,14 @@
     historyStatus.textContent = "";
     batchHistory.showModal();
     generationView();
+    scheduleBatchWatch();
   };
   const selectedPairs = new Map();
   let batches = [], sendingBatch = false, batchNotice = "", observePair, blindRefinement = false;
   let batchIntent;
   batchHistory.addEventListener("close", () => {
     if (!sendingBatch && batchHistory.contains(batchIntent?.button)) clearBatchIntent();
+    scheduleBatchWatch();
   });
   const batchRoute = "/refinement-batches";
   const resumeKey = "dtflow-refinement-batch-pair";
@@ -471,6 +473,7 @@
     } finally {
       batchActions.delete(batch.id);
       generationView();
+      scheduleBatchWatch();
     }
   }
 
@@ -540,6 +543,7 @@
       if (!visible()) return;
       if (quote.batch) {
         batchNotice = "Batch already confirmed. Watching the DTFlow queue…";
+        scheduleBatchWatch();
         return;
       }
       const note = add(button.closest(".batch-row") ?? button.parentElement, "div");
@@ -586,6 +590,7 @@
           sendingBatch = false;
           clearBatchIntent();
           generationView();
+          scheduleBatchWatch();
         }
         if (entry && main.hidden && refinementPanel.hidden && !batchHistory.open) {
           showRefinementPair({id: entry.case_id, pair: entry.pair, target: entry.target});
@@ -600,10 +605,32 @@
     }
   }
 
+  let batchWatchTimer, batchWatchInFlight = false, batchWatchAgain = false;
+
+  function scheduleBatchWatch(delay = 0) {
+    clearTimeout(batchWatchTimer);
+    if (!localGallery || document.hidden) return;
+    if (batchWatchInFlight) {
+      batchWatchAgain = true;
+      return;
+    }
+    batchWatchTimer = setTimeout(watchGeneration, delay);
+  }
+
+  document.addEventListener("visibilitychange", () => scheduleBatchWatch());
+
   async function watchGeneration() {
+    if (document.hidden) return;
+    if (sendingBatch || refinementSaving || batchActions.size) {
+      scheduleBatchWatch(1000);
+      return;
+    }
+    batchWatchInFlight = true;
+    let failed = false;
     try {
       const includeHistory = batchHistory.open;
       const data = await request(batchRoute + (includeHistory ? "?history=1" : ""));
+      if (document.hidden) return;
       batches = data.batches;
       hasHistory = data.has_history;
       historyLoaded = includeHistory;
@@ -611,6 +638,7 @@
         historyStatus.textContent = "";
       }
       if (batches.length && (batchNotice.startsWith("Batch confirmed.") ||
+          batchNotice.startsWith("Batch already confirmed.") ||
           batchNotice.startsWith("Cancellation requested."))) batchNotice = "";
       if (restorePair && !busy) {
         const pair = batches.flatMap(batch => batch.slots).find(slot => slot.pair === restorePair);
@@ -622,12 +650,16 @@
       observePair?.(batches);
       generationView();
     } catch {
+      failed = true;
       if (batchHistory.open && !historyLoaded) historyStatus.textContent = "Could not read batch history. Still trying.";
       if (batches.length) {
         generationSummary.textContent = "Could not read the batch status. Still watching; no work was resubmitted.";
       }
     } finally {
-      setTimeout(watchGeneration, 1500);
+      batchWatchInFlight = false;
+      const delay = batchWatchAgain ? 0 : failed ? 5000 : batches.some(batch => batch.active) ? 1500 : 15000;
+      batchWatchAgain = false;
+      scheduleBatchWatch(delay);
     }
   }
 
@@ -1103,6 +1135,7 @@
       }
     };
     heading.focus();
+    scheduleBatchWatch();
     act(item.observe_pair ? {kind: "observe", pair: item.observe_pair}
       : item.check_pair ? {kind: "refresh", pair: item.check_pair} : {kind: "open"});
   }
@@ -1427,7 +1460,10 @@
     };
   }
   resultsTab.disabled = !localGallery;
-  refreshResults.onclick = () => loadResults();
+  refreshResults.onclick = () => {
+    scheduleBatchWatch();
+    loadResults();
+  };
   targetFilter.onchange = companionFilter.onchange = () => showCompleted(true);
   moreResults.onclick = () => { caseLimit += 20; showCompleted(); };
 
@@ -1628,6 +1664,6 @@
   });
   if (localGallery) {
     loadCase();
-    watchGeneration();
+    scheduleBatchWatch();
   }
 </script>

@@ -1049,49 +1049,49 @@ def serve_gallery(
                     )
                 }
             records = threshold_records(db)
-            support = estimate_support(signals, records)
+        support = estimate_support(signals, records)
 
-            # For an unjudged LoRA, show its strongest discovery context.
-            # Pending plans and existing judgments keep their own context.
-            visible = dict(selected)
-            scores = {target: (0, 0, 0) for target in visible}
-            for context, lanes in signals.items():
-                identity = by_context[context]
-                target = contexts[identity][0]
-                matches = [seen for seen in support[target].values() if context in seen]
-                score = (
-                    sum(len(seen) for seen in matches),
-                    sum(bool(seen[context]["plum"]) for seen in matches),
-                    sum(unique_images(sources) for weights in lanes.values() for sources in weights.values()),
+        # For an unjudged LoRA, show its strongest discovery context.
+        # Pending plans and existing judgments keep their own context.
+        visible = dict(selected)
+        scores = {target: (0, 0, 0) for target in visible}
+        for context, lanes in signals.items():
+            identity = by_context[context]
+            target = contexts[identity][0]
+            matches = [seen for seen in support[target].values() if context in seen]
+            score = (
+                sum(len(seen) for seen in matches),
+                sum(bool(seen[context]["plum"]) for seen in matches),
+                sum(unique_images(sources) for weights in lanes.values() for sources in weights.values()),
+            )
+            if score > scores.get(target, (0, 0, 0)):
+                scores[target] = score
+                visible[target] = identity
+        for known in (records, plans):
+            for context in known:
+                if context not in by_context:
+                    continue
+                preferred = known[context].get("anchor") if known is plans else None
+                identity = (
+                    preferred
+                    if preferred in contexts and contexts[preferred][-1] == context
+                    else by_context[context]
                 )
-                if score > scores.get(target, (0, 0, 0)):
-                    scores[target] = score
+                visible[contexts[identity][0]] = identity
+            for target, identity in selected.items():
+                if contexts[identity][-1] in known:
                     visible[target] = identity
-            for known in (records, plans):
-                for context in known:
-                    if context not in by_context:
-                        continue
-                    preferred = known[context].get("anchor") if known is plans else None
-                    identity = (
-                        preferred
-                        if preferred in contexts and contexts[preferred][-1] == context
-                        else by_context[context]
-                    )
-                    visible[contexts[identity][0]] = identity
-                for target, identity in selected.items():
-                    if contexts[identity][-1] in known:
-                        visible[target] = identity
-            targets = []
-            for identity in visible.values():
-                context = contexts[identity][-1]
-                target = contexts[identity][0]
-                judgments, variants = records.get(context, {}), candidates(identity)
-                targets.append(
-                    {
-                        **projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {})),
-                        **readiness(identity, variants, judgments, plans.get(context)),
-                    }
-                )
+        targets = []
+        for identity in visible.values():
+            context = contexts[identity][-1]
+            target = contexts[identity][0]
+            judgments, variants = records.get(context, {}), candidates(identity)
+            targets.append(
+                {
+                    **projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {})),
+                    **readiness(identity, variants, judgments, plans.get(context)),
+                }
+            )
         return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
 
     def next_pair(variants, records):
@@ -1926,7 +1926,7 @@ def serve_gallery(
             return False
 
         batches = []
-        with closing(review_connection(review_path, read_only=True)) as db, closing(attempts_connection()) as source:
+        with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_batches'").fetchone():
                 return {"batches": [], "has_history": False}
@@ -1946,12 +1946,14 @@ def serve_gallery(
                 if (pair := json.loads(raw))
             }
             records = threshold_records(db)
-            for position, (batch, data, cap, outcome) in enumerate(
-                db.execute(
-                    "SELECT batch, slots, cap, outcome FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
-                    (session,),
-                )
-            ):
+            batch_rows = db.execute(
+                "SELECT batch, slots, cap, outcome FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
+                (session,),
+            ).fetchall()
+
+        # Release the review snapshot before reading other databases or verifying image files.
+        with closing(attempts_connection()) as source:
+            for position, (batch, data, cap, outcome) in enumerate(batch_rows):
                 entries = json.loads(data)
                 ready, checked, counts = {}, {}, dict.fromkeys(("queued", "running", "saved", "failed"), 0)
                 active = batch in workers and workers[batch].is_alive()
