@@ -41,12 +41,18 @@ def entry_key(entry):
     return entry.name, entry.wire, entry.digest, float(entry.weight)
 
 
+def is_substack(smaller, larger):
+    """Match ordered, unchanged entries; a swap or a different weight is not a removal."""
+    remaining = iter(larger)
+    return len(smaller) < len(larger) and all(entry in remaining for entry in smaller)
+
+
 def case_info(case, keys, kind="exact", shared=()):
     target, variants = case
     base = variants[0][1]
     stacks = {row.identity: tuple(map(entry_key, row.stack)) for _, row in variants}
     options = sorted(set(stacks.values()))
-    query = fingerprint([target, keys[base.identity], options])
+    removal = False
     # Use exact asset identities for evidence and omit weight-only differences
     # from the diversity keys. A shared stack is its own evidence subject.
     common = set.intersection(*(set(stack) for stack in options))
@@ -54,7 +60,15 @@ def case_info(case, keys, kind="exact", shared=()):
     if kind == "stack":
         subject = ("stack", anchor)
         companions = tuple(entry[:3] for entry in anchor)
+        ordered = sorted(options, key=len)
+        removal = (
+            len(ordered) > 1
+            and len(ordered[-1]) - len(ordered[0]) <= 2
+            and all(is_substack(smaller, larger) for smaller, larger in zip(ordered, ordered[1:], strict=False))
+        )
+        query = fingerprint([subject, keys[base.identity], options])
     else:
+        query = fingerprint([target, keys[base.identity], options])
         assets = sorted({entry[:3] for stack in options for entry in stack if entry[0] == target})
         subject = ("weight", tuple(assets))
         companions = tuple(entry[:3] for entry in options[0] if entry[0] != target and entry[3] > 0)
@@ -66,6 +80,7 @@ def case_info(case, keys, kind="exact", shared=()):
         "subject": target,
         "evidence_subject": subject,
         "kind": kind,
+        "removal": removal,
         "shared": shared,
         "stacks": stacks,
         "companions": companions,
@@ -117,25 +132,52 @@ def extra_cases(rows, keys, target):
             continue
         if target and not any(asset[0].casefold() == target for asset in additions[0]):
             continue
-        primary = next(
-            (asset[0] for asset in additions[0] if not target or asset[0].casefold() == target),
-            additions[0][0][0],
-        )
-        choices = [variations[key] for key in additions[:2]]
+        selections = [additions[:2]]
         if baseline:
-            choices.append(baseline)
-        signature = tuple(sorted(row.identity for row in choices))
-        if signature in seen:
-            continue
-        seen.add(signature)
-        yield (
-            (
-                primary,
-                [(next((entry.weight for entry in row.stack if entry.name == primary), None), row) for row in choices],
-            ),
-            "stack",
-            tuple(entry[0] for entry in anchor if entry[3] > 0),
-        )
+            # Prefer one saved full stack plus its one- and two-removal
+            # variants over unrelated additions around the same anchor.
+            ladders = []
+            full_stacks = {extra: tuple(map(entry_key, variations[extra].stack)) for extra in additions}
+            for extra, full in full_stacks.items():
+                if target and not any(asset[0].casefold() == target for asset in extra):
+                    continue
+                if not is_substack(anchor, full):
+                    continue
+                middle = None
+                if len(extra) == 2:
+                    for asset in sorted(extra):
+                        middle_stack = full_stacks.get((asset,))
+                        if middle_stack and is_substack(anchor, middle_stack) and is_substack(middle_stack, full):
+                            middle = (asset,)
+                            break
+                ladders.append((middle is None, -len(extra), extra, middle))
+            if ladders:
+                _, _, extra, middle = min(ladders)
+                ladder = [extra, middle] if middle else [extra]
+                if not set(selections[0]).issubset(ladder):
+                    selections.insert(0, ladder)
+                else:
+                    selections[0] = ladder
+        for selected in selections:
+            primary = next(
+                (asset[0] for asset in selected[0] if not target or asset[0].casefold() == target),
+                selected[0][0][0],
+            )
+            choices = [variations[key] for key in selected]
+            if baseline:
+                choices.append(baseline)
+            signature = tuple(sorted(row.identity for row in choices))
+            if signature in seen:
+                continue
+            seen.add(signature)
+            yield (
+                (
+                    primary,
+                    [(next((entry.weight for entry in row.stack if entry.name == primary), None), row) for row in choices],
+                ),
+                "stack",
+                tuple(entry[0] for entry in anchor if entry[3] > 0),
+            )
 
 
 def rank_cases(ids, metadata, history, previous=None, *, explain=()):
@@ -189,14 +231,19 @@ def rank_cases(ids, metadata, history, previous=None, *, explain=()):
     def priority(identity):
         info = metadata[identity]
         subject = info["evidence_subject"]
+        addition_or_swap = info["kind"] == "stack" and not info["removal"]
         if not coverage[subject]:
-            return (0, 0, identity), "Explore a subject with no informative blind evidence"
-        offered = tuple(sorted(set(info["stacks"].values())))
-        if (subject, offered) in differing:
-            return (1, coverage[subject], identity), "Explore differing preferences in comparable alternatives"
-        if info["query"] not in strength[subject]:
-            return (2, coverage[subject], identity), "Explore a new comparison context"
-        return (3, coverage[subject], identity), "Diversify evidence from saved images"
+            bucket, reason = 0, "Explore a subject with no informative blind evidence"
+        elif (subject, tuple(sorted(set(info["stacks"].values())))) in differing:
+            bucket, reason = 1, "Explore differing preferences in comparable alternatives"
+        elif info["query"] not in strength[subject]:
+            bucket, reason = 2, "Explore a new comparison context"
+        else:
+            bucket, reason = 3, "Diversify evidence from saved images"
+        if info["removal"]:
+            reason = "Check whether a simpler stack is enough"
+        removal_options = len(info["stacks"]) if info["removal"] else 0
+        return (addition_or_swap, -removal_options, bucket, coverage[subject], identity), reason
 
     ids = tuple(dict.fromkeys(ids))
     priorities = {identity: priority(identity) for identity in dict.fromkeys((*ids, *explain))}
@@ -221,6 +268,7 @@ def rank_cases(ids, metadata, history, previous=None, *, explain=()):
             def diversity(subject, previous_info=last):
                 info = metadata[groups[subject][0][0]]
                 return (
+                    priorities[groups[subject][0][0]][0][0],
                     bool(previous_info and info["evidence_subject"] == previous_info["evidence_subject"]),
                     bool(previous_info and info["focus"] & previous_info["focus"]),
                     bool(previous_info and info["context"] == previous_info["context"]),
