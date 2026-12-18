@@ -554,6 +554,7 @@ async def dispatch_queue(
     preview_gate: PreviewGate | None = None,
     owner_auth: OwnerCloudAuth | None = None,
     on_capacity: Callable[[int], None] | None = None,
+    before_start: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Make this process the dispatch owner and run the queue until it finishes or is cancelled, then auto-play.
 
@@ -565,6 +566,7 @@ async def dispatch_queue(
     A queue started early beside a running one is announced with ``on_overlap``; ``on_next`` still reports each queue
     only when it truly settles. Without ``auto_play`` (the CLI's ``queue start``) it runs exactly the queue it names.
 
+    ``before_start`` can reject a stale explicit start under the ownership lock, before backend work begins.
     ``on_event`` receives ``(queue_id, item_id, event)`` with the queue that owns the item.
 
     A single Generate request (#558) waiting up next starts at once, beside whatever runs, and its provider calls take
@@ -630,6 +632,8 @@ async def dispatch_queue(
     try:
         await store.open()
         owned = True
+        if before_start is not None:
+            before_start()
         if auto_play:
             await store.open_up_next()
             if waiting:

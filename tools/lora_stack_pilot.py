@@ -1558,7 +1558,7 @@ def serve_gallery(
             "cap INTEGER NOT NULL, outcome TEXT)"
         )
 
-    def run_batch(batch, cap, requests):
+    def run_batch(batch, cap, requests, resume_entry=None):
         from dtflow.core.models import BackendError
         from dtflow.persistence.store import StateBusyError
         from dtflow.services.queue_session import REFINEMENT_ORIGIN, create_queue, dispatch_queue
@@ -1570,20 +1570,38 @@ def serve_gallery(
                     (actual, outcome, batch),
                 )
 
+        def recheck_pending():
+            from dtflow.persistence.queues import QueueError, read_queues
+
+            try:
+                view = read_queues(state, batch)[0]
+            except QueueError as exc:
+                raise ValueError("The pending queue can no longer be verified. No image was submitted.") from exc
+            with closing(attempts_connection()) as source, closing(review_connection(review_path, read_only=True)) as db:
+                context = contexts[resume_entry["case_id"]][-1]
+                row = db.execute(
+                    "SELECT data FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+                ).fetchone()
+                plan = json.loads(row[0]) if row else None
+                if not never_started_slot(source, [resume_entry], {resume_entry["pair"]: plan}, view):
+                    raise ValueError("The pending image changed before dispatch. No image was submitted by this retry.")
+
         async def run():
-            await create_queue(
-                state,
-                {"name": "cloud", "concurrency": cap},
-                requests,
-                origin=REFINEMENT_ORIGIN,
-                queue_id=batch,
-            )
-            record("batch.dispatch", batch_id=batch)
+            if resume_entry is None:
+                await create_queue(
+                    state,
+                    {"name": "cloud", "concurrency": cap},
+                    requests,
+                    origin=REFINEMENT_ORIGIN,
+                    queue_id=batch,
+                )
+            record("batch.dispatch", batch_id=batch, existing_queue=resume_entry is not None)
             final = await dispatch_queue(
                 state,
                 batch,
                 auto_play=False,
                 on_capacity=lambda actual: update(actual=actual),
+                before_start=recheck_pending if resume_entry is not None else None,
             )
             summary = final["summary"]
             counts = {key: summary[key] for key in ("pending", "succeeded", "failed", "cancelled", "unknown") if key in summary}
@@ -1652,6 +1670,32 @@ def serve_gallery(
                     )
         record("batch.control", batch_id=batch, action=kind)
         return {"batch": batch}
+
+    def never_started_slot(source, entries, plans, view):
+        from dtflow.services.queue_session import REFINEMENT_ORIGIN
+
+        if (
+            view.get("status") != "paused"
+            or view.get("origin") != REFINEMENT_ORIGIN
+            or view.get("pending_controls")
+            or len(entries) != 1
+            or len(view["items"]) != 1
+            or {event["kind"] for event in view.get("events", [])} != {"created", "origin"}
+        ):
+            return None
+        entry, item = entries[0], view["items"][0]
+        request = entry["request_id"]
+        if item["request_id"] != request or item["state"] != "pending" or item.get("attempt_id") or item.get("failure"):
+            return None
+        plan = plans.get(entry["pair"])
+        if not plan or plan["pair"] != entry["pair"] or plan["anchor"] != entry["case_id"] or plan.get("ready"):
+            return None
+        variant = plan["variants"][entry["slot"]]
+        if variant.get("request_id") != request or variant["output"] is not None:
+            return None
+        if source.execute("SELECT 1 FROM attempts WHERE request_id=? LIMIT 1", (request,)).fetchone():
+            return None
+        return entry
 
     def retryable_slots(source, entries, plans, view):
         """Only retry a settled slot still owned by this batch, never an unknown or saved attempt."""
@@ -1770,6 +1814,8 @@ def serve_gallery(
             if not isinstance(quote_id, str) or not re.fullmatch(r"[a-f0-9]{32}", quote_id):
                 raise ValueError("Invalid retry confirmation.")
         entries, requests, plans = [], [], {}
+        resume_batch = None
+        resume_entry = None
         with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
             db.execute("BEGIN IMMEDIATE")
             batch_table(db)
@@ -1796,7 +1842,7 @@ def serve_gallery(
                 }
                 for batch, keys in retry_sources.items():
                     history = db.execute(
-                        "SELECT slots FROM refinement_batches WHERE session=? AND batch=?", (session, batch)
+                        "SELECT slots, outcome FROM refinement_batches WHERE session=? AND batch=?", (session, batch)
                     ).fetchone()
                     if not history:
                         raise ValueError("This batch does not belong to the current review pass.")
@@ -1804,7 +1850,15 @@ def serve_gallery(
                         view = read_queues(state, batch)[0]
                     except QueueError as exc:
                         raise ValueError("Unable to confirm the previous results. No images were retried.") from exc
-                    eligible = retryable_slots(source, json.loads(history[0]), pending, view)
+                    recorded_entries = json.loads(history[0])
+                    existing = never_started_slot(source, recorded_entries, pending, view) if history[1] else None
+                    if existing:
+                        if len(retry_sources) != 1:
+                            raise ValueError("Retry this not-started image separately.")
+                        resume_batch, resume_entry = batch, existing
+                        eligible = {(existing["pair"], existing["slot"]): existing["case_id"]}
+                    else:
+                        eligible = retryable_slots(source, recorded_entries, pending, view)
                     if keys is not None:
                         if not keys.issubset(eligible):
                             raise ValueError("An image is no longer eligible for retry. Check the comparison again.")
@@ -1842,6 +1896,9 @@ def serve_gallery(
                     )
                 ):
                     raise ValueError("A selected slot is no longer missing or already has an attempt. Reopen the pair.")
+                if resume_entry is not None:
+                    entries.append(resume_entry)
+                    continue
                 raw = source.execute(
                     "SELECT request_json FROM attempts WHERE attempt_id=?", (base.identity.rsplit(":", 1)[0],)
                 ).fetchone()
@@ -1886,21 +1943,24 @@ def serve_gallery(
             quoted_cap, expires, quoted_slots = quotes.pop(quote_key, (0, 0, []))
             if cap != quoted_cap or time.monotonic() > expires or quoted_slots != confirmed_slots:
                 raise ValueError("The confirmation expired or the images or parallelism changed. Confirm again.")
-            batch = uuid.uuid4().hex
-            db.execute(
-                "INSERT INTO refinement_batches VALUES (?, ?, ?, ?, ?, NULL)",
-                (session, batch, selection, canonical(entries), cap),
-            )
-            for context, plan in plans.items():
+            batch = resume_batch or uuid.uuid4().hex
+            if resume_batch:
+                db.execute("UPDATE refinement_batches SET outcome=NULL WHERE session=? AND batch=?", (session, batch))
+            else:
                 db.execute(
-                    "UPDATE refinement_threshold_pending SET data=? WHERE session=? AND context=?",
-                    (canonical(plan), session, context),
+                    "INSERT INTO refinement_batches VALUES (?, ?, ?, ?, ?, NULL)",
+                    (session, batch, selection, canonical(entries), cap),
                 )
+                for context, plan in plans.items():
+                    db.execute(
+                        "UPDATE refinement_threshold_pending SET data=? WHERE session=? AND context=?",
+                        (canonical(plan), session, context),
+                    )
         # The reservation and slot bindings are durable before the one dispatch can start.
         # A crash in this gap can leave an interrupted reservation, never a replay.
-        worker = Thread(target=run_batch, args=(batch, cap, requests), daemon=False)
+        worker = Thread(target=run_batch, args=(batch, cap, requests, resume_entry), daemon=False)
         workers[batch] = worker
-        record("batch.confirmed", batch_id=batch, images=len(requests), cap=cap, retry=bool(retry_sources))
+        record("batch.confirmed", batch_id=batch, images=len(entries), cap=cap, retry=bool(retry_sources))
         worker.start()
         return {"batch": batch}
 
@@ -1987,6 +2047,7 @@ def serve_gallery(
                 retry_slots = (
                     {} if active or not view.get("items") else retryable_slots(source, entries, plans, view)
                 )
+                resumable = never_started_slot(source, entries, plans, view) if not active and outcome else None
                 for entry in entries:
                     identity, pair, slot = entry["case_id"], entry["pair"], entry["slot"]
                     _, base, index, _, _, context = contexts.get(identity, (None,) * 6)
@@ -2014,7 +2075,10 @@ def serve_gallery(
                         elif current == "unknown" or (current == "running" and not active):
                             message = "Outcome uncertain. Check DTFlow before doing anything else."
                         elif current in (None, "pending"):
-                            message = outcome or "Dispatch was interrupted or not started. No automatic retry."
+                            message = (
+                                "This image was not sent to DT+. You can retry it." if entry is resumable
+                                else outcome or "Dispatch was interrupted or not started. No automatic retry."
+                            )
                         else:
                             failure = item.get("failure") or {}
                             asset_failure = asset_failures.get(item.get("item_id"), {})
@@ -2054,7 +2118,8 @@ def serve_gallery(
                     entry.update(
                         status=status,
                         message=message,
-                        can_retry=status == "failed" and (pair, slot) in retry_slots,
+                        can_retry=status == "failed" and ((pair, slot) in retry_slots or entry is resumable),
+                        retry_separately=entry is resumable,
                     )
                 batches.append(
                     {
@@ -2276,6 +2341,11 @@ def serve_gallery(
             except (OSError, ValueError, TypeError, RecursionError):
                 self.reply(400, error="Votes do not match this gallery or the answers are invalid.")
                 return
+            expect_vote = (
+                self.path == "/refine" and isinstance(action, dict) and action.get("kind") == "open"
+                and action.get("expect_vote") is True
+                and isinstance(action.get("case_id"), str) and action["case_id"] in contexts
+            )
             try:
                 if self.path == "/refinement-batches":
                     with launch_lock:
@@ -2283,12 +2353,17 @@ def serve_gallery(
                 else:
                     saved = threshold_action(action) if self.path == "/refine" else save_action(action)
             except ValueError as exc:
+                if expect_vote:
+                    record("vote_not_opened", case_id=action["case_id"], reason="review_state_changed")
                 self.reply(409, error=str(exc))
                 return
             except (OSError, sqlite3.Error) as exc:
                 record_failure("http.failed", exc, method="POST", route=self.path, status=500)
                 self.reply(500, error="Could not write votes. Check the output directory and its permissions.")
                 return
+            if expect_vote and not saved.get("pair"):
+                reason = "no_pair_available" if saved.get("reason") == no_pair else "images_missing"
+                record("vote_not_opened", case_id=action["case_id"], reason=reason)
             self.reply(200, **saved)
 
     with Server(("127.0.0.1", 0), Handler) as server:

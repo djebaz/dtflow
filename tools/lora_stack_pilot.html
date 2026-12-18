@@ -636,10 +636,11 @@
     let failed = false;
     try {
       const includeHistory = batchHistory.open;
-      const data = await request(batchRoute + (includeHistory || awaitingBatch ? "?history=1" : ""));
+      const expectedBatch = awaitingBatch;
+      const data = await request(batchRoute + (includeHistory || expectedBatch ? "?history=1" : ""));
       if (document.hidden) return;
       batches = data.batches;
-      if (awaitingBatch && batches.some(batch => batch.id === awaitingBatch)) {
+      if (expectedBatch && awaitingBatch === expectedBatch && batches.some(batch => batch.id === expectedBatch)) {
         awaitingBatch = undefined;
         clearBatchIntent();
       }
@@ -1101,7 +1102,8 @@
       };
       if (pairRetry) {
         const first = latestSlots.get(0), second = latestSlots.get(1);
-        pairRetry.hidden = !(first?.slot.can_retry && second?.slot.can_retry);
+        pairRetry.hidden = !(first?.slot.can_retry && second?.slot.can_retry) ||
+          first.slot.retry_separately || second.slot.retry_separately;
         pairRetry.disabled = running;
         pairRetry.onclick = pairRetry.hidden ? null : () => {
           status.textContent = "";
@@ -1148,7 +1150,8 @@
     heading.focus();
     scheduleBatchWatch();
     act(item.observe_pair ? {kind: "observe", pair: item.observe_pair}
-      : item.check_pair ? {kind: "refresh", pair: item.check_pair} : {kind: "open"});
+      : item.check_pair ? {kind: "refresh", pair: item.check_pair}
+        : {kind: "open", expect_vote: item.action === "Vote on this pair"});
   }
 
   const thresholdLabels = {effect: "Useful target LoRA effect", prompt: "Good enough prompt match"};
