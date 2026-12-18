@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -732,8 +733,34 @@ def open_gallery_browser(url):
     print("Could not open the default browser. Open the printed gallery URL manually.", flush=True)
 
 
-def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser, state, fresh=False, rows=()):
+def serve_gallery(
+    review_path, session, queue, cases, html, token, *, open_browser, state, fresh=False, rows=(), log_enabled=False
+):
     images = {}
+
+    def record(event_name, *, level=logging.INFO, **data):
+        if log_enabled:
+            from dtflow.diagnostics import event
+
+            event(logging.getLogger("dtflow.pilot"), f"pilot.{event_name}", level=level, data=data)
+
+    def record_failure(event_name, exc, **data):
+        if not log_enabled:
+            return
+        # The exception text may contain paths, prompts, or provider data. Keep only fixed diagnostic fields.
+        trace = exc.__traceback__
+        while trace and trace.tb_next:
+            trace = trace.tb_next
+        if trace:
+            data.update(function=trace.tb_frame.f_code.co_name, line=trace.tb_lineno)
+        if isinstance(exc, sqlite3.Error):
+            data.update(
+                sqlite_code=getattr(exc, "sqlite_errorcode", None),
+                sqlite_name=getattr(exc, "sqlite_errorname", None),
+            )
+        elif isinstance(exc, OSError):
+            data.update(errno=exc.errno, winerror=getattr(exc, "winerror", None))
+        record(event_name, level=logging.ERROR, error_type=type(exc).__name__, **data)
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
     config_dir = review_path.parent / "refinement-configs"
@@ -1551,25 +1578,34 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 origin=REFINEMENT_ORIGIN,
                 queue_id=batch,
             )
+            record("batch.dispatch", batch_id=batch)
             final = await dispatch_queue(
                 state,
                 batch,
                 auto_play=False,
                 on_capacity=lambda actual: update(actual=actual),
             )
-            return (
-                "Dispatch stopped with images still missing. No automatic retry." if final["summary"]["pending"] else ""
-            )
+            summary = final["summary"]
+            counts = {key: summary[key] for key in ("pending", "succeeded", "failed", "cancelled", "unknown") if key in summary}
+            record("batch.settled", batch_id=batch, **counts)
+            return "Dispatch stopped with images still missing. No automatic retry." if summary["pending"] else ""
 
         try:
             outcome = asyncio.run(run())
-        except StateBusyError:
+        except StateBusyError as exc:
+            record_failure("batch.dispatch_failed", exc, batch_id=batch, reason="state_busy")
             outcome = "Another DTFlow process owns dispatch. This batch was not started. No automatic retry."
         except BackendError as exc:
+            record_failure("batch.dispatch_failed", exc, batch_id=batch, category=exc.failure.category.value)
             outcome = f"DT+ could not finish dispatch ({exc.failure.category.value}). Check DTFlow diagnostics."
-        except Exception:
+        except Exception as exc:
+            record_failure("batch.dispatch_failed", exc, batch_id=batch)
             outcome = "DTFlow could not finish dispatch. Check the state directory, credentials and DTFlow diagnostics."
-        update(outcome=outcome)
+        try:
+            update(outcome=outcome)
+        except (OSError, sqlite3.Error) as exc:
+            record_failure("batch.outcome_write_failed", exc, batch_id=batch)
+            raise
 
     def manage_batch(action):
         from dtflow.persistence.queues import QueueError, post_control, read_queues
@@ -1614,6 +1650,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     db.execute(
                         "DELETE FROM refinement_dismissed_batches WHERE session=? AND batch=?", (session, batch)
                     )
+        record("batch.control", batch_id=batch, action=kind)
         return {"batch": batch}
 
     def retryable_slots(source, entries, plans, view):
@@ -1863,6 +1900,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         # A crash in this gap can leave an interrupted reservation, never a replay.
         worker = Thread(target=run_batch, args=(batch, cap, requests), daemon=False)
         workers[batch] = worker
+        record("batch.confirmed", batch_id=batch, images=len(requests), cap=cap, retry=bool(retry_sources))
         worker.start()
         return {"batch": batch}
 
@@ -2148,7 +2186,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     return
                 try:
                     summary = results()
-                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+                    record_failure("http.failed", exc, method="GET", route="/results", status=500)
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
                 else:
                     self.reply(200, **summary)
@@ -2158,7 +2197,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     return
                 try:
                     self.reply(200, **batch_progress(include_history=self.path.endswith("?history=1")))
-                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+                    record_failure("http.failed", exc, method="GET", route="/refinement-batches", status=500)
                     self.reply(500, error="Could not read the saved batch. No generation request was sent.")
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
                 if not self.valid_token():
@@ -2172,7 +2212,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     case = open_case(position)
                 except ValueError as exc:
                     self.reply(409, error=str(exc))
-                except (OSError, sqlite3.Error):
+                except (OSError, sqlite3.Error) as exc:
+                    record_failure("http.failed", exc, method="GET", route="/case", status=500)
                     self.reply(500, error="Could not open the saved review. Check the output directory and retry.")
                 else:
                     self.reply(200, **case)
@@ -2230,7 +2271,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             except ValueError as exc:
                 self.reply(409, error=str(exc))
                 return
-            except (OSError, sqlite3.Error):
+            except (OSError, sqlite3.Error) as exc:
+                record_failure("http.failed", exc, method="POST", route=self.path, status=500)
                 self.reply(500, error="Could not write votes. Check the output directory and its permissions.")
                 return
             self.reply(200, **saved)
@@ -2239,6 +2281,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         host = f"127.0.0.1:{server.server_port}"
         origin = f"http://{host}"
         url = f"{origin}/"
+        record("server.ready", cases=len(queue))
         print(f"Open gallery: {url}\nPress Ctrl+C in this terminal to stop the server.", flush=True)
         if open_browser:
             try:
@@ -2259,6 +2302,8 @@ def main():
     parser.add_argument("--target", help="exact LoRA identifier (case-insensitive)")
     parser.add_argument("--limit", type=int, metavar="N", help="cap the review queue (default: no cap)")
     parser.add_argument("--no-open", action="store_true", help="do not open the gallery in the default browser")
+    parser.add_argument("-log", "--log", action="store_true", help="write shared DTFlow diagnostics under ./logs/")
+    parser.add_argument("-x", "-dev", "--dev", action="store_true", help="also capture DTFlow development diagnostics")
     parser.add_argument(
         "-r",
         "--ignore-history",
@@ -2277,6 +2322,23 @@ def main():
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     counts = Counter()
+    log_session = None
+    if args.log or args.dev:
+        from dtflow.logging_setup import LoggingSetupError, configure_logging
+
+        try:
+            directory = Path.cwd() / "logs"
+            if local_path(directory) != directory:
+                raise ValueError("Redirected log directory.")
+            log_session = configure_logging(
+                directory=directory,
+                session=f"pilot-{uuid.uuid4().hex[:12]}",
+                dev=args.dev,
+                report_error=lambda _: print("Pilot log write failed; continuing without this entry.", file=sys.stderr),
+            )
+            print(f"Pilot log: {log_session.path}", flush=True)
+        except (LoggingSetupError, OSError, ValueError):
+            print("Could not start pilot logging in ./logs/; continuing without a log.", file=sys.stderr)
     try:
         state = local_path(args.state)
         destination = gallery_destination(args.output_dir, state)
@@ -2352,10 +2414,14 @@ def main():
             state=state,
             fresh=args.ignore_history,
             rows=rows,
+            log_enabled=log_session is not None,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if log_session is not None:
+            log_session.close()
     return 0
 
 
