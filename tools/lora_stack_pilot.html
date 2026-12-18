@@ -11,8 +11,10 @@
   header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
   header { justify-content: space-between; }
   #save-location { overflow-wrap: anywhere; font-size: .9rem; }
-  #lora-scope { display: grid; align-content: start; gap: .55rem; min-height: 0; overflow: auto; }
-  #lora-scope-list { overflow: auto; max-height: min(45vh, 24rem); display: grid; align-content: start; gap: .15rem; }
+  body:has(#lora-scope:not([hidden])) { height: 100dvh; }
+  #lora-scope { flex: 1; display: flex; flex-direction: column; gap: .55rem; min-height: 0; overflow: auto; }
+  #lora-scope > :not(#lora-scope-list) { flex: none; }
+  #lora-scope-list { flex: 1; min-height: 3rem; overflow: auto; display: grid; align-content: start; gap: .15rem; }
   #lora-scope-list label { display: flex; align-items: start; gap: .45rem; overflow-wrap: anywhere; }
   #lora-scope-list input { flex: none; }
   h1, h2, h3, h4 { margin: 0; color: ${color.title}; }
