@@ -79,12 +79,18 @@ class QueueDispatcher:
         on_event: Callable[[str, BackendEvent], None] | None = None,
         trigger_prefix: Callable[[], bool] | None = None,
         manual: bool = False,
+        retry_failures: bool = True,
+        stop_on_pause: bool = False,
+        restore_exact_assets: bool = False,
         on_result: Callable[[str, ResolvedGenerationRequest, Any, BaseException | None], None] | None = None,
     ):
         self.store, self.service, self.poll, self.on_settle, self.on_event = store, service, poll, on_settle, on_event
         # A single Generate click (#558): outputs keep Generate's own layout, a wait for a slot is announced, and the
         # item's saved result or failure goes to ``on_result(item_id, request, saved, failure)`` for Generate to present.
         self.manual, self.on_result = manual, on_result
+        self.retry_failures = retry_failures
+        self.stop_on_pause = stop_on_pause
+        self.restore_exact_assets = restore_exact_assets
         if service.admission is None:
             # A caller with no shared owner (tests, direct use) gets a private pool sized to its own backend.
             owner = ProviderAdmission()
@@ -125,7 +131,8 @@ class QueueDispatcher:
             # Legacy and cross-key receipts share one BYOM batch, not one check per item.
             assets = getattr(self.service, "assets", None)
             if (
-                assets is not None
+                not self.restore_exact_assets
+                and assets is not None
                 and getattr(assets, "state", None) is not None
                 and callable(getattr(assets, "ensure_many", None))
             ):
@@ -238,8 +245,10 @@ class QueueDispatcher:
                     if failure is not None:
                         raise failure
                     state = await self.store.inspect_queue(queue_id)
-                    if state["state"] == "cancelled" or not (
-                        state["summary"]["pending"] or state["summary"]["running"]
+                    if (
+                        state["state"] == "cancelled"
+                        or (self.stop_on_pause and state["state"] == "paused")
+                        or not (state["summary"]["pending"] or state["summary"]["running"])
                     ):
                         return state
                     await asyncio.wait((changed,), timeout=self.poll)
@@ -583,24 +592,57 @@ class QueueDispatcher:
                             on_event=receive,
                             layout=layout,
                             permit=permit,
-                            may_submit=None if retries else lambda: self.store.can_submit(queue_id),
+                            may_submit=None
+                            if retries and not self.restore_exact_assets
+                            else lambda: self.store.can_submit(queue_id),
                             **options,
                         )
                         await self._note_lora_outcome(queue_id, request, None)
                         break
                     except BackendError as exc:
-                        repaired = await self._try_asset_recovery(queue_id, item_id, request, exc.failure)
-                        limit = auto_retry_limit(request, exc.failure)
-                        # Retry a repaired request only when the provider definitely did not receive it.
-                        safe_replay = (
-                            repaired
-                            and exc.failure.remote_outcome == RemoteOutcome.NOT_STARTED
-                            and retries < min(AUTO_RETRIES, limit)
-                        )
-                        if not safe_replay and (retries >= limit or not auto_retryable(exc.failure)):
+                        retry_base = request
+                        if self.restore_exact_assets:
+                            if (
+                                retries
+                                or not request.prepared_assets
+                                or exc.failure.remote_outcome != RemoteOutcome.NOT_STARTED
+                                or not possible_missing_asset(exc.failure, include_generic=False)
+                            ):
+                                raise
+
+                            def restoration_stage(stage, request_id=request.request_id):
+                                receive(
+                                    BackendEvent(
+                                        request_id,
+                                        0,
+                                        "preparing",
+                                        datetime.now(timezone.utc).isoformat(),
+                                        stage=stage,
+                                    )
+                                )
+
+                            restoration_stage("restoring_assets")
+                            confirmed = await self.service.assets.recover_exact_assets(
+                                request.prepared_assets, restoration_stage
+                            )
+                            if confirmed is None:
+                                raise
+                            retry_base = replace(request, prepared_assets=confirmed)
+                        elif self.retry_failures:
+                            repaired = await self._try_asset_recovery(queue_id, item_id, request, exc.failure)
+                            limit = auto_retry_limit(request, exc.failure)
+                            # Retry a repaired request only when the provider definitely did not receive it.
+                            safe_replay = (
+                                repaired
+                                and exc.failure.remote_outcome == RemoteOutcome.NOT_STARTED
+                                and retries < min(AUTO_RETRIES, limit)
+                            )
+                            if not safe_replay and (retries >= limit or not auto_retryable(exc.failure)):
+                                raise
+                        else:
                             raise
                         retries += 1
-                        retry, first = auto_retry_request(request), exc.failure
+                        retry, first = auto_retry_request(retry_base), exc.failure
                         if self.on_event is not None:
                             self.on_event(
                                 item_id,
@@ -648,6 +690,14 @@ class QueueDispatcher:
                 raise
             except BackendError as exc:
                 error = exc
+                if self.restore_exact_assets and (asset := dict(exc.failure.diagnostics).get("exact_lora")):
+                    evidence.put_nowait(
+                        (
+                            "refinement_asset_failed",
+                            {"item_id": item_id, "identifier": asset, "code": exc.failure.code},
+                            None,
+                        )
+                    )
                 await self._note_lora_outcome(queue_id, request, exc.failure)
                 failure = {
                     "code": exc.failure.code,

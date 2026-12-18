@@ -10,6 +10,7 @@ import sqlite3
 
 
 PREFIX = "dtflow-pilot-refine-"
+QUEUE_SOURCE = "pilot-refinement"
 QUESTIONS = ("prompt_fidelity", "target_effect")
 NON_IMAGE = {"tie", "cannot_tell", "skip"}
 ENGINES = {"drawthings-cloud": ("DT+ Cloud", "cloud"), "drawthings-grpc": ("Draw Things Local", "local")}
@@ -23,13 +24,35 @@ def config_name(test_id, index):
     return f"{PREFIX}{test_id}-{index + 1}.json"
 
 
-def check_cloud_bindings(state, bindings):
+def check_cloud_bindings(state, bindings, *, exact_queue=False):
     path = state / "assets.sqlite3"
     if path.resolve() != path or not path.is_file():
         raise ValueError("The original state's LoRA receipt database is unavailable.")
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
             for item in bindings:
+                if exact_queue:
+                    # The verified original attempt pins the bytes. A refreshed or
+                    # missing receipt is resolved by the active account at dispatch.
+                    matched = db.execute(
+                        """SELECT 1 FROM assets a WHERE a.asset_id=? AND a.kind='lora'
+                        AND a.backend_id=? AND a.origin=? AND a.sha256=? AND a.size=? AND (
+                            a.identifier=? OR EXISTS (SELECT 1 FROM asset_key_receipts k
+                            WHERE k.asset_id=a.asset_id AND k.identifier=?)
+                        )""",
+                        (
+                            item.receipt_id,
+                            item.backend_id,
+                            item.origin,
+                            item.sha256,
+                            item.size,
+                            item.identifier,
+                            item.identifier,
+                        ),
+                    ).fetchone()
+                    if matched is None:
+                        raise ValueError(f"No matching local receipt record for LoRA {item.identifier}.")
+                    continue
                 matched = db.execute(
                     """SELECT 1 FROM assets AS a WHERE a.asset_id=? AND a.kind='lora'
                     AND a.backend_id=? AND a.origin=? AND a.sha256=? AND a.size=? AND (
@@ -145,7 +168,7 @@ def next_plan(case, catalog, test):
     return [dict(high), dict(low), {"weight": weight, "output": row.identity if row else None}], None
 
 
-def config_command(raw, target, weight, backend, state, path):
+def validated_config(raw, target, weight, backend, state, name, *, exact_queue=False):
     """Fail closed if the ordinary CLI config cannot round-trip the saved controls."""
     try:
         from dtflow.core.request_records import request_from_record
@@ -176,7 +199,7 @@ def config_command(raw, target, weight, backend, state, path):
         loras=tuple(replace(item, weight=weight) if item.identifier == target else item for item in original.loras),
     )
     document = export_config(proposed)
-    replay = resolve_request(parse_document(document), {})
+    replay = resolve_request(parse_document(document), {}, config_name=name)
     restored = replace(
         replay,
         request_id=proposed.request_id,
@@ -188,11 +211,21 @@ def config_command(raw, target, weight, backend, state, path):
             field.name for field in fields(proposed) if getattr(restored, field.name) != getattr(proposed, field.name)
         ]
         raise ValueError("The CLI configuration cannot preserve: " + ", ".join(changed) + ".")
-    check_cloud_bindings(state, original.prepared_assets)
+    check_cloud_bindings(state, original.prepared_assets, exact_queue=exact_queue)
+    request = replace(
+        replay,
+        prepared_assets=proposed.prepared_assets,
+        resolution_evidence=(*replay.resolution_evidence, ("source", QUEUE_SOURCE)),
+    )
+    return (json.dumps(document, indent=2, allow_nan=False) + "\n").encode("utf-8"), request, assets
+
+
+def config_command(raw, target, weight, backend, state, path, *, exact_queue=False):
+    content, _, assets = validated_config(raw, target, weight, backend, state, path.name, exact_queue=exact_queue)
 
     def quote(value):
         return "'" + str(value).replace("'", "''") + "'"
 
-    command = f"uv run dtflow generate --backend {selector} --state {quote(state)} --config {quote(path)}"
+    command = f"uv run dtflow generate --backend cloud --state {quote(state)} --config {quote(path)}"
     command += "".join(f" --asset {quote(receipt)}" for receipt in dict.fromkeys(assets.values()))
-    return (json.dumps(document, indent=2, allow_nan=False) + "\n").encode("utf-8"), command
+    return content, command

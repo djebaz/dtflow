@@ -6,7 +6,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- The private [LoRA stack pilot](../../tools/lora-stack-pilot.md#results) shows overlapping prompt-match and target-effect bands. Soft discovery halos suggest weights worth a closer look; blind two-question refinement confirms which tested weights pass both criteria in the same context. When a comparison needs images, eligible requests offer manual generation commands and can link the saved results back to that pair (#687).
+- The private [LoRA stack pilot](../../tools/lora-stack-pilot.md#results) shows overlapping prompt-match and target-effect bands. Soft discovery halos suggest weights worth a closer look; blind two-question refinement confirms which tested weights pass both criteria in the same context (#687). Generate missing images in a DT+ batch with an inline confirmation and a loading indicator, see which images were saved or failed, and vote as soon as the pair is ready. Copyable commands remain available as a fallback. Open **Batch history** from Results to inspect generation progress, cancel active batches, or remove finished batches from the list without deleting their images, votes, or records. Retry eligible failed images individually, as a pair, or by batch without regenerating saved images. Retry also resumes the original queue, with its original request IDs, if no image in that batch was sent. The pilot shows live generation steps when available, explains DT+ LoRA storage failures, and offers opt-in diagnostics in `./logs/` (#688).
 
 - Browse Civitai cards offer read-only LoRA Details before and after download. Example thumbnails sit beside their own prompts and settings, with expandable prompt previews and full settings values on hover, and photos without settings share a compact grid. Details can fill in missing settings from Civitai when you open it or switch versions, without downloading the LoRA or changing your download selection (#677, iteration 2).
 
@@ -43,4 +43,4 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 ## Release audit
 
 - PRs: #664, #666, #671, #673, #674, #675, #687.
-- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, centralized descriptive LoRA metadata with legacy migration, and discovery estimates and blind refinement in the private LoRA stack pilot.
+- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, centralized descriptive LoRA metadata with legacy migration, and discovery estimates, blind refinement, and DT+ generation with progress and manual retries in the private LoRA stack pilot.
