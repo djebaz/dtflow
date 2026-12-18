@@ -1401,7 +1401,9 @@ def serve_gallery(
         state = readiness(identity, variants, records, plan)
         action = state.get("action")
         if action == "Vote on saved images":
-            weights = [slot["weight"] for slot in plan["variants"]] if plan else refinement_offer(variants, records)[0] or []
+            weights = (
+                [slot["weight"] for slot in plan["variants"]] if plan else refinement_offer(variants, records)[0] or []
+            )
             estimates = set(card["estimated_weights"])
             grades = evidence(records)
             unresolved = {"untested"}
@@ -1554,8 +1556,7 @@ def serve_gallery(
             if all(not untested_weight(grades, weight) for weight in REFINEMENT_FOLLOW_UP):
                 return None, no_valid_weight
             return with_control(
-                weight for weight in REFINEMENT_FOLLOW_UP
-                if weight in variants or untested_weight(grades, weight)
+                weight for weight in REFINEMENT_FOLLOW_UP if weight in variants or untested_weight(grades, weight)
             ), "Review 0.5, 1 and 1.2 together where more judgments are needed."
 
         weights = sorted(weight for weight in variants if untested_weight(grades, weight))
@@ -1740,11 +1741,7 @@ def serve_gallery(
         reference = brackets[0][2]
         for low, high, anchor in brackets:
             candidate = refine.intermediate(low, high, {}, tested | set(missing))
-            preferred = [
-                weight
-                for weight in REFINEMENT_GRID
-                if low < weight < high and weight not in tested
-            ]
+            preferred = [weight for weight in REFINEMENT_GRID if low < weight < high and weight not in tested]
             if candidate:
                 weight = candidate[0]
                 preferred.append(PREFERRED_REFINEMENT_MIDPOINTS.get(weight, weight))
@@ -1801,9 +1798,7 @@ def serve_gallery(
                 )
 
             if kind == "open" and obsolete_plan(plan, records):
-                db.execute(
-                    "DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
-                )
+                db.execute("DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context))
                 plan = None
 
             slot_status = []
@@ -1859,9 +1854,9 @@ def serve_gallery(
                 criterion, choice = action.get("criterion"), action.get("choice")
                 previous = judgments(records[pair]) if pair in records else {}
                 prompt_revision = records.get(pair, {}).get("prompt_revision", 0)
-                multi = (
-                    plan is not None and plan["pair"] == pair and "grade_slots" in plan
-                ) or any("graded" in answer for answer in previous.values())
+                multi = (plan is not None and plan["pair"] == pair and "grade_slots" in plan) or any(
+                    "graded" in answer for answer in previous.values()
+                )
                 selected = action.get("selected", [])
                 if kind in ("answer", "revote_prompt"):
                     if criterion not in criteria or not isinstance(choice, str):
@@ -1875,10 +1870,7 @@ def serve_gallery(
                             or any(not isinstance(label, str) or label not in labels for label in selected)
                             or len(selected) != len(set(selected))
                             or (choice == "uncertain" and selected)
-                            or (
-                                criterion == "effect"
-                                and control_label(plan) in selected
-                            )
+                            or (criterion == "effect" and control_label(plan) in selected)
                         ):
                             raise ValueError("Invalid refinement selection.")
                         selected = sorted(selected)
@@ -1906,9 +1898,7 @@ def serve_gallery(
                         expected = action.get("prompt_revision", None if editing else 0)
                         if type(expected) is not int:
                             raise ValueError("Invalid prompt revision.")
-                        duplicate_edit = (
-                            editing and expected + 1 == prompt_revision and same_answer(previous["prompt"])
-                        )
+                        duplicate_edit = editing and expected + 1 == prompt_revision and same_answer(previous["prompt"])
                         if expected != prompt_revision and not duplicate_edit:
                             raise ValueError("The prompt answer changed. Reopen refinement before voting.")
                         revision_increment = int(editing and not duplicate_edit)
@@ -1988,8 +1978,7 @@ def serve_gallery(
                         criterion: [
                             i
                             for i, weight in enumerate(weights)
-                            if (weight > 0 or criterion == "prompt")
-                            and status(grades, criterion, weight) == "untested"
+                            if (weight > 0 or criterion == "prompt") and status(grades, criterion, weight) == "untested"
                         ]
                         for criterion in criteria
                     },
