@@ -27,9 +27,11 @@ import uuid
 import webbrowser
 
 if __package__:
+    from . import lora_stack_discovery as discovery
     from . import lora_stack_refine as refine
     from .lora_stack_results import QUESTIONS, summarize_votes
 else:
+    import lora_stack_discovery as discovery
     import lora_stack_refine as refine
     from lora_stack_results import QUESTIONS, summarize_votes
 
@@ -618,7 +620,7 @@ def review_connection(path, *, create=False, read_only=False):
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5)
 
 
-def prepare_review(path, session, cases, reviewed, limit, fresh):
+def prepare_review(path, session, cases, reviewed, limit, fresh, discovery_info=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(review_connection(path, create=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -645,6 +647,22 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
             )
         pending = {key: case for key, case in cases.items() if key not in reviewed and not own.get(key)}
         prior = json.loads(saved[0]) if saved else []
+        if discovery_info is not None:
+            seen = {
+                discovery_info[key]["query"]
+                for key in reviewed | {key for key, complete in own.items() if complete}
+                if key in discovery_info
+            }
+            unique_pending = {}
+            def preference(key):
+                return key not in own, discovery_info[key]["kind"] != "exact", key
+
+            for key in sorted(pending, key=preference):
+                query = discovery_info[key]["query"]
+                if key in own or query not in seen:
+                    unique_pending[key] = pending[key]
+                    seen.add(query)
+            pending = unique_pending
         unavailable = sum(key not in cases for key in prior)
         # A partial row never overrides completed history. Completed rows in
         # the current batch can still be revisited while that batch is active.
@@ -653,7 +671,18 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
             # Start the next capped batch without charging old completions to its limit.
             queue.clear()
         prior_ids = set(queue)
-        queue.extend(key for key in order_cases(pending) if key not in prior_ids)
+        if discovery_info is None:
+            queue.extend(key for key in order_cases(pending) if key not in prior_ids)
+        else:
+            ranked, _ = discovery.rank_cases(pending, discovery_info, discovery_history(db, session, fresh))
+            # Restore every opened slot at its saved position among the retained cases.
+            pinned = {index: key for index, key in enumerate(queue) if key in own}
+            fixed = set(pinned.values())
+            remaining = [key for key in ranked if key not in fixed]
+            unseen = iter(remaining)
+            queue = [
+                pinned[index] if index in pinned else next(unseen) for index in range(len(pinned) + len(remaining))
+            ]
         queue = queue[:limit]
         db.execute(
             "INSERT INTO sessions VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET queue=excluded.queue",
@@ -661,6 +690,14 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
         )
     excluded = sum(key not in pending and key not in prior_ids for key in cases)
     return queue, excluded, unavailable, any(key in pending for key in queue)
+
+
+def discovery_history(db, session, fresh):
+    rows = db.execute(
+        "SELECT case_id, data FROM votes WHERE complete=1 AND (?=0 OR session=?) ORDER BY session, case_id",
+        (int(fresh), session),
+    )
+    return [(identity, json.loads(data)) for identity, data in rows]
 
 
 def gallery(destination, token):
@@ -692,12 +729,14 @@ def new_record(identity, case):
     }
 
 
-def case_companions(case):
+def case_companions(case, info=None):
+    if info and info["kind"] == "stack":
+        return [[name, False] for name in info["shared"]]
     target, variants = case
     return [[item.name, item.weight == 0] for item in variants[0][1].stack if item.name != target]
 
 
-def case_view(case, record, revision, index, total, images):
+def case_view(case, record, revision, index, total, images, info=None, priority_reason=None):
     target, variants = case
     baseline = variants[0][1]
     by_id = {row.identity: (weight, row) for weight, row in variants}
@@ -719,6 +758,9 @@ def case_view(case, record, revision, index, total, images):
                     "file": row.image.name,
                     "target_weight": weight if weight is not None else "removed",
                     "stack": [[item.name, item.weight, item.digest] for item in row.stack],
+                    "controls": {
+                        key: row.settings["request"].get(key) for key in ("seed", "sampler_id", "guidance", "steps")
+                    },
                 }
             )
     settings = None
@@ -732,7 +774,9 @@ def case_view(case, record, revision, index, total, images):
             "id": record["case_id"],
             "target": target,
             "prompt": baseline.settings["request"]["prompt"],
-            "companions": case_companions(case),
+            "companions": case_companions(case, info),
+            "discovery_kind": info["kind"] if info else "exact",
+            "priority_reason": priority_reason,
             "images": previews,
         },
         "state": {
@@ -787,6 +831,8 @@ def serve_gallery(
     rows=(),
     log_enabled=False,
     diagnostic_dev=False,
+    discovery_info=None,
+    comparison_keys=None,
 ):
     images = {}
 
@@ -813,6 +859,13 @@ def serve_gallery(
         elif isinstance(exc, OSError):
             data.update(errno=exc.errno, winerror=getattr(exc, "winerror", None))
         record(event_name, level=logging.ERROR, error_type=type(exc).__name__, **data)
+
+    discovery_info = discovery_info or {}
+    comparison_keys = comparison_keys or {row.identity: discovery.comparison_key(row) for row in rows}
+    with closing(review_connection(review_path, read_only=True)) as db:
+        _, priority_reasons = discovery.rank_cases(
+            (key for key in queue if key in discovery_info), discovery_info, discovery_history(db, session, fresh)
+        )
 
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
@@ -854,6 +907,8 @@ def serve_gallery(
     contexts = {}
     by_context = {}
     for identity, (target, original) in cases.items():
+        if discovery_info.get(identity, {}).get("kind") == "stack":
+            continue
         _, base = original[0]
         descriptor = describe_context(base, next(i for i, item in enumerate(base.stack) if item.name == target))
         context = descriptor[-1]
@@ -884,7 +939,7 @@ def serve_gallery(
     by_output = {row.identity: row for row in rows}
     rows_by_settings = defaultdict(list)
     for row in rows:
-        rows_by_settings[row.key].append(row)
+        rows_by_settings[comparison_keys[row.identity]].append(row)
 
     def companion_count(identity, record):
         case = cases.get(identity)
@@ -897,7 +952,7 @@ def serve_gallery(
         }
         if saved != expected:
             return None
-        return sum(not inactive for _, inactive in case_companions(case))
+        return sum(not inactive for _, inactive in case_companions(case, discovery_info.get(identity)))
 
     def discovery_signals(db):
         signals = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
@@ -906,7 +961,8 @@ def serve_gallery(
         for identity, data in db.execute("SELECT case_id, data FROM votes WHERE session=?", (session,)):
             record = json.loads(data)
             companion_total = companion_count(identity, record)
-            if companion_total is None:
+            if companion_total is None or discovery_info.get(identity, {}).get("kind", "exact") != "exact":
+                # These votes rank Discovery comparisons but cannot attribute an effect to one LoRA.
                 continue
             target, original = cases[identity]
             by_label = record["display_to_output"]
@@ -986,7 +1042,7 @@ def serve_gallery(
     def candidates(identity):
         _, base, index, asset, stack, _ = contexts[identity]
         variants = {}
-        for row in rows_by_settings[base.key]:
+        for row in rows_by_settings[comparison_keys[base.identity]]:
             if local_path(row.image) != row.image or not row.image.is_file():
                 continue
             if row.stack == stack:
@@ -2648,11 +2704,17 @@ def serve_gallery(
             saved = stored_record(db, session, identity)
             if saved is None:
                 record = new_record(identity, cases[identity])
+                comparison_kind = discovery_info.get(identity, {}).get("kind", "exact")
+                if comparison_kind != "exact":
+                    record["comparison_kind"] = comparison_kind
                 db.execute("INSERT INTO votes VALUES (?, ?, ?, 0, 0, NULL)", (session, identity, canonical(record)))
                 revision = 0
             else:
                 record, revision, _, _ = saved
-            return case_view(cases[identity], record, revision, position, len(queue), images)
+            return case_view(
+                cases[identity], record, revision, position, len(queue), images,
+                discovery_info.get(identity), priority_reasons.get(identity),
+            )
 
     def save_action(action):
         keys = {"case_id", "revision", "kind", "note"}
@@ -2678,7 +2740,7 @@ def serve_gallery(
             saved = stored_record(db, session, identity)
             if saved is None:
                 raise ValueError("Open the case before voting.")
-            record, revision, _, last_action = saved
+            record, revision, was_complete, last_action = saved
             # A lost response can be retried verbatim. An older or different
             # request must never replace a newer answer from another tab.
             if encoded != last_action:
@@ -2694,7 +2756,7 @@ def serve_gallery(
                     ):
                         raise ValueError("Invalid answer for this question.")
                     if choice == "none_visible" and not any(
-                        not inactive for _, inactive in case_companions(cases[identity])
+                        not inactive for _, inactive in case_companions(cases[identity], discovery_info.get(identity))
                     ):
                         raise ValueError("None visible requires an active companion LoRA.")
                     answer = {"choice": choice, "revealed_before_vote": record["revealed"]}
@@ -2714,7 +2776,24 @@ def serve_gallery(
                     "UPDATE votes SET data=?, revision=?, complete=?, last_action=? WHERE session=? AND case_id=?",
                     (canonical(record), revision, int(complete), encoded, session, identity),
                 )
-            return case_view(cases[identity], record, revision, positions[identity], len(queue), images)
+                if complete and not was_complete and discovery_info:
+                    opened = {
+                        key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))
+                    }
+                    movable = [i for i in range(positions[identity] + 1, len(queue)) if queue[i] not in opened]
+                    ranked, reasons = discovery.rank_cases(
+                        (queue[i] for i in movable), discovery_info, discovery_history(db, session, fresh)
+                    )
+                    for i, key in zip(movable, ranked, strict=True):
+                        queue[i] = key
+                        positions[key] = i
+                        result_positions[key] = i + 1
+                    priority_reasons.update(reasons)
+                    db.execute("UPDATE sessions SET queue=? WHERE id=?", (canonical(queue), session))
+            return case_view(
+                cases[identity], record, revision, positions[identity], len(queue), images,
+                discovery_info.get(identity), priority_reasons.get(identity),
+            )
 
     class Server(ThreadingHTTPServer):
         allow_reuse_address = False
@@ -2970,9 +3049,17 @@ def main():
         if refreshed_cache is not None and refreshed_cache != previous_cache:
             write_scan_cache(cache_path, signature, refreshed_cache)
         print("Selecting cases…", flush=True)
-        unique = {}
+        unique, metadata = {}, {}
+        comparison_keys = {row.identity: discovery.comparison_key(row) for row in rows}
         for case in comparisons(rows, args.target):
-            unique.setdefault(case_id(case), case)
+            identity = case_id(case)
+            unique[identity] = case
+            metadata[identity] = discovery.case_info(case, comparison_keys)
+        for case, kind, shared in discovery.extra_cases(rows, comparison_keys, args.target):
+            identity = case_id(case)
+            if identity not in unique:
+                unique[identity] = case
+                metadata[identity] = discovery.case_info(case, comparison_keys, kind, shared)
         total = len(unique)
         print(
             f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
@@ -2981,7 +3068,7 @@ def main():
             f"outside scope: {counts['out_of_scope']}."
         )
         if not unique:
-            print("Selected 0 cases across 0 targets; no exact recorded-setting cases found, no gallery written.")
+            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
             return 0
         session = (
             uuid.uuid4().hex
@@ -2992,7 +3079,7 @@ def main():
         )
         review_path = destination.with_name(REVIEW_DB_NAME)
         queue, excluded, unavailable, unfinished = prepare_review(
-            review_path, session, unique, reviewed, args.limit, args.ignore_history
+            review_path, session, unique, reviewed, args.limit, args.ignore_history, metadata
         )
         print(f"Excluded {excluded} reviewed cases.", flush=True)
         if unavailable:
@@ -3000,6 +3087,12 @@ def main():
         if not unfinished:
             print("No unfinished cases in this review queue; opening the gallery for Results.")
         targets = len({unique[key][0] for key in queue})
+        kinds = Counter(metadata[key]["kind"] for key in queue)
+        print(
+            f"Discovery queue: {kinds['exact']} exact-weight, {kinds['relaxed']} seed/sampler-tolerant weight, "
+            f"{kinds['stack']} stack comparisons.",
+            flush=True,
+        )
         print("Writing gallery…", flush=True)
         token = secrets.token_urlsafe(32)
         html = gallery(destination, token)
@@ -3020,6 +3113,8 @@ def main():
             rows=rows,
             log_enabled=log_session is not None,
             diagnostic_dev=args.dev and log_session is not None,
+            discovery_info=metadata,
+            comparison_keys=comparison_keys,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)

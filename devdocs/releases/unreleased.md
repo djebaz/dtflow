@@ -22,6 +22,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- Discovery prioritizes unreviewed saved comparisons by the evidence they can add, including LoRA stack additions, removals and swaps. Seed and sampler no longer split comparable images in Discovery or fixed-stack Refine.
+
 - In LoRA refinement, edit the first answer from the second question without changing the image order. Returning to Results scrolls to the LoRA card and highlights it in blue for five seconds.
 
 - The LoRA pilot only proposes new refinement generations for weight gaps of at least 0.08. When eligible, adaptive proposals prefer 0.2 and 0.8 over 0.25 and 0.75. Closer comparisons still work with saved images.

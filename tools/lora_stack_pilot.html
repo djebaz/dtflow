@@ -804,9 +804,10 @@
     caseResults.replaceChildren();
     const describeAnswer = (item, question) => {
       const selections = item.set_answers?.[question];
-      if (!selections) return resultLabels[item.answers[question]];
+      if (!selections) return resultLabels[item.answers[question]] ?? item.answers[question];
       const describe = accepted => selections.filter(image => image.passed === accepted)
-        .map(image => image.label + " (" + weightText(image.weight) + ")").join(", ") || "none";
+        .map(image => image.label + (item.stack_comparison ? "" : " (" + weightText(image.weight) + ")"))
+        .join(", ") || "none";
       return "Discovery set · Pass: " + describe(true) + " · Fail: " + describe(false);
     };
     add(caseResults, "p", "Showing " + Math.min(caseLimit, cases.length) + " of " + cases.length + " completed cases.");
@@ -816,7 +817,8 @@
           "Prompt fidelity", "Companion effects", "Sample / comparison"],
         cases.slice(0, caseLimit).map(item => [
           item.id, item.position ?? "Unknown", item.target, companionText(item.companions),
-          ["highest", "lighter", "zero", "removed"].filter(role => Object.hasOwn(item.weights, role))
+          item.stack_comparison ? "Stack comparison" : ["highest", "lighter", "zero", "removed"]
+            .filter(role => Object.hasOwn(item.weights, role))
             .map(role => item.weights[role] ?? "Removed").join(" / "),
           describeAnswer(item, "prompt_fidelity"), describeAnswer(item, "other_loras"),
           (item.blind ? "Before reveal" : "Other completed") + " · " +
@@ -1620,6 +1622,9 @@
       " · Other completed: " + coverage.other_completed + " · Partial (one answer): " + coverage.partial +
       " · Opened without an answer: " + coverage.opened_only +
       (coverage.inconsistent ? " · Inconsistent records excluded: " + coverage.inconsistent : ""));
+    const modes = result.blind_kinds ?? {};
+    add(resultsContent, "p", "Blind comparisons · exact weight: " + (modes.exact ?? 0) +
+      " · seed/sampler-tolerant weight: " + (modes.relaxed ?? 0) + " · stack: " + (modes.stack ?? 0) + ".");
     const both = agreement.same_image + agreement.different_image;
     add(resultsContent, "p", "Legacy preference agreement (before reveal): " + agreement.same_image + " same image / " +
       agreement.different_image + " different, out of " + both + " cases with two image choices. " +
@@ -1816,10 +1821,11 @@
     }
 
     const targetLine = add(context, "p");
-    add(targetLine, "strong", "LoRA being tested: ");
-    targetLine.append(item.target);
-    // Matching already guarantees that only the target entry can differ.
-    const activeCompanions = item.companions.filter(([name, inactive]) => name !== item.target && !inactive);
+    const stackComparison = item.discovery_kind === "stack";
+    add(targetLine, "strong", stackComparison ? "LoRA stack comparison" : "LoRA being tested: ");
+    if (!stackComparison) targetLine.append(item.target);
+    if (item.priority_reason) add(context, "p", item.priority_reason).className = "card-context";
+    const activeCompanions = item.companions.filter(([name, inactive]) => (stackComparison || name !== item.target) && !inactive);
     const questionContext = makeQuestionContext(section);
     let toggleDiscoveryImage;
     const strip = addImageStrip(section, item.images, label => {
@@ -1913,7 +1919,10 @@
         }
       }
       if (active !== -1) {
-        const [key, wording] = questions[active];
+        const [key, defaultWording] = questions[active];
+        const wording = stackComparison && key === "other_loras"
+          ? "Which image best preserves the effects of the shared LoRAs?"
+          : defaultWording;
         if (state.answers[key].choice !== null) {
           add(history, "span", "Current answer: " + answerCaption(state.answers[key]));
         }
@@ -1940,7 +1949,8 @@
         function paintSelection() {
           heading.textContent = "Question " + (active + 1) + ": " + (selecting
             ? (key === "prompt_fidelity" ? "Which images follow the prompt well enough?"
-              : "Which images preserve the companion LoRA effects?")
+              : stackComparison ? "Which images preserve the shared LoRA effects?"
+                : "Which images preserve the companion LoRA effects?")
             : wording);
           for (const image of discoveryImages) {
             const on = selected.has(image.dataset.label);
