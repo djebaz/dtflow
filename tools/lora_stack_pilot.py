@@ -948,6 +948,17 @@ def serve_gallery(
 
     refinement_fine_enough = "Refinement is fine enough. New images require a weight difference of at least 0.08."
 
+    def below_generation_gap(left, right):
+        return (
+            left is not None
+            and right is not None
+            and abs(Decimal(str(right)) - Decimal(str(left))) < MIN_GENERATED_REFINEMENT_GAP
+        )
+
+    def narrow_plan(plan):
+        left, right = plan["variants"]
+        return below_generation_gap(left["weight"], right["weight"])
+
     def threshold_records(db):
         records = defaultdict(dict)
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
@@ -1134,6 +1145,14 @@ def serve_gallery(
                 return {"action": "Vote on this pair"}
             if any(variant.get("request_id") for variant in plan["variants"]):
                 return {"action": "View batch progress"}
+            if narrow_plan(plan):
+                if all(variant["weight"] in variants for variant in plan["variants"]):
+                    return {"action": "Vote on this pair"}
+                return {
+                    "notice": refinement_fine_enough,
+                    "action": "Check for saved images",
+                    "check_pair": plan["pair"],
+                }
             if blocker := blockers.get(context):
                 if blocker["recoverable"]:
                     return {
@@ -1435,8 +1454,7 @@ def serve_gallery(
 
         def wide_enough(left, right):
             nonlocal too_close
-            gap = abs(Decimal(str(right)) - Decimal(str(left)))
-            if gap < MIN_GENERATED_REFINEMENT_GAP:
+            if below_generation_gap(left, right):
                 too_close = True
                 return False
             return True
@@ -1632,6 +1650,17 @@ def serve_gallery(
             located = locate(plan, frozen=plan.get("ready", False))
             if not all(located):
                 plan["ready"] = False
+                below_minimum = narrow_plan(plan)
+                if below_minimum and not any(variant.get("request_id") for variant in plan["variants"]):
+                    store(plan)
+                    card.update(card_readiness(identity, variants, records, plan, card))
+                    return {
+                        "card": card,
+                        "pending": plan["pair"],
+                        "reason": refinement_fine_enough,
+                        "slots": slot_status,
+                        "can_check": True,
+                    }
                 missing, commands = [], []
                 blocked = None
                 raw = source.execute(
@@ -1645,7 +1674,7 @@ def serve_gallery(
                     weight = variant["weight"]
                     reference = variant["output"] is not None
                     missing.append({"weight": weight, "reference": reference})
-                    if variant.get("request_id"):
+                    if variant.get("request_id") or below_minimum:
                         continue
                     if reference:
                         blocked = "Restore the original saved reference, then use Check for saved images."
@@ -2109,6 +2138,8 @@ def serve_gallery(
                 plan = plans[context]
                 if not plan or plan["pair"] != pair or plan["anchor"] != identity or plan.get("ready"):
                     raise ValueError("A selected comparison changed. Reopen it before confirming.")
+                if not retry_sources and narrow_plan(plan):
+                    raise ValueError(refinement_fine_enough)
                 variant = plan["variants"][slot]
                 weight = variant["weight"]
                 name = refine.config_name(pair, slot)
