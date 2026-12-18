@@ -69,6 +69,8 @@ SCAN_CACHE_VERSION = 2
 MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
 REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
 PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
+REFINEMENT_COVERAGE = ((0.1, 0.5, 0.2), (0.6, 1.5, 1))
+REFINEMENT_FOLLOW_UP = (0.5, 1, 1.2)
 CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
 
@@ -1089,6 +1091,7 @@ def serve_gallery(
     grade_table = "refinement_thresholds"
     blockers = {}
     no_pair = "No untested positive weights remain in saved images."
+    no_valid_weight = "No weight passed both criteria in this context. No further generation is suggested."
     max_refine_images = 10
 
     refinement_fine_enough = "Refinement is fine enough. New images require a weight difference of at least 0.08."
@@ -1353,10 +1356,10 @@ def serve_gallery(
             if any(variant.get("config") for variant in plan["variants"]):
                 return {"action": "View commands"}
             return {"action": "View missing images"}
-        if next_weights(variants, records):
-            return {"action": "Vote on saved images"}
-        weights, reason = missing_weights(variants, records)
+        weights, reason = refinement_offer(variants, records)
         if weights is not None:
+            if all(weight in variants for weight in weights):
+                return {"action": "Vote on saved images"}
             if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
                 return {"notice": "Generation unavailable. This recorded engine has no verified CLI handoff."}
             return {"action": "View missing images"}
@@ -1364,7 +1367,7 @@ def serve_gallery(
         if (
             refine.ENGINES.get(base.settings["backend"], (None, None))[1] == "cloud"
             and confirmed_weights(evidence(records), variants)
-            and missing_weights(variants, records, explore=True)[0] is not None
+            and boundary_weights(variants, records)[0] is not None
         ):
             state["explore_boundary"] = True
         return state
@@ -1398,7 +1401,7 @@ def serve_gallery(
         state = readiness(identity, variants, records, plan)
         action = state.get("action")
         if action == "Vote on saved images":
-            weights = [slot["weight"] for slot in plan["variants"]] if plan else next_weights(variants, records) or []
+            weights = [slot["weight"] for slot in plan["variants"]] if plan else refinement_offer(variants, records)[0] or []
             estimates = set(card["estimated_weights"])
             grades = evidence(records)
             unresolved = {"untested"}
@@ -1418,7 +1421,7 @@ def serve_gallery(
             group = "batch"
         elif action in ("View missing images", "View commands"):
             group = "missing"
-        elif state.get("notice") in (no_pair, refinement_fine_enough):
+        elif state.get("notice") in (no_pair, no_valid_weight, refinement_fine_enough):
             group = "complete"
         else:
             group = "blocked"
@@ -1516,30 +1519,59 @@ def serve_gallery(
             and all(status(grades, criterion, weight) == "accepted" for criterion in criteria)
         )
 
-    def next_weights(variants, records):
-        """Review new positive weight grades, not combinations of output IDs."""
+    def with_control(weights):
+        return [0, *(weight for weight in weights if weight is not None and weight > 0)][:max_refine_images]
+
+    def control_label(plan):
+        if plan and plan.get("zero_control"):
+            return next((chr(65 + i) for i, slot in enumerate(plan["variants"]) if slot["weight"] == 0), None)
+        return None
+
+    def refinement_offer(variants, records, *, explore=False):
+        """Require one reviewed low and high weight plus an explicit zero control."""
         grades = evidence(records)
-        confirmed = confirmed_weights(grades, variants)
-        weights = sorted((weight for weight in variants if untested_weight(grades, weight)), reverse=not confirmed)[
-            :max_refine_images
-        ]
-        if len(weights) == 1:
-            # A settled reference is context only; it receives no new grade.
-            references = confirmed or sorted(
-                (weight for weight in variants if weight is not None and weight > 0 and weight not in weights),
-                reverse=True,
-            )
-            if references:
-                weights.append(references[0])
-            elif None in variants:
-                weights.append(None)
-            elif 0 in variants:
-                weights.append(0)
-        return weights or None
+        known = set(variants) | {weight for _, weight in grades}
+        tested = {weight for weight in known if weight and not untested_weight(grades, weight)}
+        coverage = []
+        complete = status(grades, "prompt", 0) != "untested"
+        for lower, upper, default in REFINEMENT_COVERAGE:
+            saved = {weight for weight in variants if weight is not None and lower <= weight <= upper}
+            reviewed = {weight for weight in tested if lower <= weight <= upper}
+            complete = complete and bool(reviewed)
+            options = (reviewed & saved) or saved
+            coverage.append(min(options, key=lambda weight: (abs(weight - default), weight)) if options else default)
+        if not complete:
+            # One confirmation covers every missing slot. When a band is
+            # already reviewed, do not regenerate its reference just to show it.
+            weights = [
+                weight
+                for weight, (lower, upper, _) in zip(coverage, REFINEMENT_COVERAGE, strict=True)
+                if weight in variants or not any(lower <= done <= upper for done in tested)
+            ]
+            return with_control(weights), "Review explicit zero and cover one low and one high weight."
+
+        if not confirmed_weights(grades, known):
+            if all(not untested_weight(grades, weight) for weight in REFINEMENT_FOLLOW_UP):
+                return None, no_valid_weight
+            return with_control(
+                weight for weight in REFINEMENT_FOLLOW_UP
+                if weight in variants or untested_weight(grades, weight)
+            ), "Review 0.5, 1 and 1.2 together where more judgments are needed."
+
+        weights = sorted(weight for weight in variants if untested_weight(grades, weight))
+        if weights:
+            return with_control(weights), "Review untested positive weights from saved images."
+        if explore:
+            return boundary_weights(variants, records)
+        return None, no_pair
 
     def useful_plan(plan, records):
+        if plan["pair"] in records:
+            return True
         grades = evidence(records)
-        return plan["pair"] in records or any(untested_weight(grades, slot["weight"]) for slot in plan["variants"])
+        if plan.get("zero_control"):
+            return any(plan["grade_slots"].values())
+        return any(untested_weight(grades, slot["weight"]) for slot in plan["variants"])
 
     def obsolete_plan(plan, records):
         # Never discard a saved answer, dispatched request or prepared manual command.
@@ -1684,8 +1716,8 @@ def serve_gallery(
                 report.update(state="Waiting", message="No matching CLI attempt yet.")
         return exploratory
 
-    def missing_weights(variants, records, *, explore=False):
-        """Plan useful missing positive weights together, with a saved reference."""
+    def boundary_weights(variants, records):
+        """Optionally explore accepted/rejected boundaries after initial coverage."""
         grades = evidence(records)
         positive = sorted(weight for weight in variants if weight is not None and weight > 0)
         confirmed = confirmed_weights(grades, positive)
@@ -1694,17 +1726,12 @@ def serve_gallery(
             for weight in positive
             if any(status(grades, criterion, weight) == "rejected" for criterion in criteria)
         }
-        if confirmed and not explore:
-            return None, no_pair
         brackets = []
-        if confirmed:
-            for left, right in zip(positive, positive[1:], strict=False):
-                if left in rejected and right in confirmed:
-                    brackets.append((left, right, right))
-                elif left in confirmed and right in rejected:
-                    brackets.append((left, right, left))
-        elif len(positive) == 1 and positive[0] in rejected:
-            brackets.append((0, positive[0], positive[0]))
+        for left, right in zip(positive, positive[1:], strict=False):
+            if left in rejected and right in confirmed:
+                brackets.append((left, right, right))
+            elif left in confirmed and right in rejected:
+                brackets.append((left, right, left))
         if not brackets:
             return None, no_pair
 
@@ -1723,11 +1750,12 @@ def serve_gallery(
                 preferred.append(PREFERRED_REFINEMENT_MIDPOINTS.get(weight, weight))
             for weight in preferred:
                 if (
-                    len(missing) >= max_refine_images - 1
+                    len(missing) >= max_refine_images - 2
                     or weight <= 0
                     or not low < weight < high
                     or weight in tested
                     or weight in missing
+                    or below_generation_gap(0, weight)
                     or below_generation_gap(anchor, weight)
                     or below_generation_gap(reference, weight)
                     or any(below_generation_gap(other, weight) for other in missing)
@@ -1735,12 +1763,7 @@ def serve_gallery(
                     continue
                 missing.append(weight)
         if missing:
-            reason = (
-                "Explore the boundaries of usable weights."
-                if confirmed
-                else "Check lighter weights for a usable result."
-            )
-            return [reference, *missing], reason
+            return with_control([reference, *missing]), "Explore the boundaries of usable weights."
         return None, refinement_fine_enough
 
     def threshold_action(action):
@@ -1852,6 +1875,10 @@ def serve_gallery(
                             or any(not isinstance(label, str) or label not in labels for label in selected)
                             or len(selected) != len(set(selected))
                             or (choice == "uncertain" and selected)
+                            or (
+                                criterion == "effect"
+                                and control_label(plan) in selected
+                            )
                         ):
                             raise ValueError("Invalid refinement selection.")
                         selected = sorted(selected)
@@ -1943,15 +1970,12 @@ def serve_gallery(
                 card.update(card_readiness(identity, variants, records, None, card))
                 return {"card": card, "completed": True, "reason": "Refinement judgments saved."}
             if plan is None:
-                weights = next_weights(variants, records)
-                reason = "Review untested positive weights from saved images."
+                weights, reason = refinement_offer(
+                    variants, records, explore=kind == "open" and action.get("explore") is True
+                )
                 if weights is None:
-                    weights, reason = missing_weights(
-                        variants, records, explore=kind == "open" and action.get("explore") is True
-                    )
-                    if weights is None:
-                        card.update(card_readiness(identity, variants, records, None, card))
-                        return {"card": card, "reason": reason}
+                    card.update(card_readiness(identity, variants, records, None, card))
+                    return {"card": card, "reason": reason}
                 pair = uuid.uuid4().hex
                 random.SystemRandom().shuffle(weights)
                 grades = evidence(records)
@@ -1959,11 +1983,13 @@ def serve_gallery(
                     "pair": pair,
                     "anchor": identity,
                     "reason": reason,
+                    "zero_control": True,
                     "grade_slots": {
                         criterion: [
                             i
                             for i, weight in enumerate(weights)
-                            if weight is not None and weight > 0 and status(grades, criterion, weight) == "untested"
+                            if (weight > 0 or criterion == "prompt")
+                            and status(grades, criterion, weight) == "untested"
                         ]
                         for criterion in criteria
                     },
@@ -2094,6 +2120,7 @@ def serve_gallery(
                 "card": card,
                 "pair": plan["pair"],
                 "multi": "grade_slots" in plan,
+                "effect_control": control_label(plan),
                 "questions": questions,
                 "criterion": pending_criterion(records, plan["pair"], plan),
                 "prompt_revision": records.get(plan["pair"], {}).get("prompt_revision", 0),

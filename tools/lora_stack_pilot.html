@@ -1136,7 +1136,11 @@
         let loaded = 0, failed = false;
         const buttons = [];
         const ready = () => loaded === result.images.length && !failed && !working && !retryPending;
-        const sync = () => { for (const button of buttons) button.disabled = !ready(); };
+        let syncControl = () => {};
+        const sync = () => {
+          for (const button of buttons) button.disabled = !ready();
+          syncControl();
+        };
         let toggleImage;
         const strip = addImageStrip(refinementPanel, result.images, () => {
           if (!active()) return;
@@ -1178,8 +1182,18 @@
             }
             selection.textContent = selected.size ? "Selected: " + [...selected].sort().join(", ") : "No images selected";
           }
+          const isControl = label => (
+            result.criterion === "effect" && !comparison?.editing && label === result.effect_control
+          );
+          syncControl = () => {
+            const button = toggles.get(result.effect_control);
+            if (!button) return;
+            const control = isControl(result.effect_control);
+            button.disabled = !ready() || control;
+            button.textContent = control ? result.effect_control + " · Zero control" : button.dataset.voteLabel;
+          };
           toggleImage = label => {
-            if (!ready() || comparison?.pair !== result.pair) return;
+            if (!ready() || comparison?.pair !== result.pair || isControl(label)) return;
             if (selected.has(label)) selected.delete(label); else selected.add(label);
             paintSelection();
           };
@@ -1191,6 +1205,7 @@
           };
           for (const [i, image] of result.images.entries()) {
             const button = add(options, "button", (i === 9 ? "0" : String(i + 1)) + " — " + image.label);
+            button.dataset.voteLabel = button.textContent;
             button.onclick = () => toggleImage(image.label);
             toggles.set(image.label, button);
             buttons.push(button);
@@ -1257,7 +1272,7 @@
         const questions = result.questions ?? ["prompt", "effect"];
         status.textContent = "Question " + (questions.indexOf(prompt ? "prompt" : "effect") + 1) + " of " + questions.length +
           (result.exploratory ? " · Exploratory: recorded controls differ; judgments do not count toward the Sweet spot."
-            : " · Controlled comparison · weights hidden") +
+            : !prompt && result.effect_control ? " · Positive weights hidden" : " · Controlled comparison · weights hidden") +
           (result.multi ? " · Ctrl+click or 1–9, 0 to select; Enter saves. Plain click opens zoom. Only missing grades are recorded." : "");
         context.replaceChildren();
         context.scrollLeft = context.scrollTop = 0;
@@ -1269,8 +1284,12 @@
           add(context, "strong", "Target: " + displayTarget(item.target));
           add(context, "span", result.companions.length ? "Active companions:" : "No active companions");
           for (const name of result.companions) add(context, "span", displayTarget(name)).className = "companion-label";
+          if (result.effect_control) {
+            add(context, "span", "Zero control: " + result.effect_control + " (target off, same companion stack).");
+          }
         }
         question.textContent = prompt ? "Which images follow the prompt well enough?"
+          : result.effect_control ? "Which images add enough of the intended target LoRA effect compared with the zero control?"
           : "Which images show enough of the intended target LoRA effect?";
         sync();
         question.focus({preventScroll: true});
