@@ -1377,28 +1377,30 @@ def serve_gallery(
                         grids[grid["context"]][entry["weight"]] = entry
         return grids
 
-    def grid_output(source, base, index, entry):
+    def grid_output(source, base, index, entry, *, saved_attempts=None):
         grid = entry["grid"]
         variant = {"weight": entry["weight"], "request_id": entry["request_id"], **grid}
-        match = reconcile(source, base, index, variant, grid["config"])
+        match = reconcile(source, base, index, variant, grid["config"], saved_attempts=saved_attempts)
         return match[0] if match and not match[1] else None
 
-    def refinement_candidates(identity, records, source, grid):
+    def refinement_candidates(identity, records, source, grid, *, scanned=None, saved_attempts=None):
         _, base, index, _, _, _ = contexts[identity]
-        variants = candidates(identity)
+        variants = candidates(identity) if scanned is None else scanned
         # Controlled handoff outputs belong to this refinement context, not the discovery scan.
         for record in records.values():
             for variant in record.get("linked", []):
                 weight = variant["weight"]
                 if weight not in variants:
-                    match = reconcile(source, base, index, variant, variant["config"])
+                    match = reconcile(
+                        source, base, index, variant, variant["config"], saved_attempts=saved_attempts
+                    )
                     if match and not match[1]:
                         variants[weight] = match[0]
         for weight, entry in grid.items():
             if (
                 eligible_weights((weight,))
                 and weight not in variants
-                and (saved := grid_output(source, base, index, entry))
+                and (saved := grid_output(source, base, index, entry, saved_attempts=saved_attempts))
             ):
                 variants[weight] = saved
         return variants
@@ -1567,14 +1569,37 @@ def serve_gallery(
                 if contexts[identity][-1] in known:
                     visible[target] = identity
         targets = []
+        projected = [
+            (target, identity) for target, identity in visible.items() if only_targets is None or target in only_targets
+        ]
+        scanned = {identity: candidates(identity) for _, identity in projected}
+        configs = set()
+        for _, identity in projected:
+            context = contexts[identity][-1]
+            available = scanned[identity]
+            configs.update(
+                variant["config"]
+                for judgment in records.get(context, {}).values()
+                for variant in judgment.get("linked", [])
+                if variant["weight"] not in available
+            )
+            configs.update(
+                entry["grid"]["config"]
+                for weight, entry in grids[context].items()
+                if eligible_weights((weight,)) and weight not in available
+            )
         # Review reads are closed before opening the attempts database or checking files.
-        with closing(attempts_connection()) as source:
-            for target, identity in visible.items():
-                if only_targets is not None and target not in only_targets:
-                    continue
+        with closing(attempts_connection()) as source, source:
+            source.execute("BEGIN")
+            lookup_started = time.monotonic()
+            saved_attempts = successful_attempts_by_config(source, configs)
+            lookup_done = time.monotonic()
+            for target, identity in projected:
                 context = contexts[identity][-1]
                 judgments = records.get(context, {})
-                variants = refinement_candidates(identity, judgments, source, grids[context])
+                variants = refinement_candidates(
+                    identity, judgments, source, grids[context], scanned=scanned[identity], saved_attempts=saved_attempts
+                )
                 card = projection(
                     identity,
                     judgments,
@@ -1598,6 +1623,8 @@ def serve_gallery(
             "results.prepared",
             cards=len(targets),
             scoped=only_targets is not None,
+            handoff_configs=len(configs),
+            handoff_lookup_ms=round((lookup_done - lookup_started) * 1000),
             snapshot_ms=round((snapshot_done - started) * 1000),
             projection_ms=round((finished - snapshot_done) * 1000),
             elapsed_ms=round((finished - started) * 1000),
@@ -1752,28 +1779,62 @@ def serve_gallery(
             differences.append("wire LoRA identifiers")
         return row, bool(differences), differences
 
-    def reconcile(source, base, index, variant, name, report=None):
+    def successful_attempts_by_config(source, names):
+        """Read the scoped Results handoffs with one scan instead of one scan per config."""
+        grouped = defaultdict(dict)
+        if names:
+            for name, *attempt in source.execute(
+                """SELECT json_extract(evidence.value, '$[1]'), a.attempt_id, a.backend_id,
+                          a.request_json, a.artifacts_json, a.state, a.request_id
+                   FROM attempts AS a CROSS JOIN json_each(a.request_json, '$.resolution_evidence') AS evidence
+                   WHERE a.state='succeeded' AND json_extract(evidence.value, '$[0]')='config_file'
+                     AND json_extract(evidence.value, '$[1]') IN (SELECT value FROM json_each(?))
+                   ORDER BY a.attempt_id""",
+                (canonical(sorted(names)),),
+            ):
+                grouped[name][attempt[0]] = attempt
+        return grouped
+
+    def indexed_attempts(saved_attempts, name, variant):
         output = variant.get("output")
-        attempts = source.execute(
-            """SELECT attempt_id, backend_id, request_json, artifacts_json, state FROM attempts
-            WHERE (? IS NULL OR attempt_id=?) AND (? IS NULL OR request_id=? OR EXISTS (
-                SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS retry
-                WHERE json_extract(retry.value, '$[0]')='retry.automatic_of_request'
-                AND json_extract(retry.value, '$[1]')=?
-            )) AND EXISTS (
-                SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
-                WHERE json_extract(evidence.value, '$[0]')='config_file'
-                AND json_extract(evidence.value, '$[1]')=?
-            ) ORDER BY attempt_id""",
-            (
-                output and output.rsplit(":", 1)[0],
-                output and output.rsplit(":", 1)[0],
-                variant.get("request_id"),
-                variant.get("request_id"),
-                variant.get("request_id") if "asset_identity_digest" in variant else None,
-                name,
-            ),
-        )
+        wanted_attempt = output.rsplit(":", 1)[0] if output else None
+        wanted_request = variant.get("request_id")
+        for attempt in saved_attempts.get(name, {}).values():
+            if wanted_attempt is not None and attempt[0] != wanted_attempt:
+                continue
+            if wanted_request is not None and attempt[5] != wanted_request:
+                if "asset_identity_digest" not in variant:
+                    continue
+                evidence = json.loads(attempt[2]).get("resolution_evidence", [])
+                if ["retry.automatic_of_request", wanted_request] not in evidence:
+                    continue
+            yield attempt[:5]
+
+    def reconcile(source, base, index, variant, name, report=None, *, saved_attempts=None):
+        output = variant.get("output")
+        if saved_attempts is not None:
+            attempts = indexed_attempts(saved_attempts, name, variant)
+        else:
+            attempts = source.execute(
+                """SELECT attempt_id, backend_id, request_json, artifacts_json, state FROM attempts
+                WHERE (? IS NULL OR attempt_id=?) AND (? IS NULL OR request_id=? OR EXISTS (
+                    SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS retry
+                    WHERE json_extract(retry.value, '$[0]')='retry.automatic_of_request'
+                    AND json_extract(retry.value, '$[1]')=?
+                )) AND EXISTS (
+                    SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
+                    WHERE json_extract(evidence.value, '$[0]')='config_file'
+                    AND json_extract(evidence.value, '$[1]')=?
+                ) ORDER BY attempt_id""",
+                (
+                    output and output.rsplit(":", 1)[0],
+                    output and output.rsplit(":", 1)[0],
+                    variant.get("request_id"),
+                    variant.get("request_id"),
+                    variant.get("request_id") if "asset_identity_digest" in variant else None,
+                    name,
+                ),
+            )
         exploratory = None
         failed = unfinished = save_failed = unknown = False
         rejected = None
