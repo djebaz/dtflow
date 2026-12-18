@@ -64,6 +64,9 @@
   .button-spinner { display: inline-block; vertical-align: -.1em; width: .8em; height: .8em; margin-inline-end: .4em; border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: 50%; animation: batch-spin .7s linear infinite; }
   @keyframes batch-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .button-spinner { animation: none; } }
+  .batch-progress { display: grid; gap: .2rem; margin-top: .35rem; font-size: ${type.small}; color: ${color.secondary}; }
+  .batch-progress progress, .slot-progress progress { display: block; width: min(100%, 22rem); accent-color: ${color.accent}; }
+  .slot-progress { margin: .25rem 0; }
   .batch-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .35rem; }
   #generation-history { width: min(44rem, calc(100vw - 2rem)); }
   #generation-history button { position: static; margin: 0; }
@@ -418,6 +421,17 @@
         remove.disabled = batchActions.has(batch.id);
         remove.onclick = () => manageBatch(batch, "dismiss");
       }
+      if (batch.active && batch.slots.length) {
+        const progress = add(row, "div");
+        progress.className = "batch-progress";
+        const done = saved + failed;
+        const text = done + " of " + batch.slots.length + " images finished";
+        const meter = add(progress, "progress");
+        meter.max = batch.slots.length;
+        meter.value = done;
+        meter.setAttribute("aria-label", text);
+        add(progress, "span", text);
+      }
       if (!showImages) continue;
       const details = add(row, "div");
       details.className = "batch-row-details";
@@ -433,8 +447,9 @@
       if (batch.outcome) add(details, "p", batch.outcome);
       const list = add(details, "ul");
       for (const image of batch.slots) {
-        add(list, "li", displayTarget(image.target) + " · weight " + image.weight + " · " + image.status +
+        const item = add(list, "li", displayTarget(image.target) + " · weight " + image.weight + " · " + image.status +
           (image.message ? " — " + image.message : ""));
+        showSlotProgress(item, image);
       }
       for (const pair of batch.ready) {
         const vote = add(details, "button", "Vote on ready refinement · " + displayTarget(pair.target));
@@ -449,6 +464,32 @@
       (target ?? row?.querySelector("button") ?? (batchHistory.open ? batchHistory.querySelector("form button") : null))
         ?.focus({preventScroll: true});
     }
+  }
+
+  function showSlotProgress(row, slot) {
+    let meter = row.querySelector(".slot-progress progress");
+    if (slot.status !== "running") {
+      meter?.parentElement.remove();
+      return;
+    }
+    const progress = slot.progress;
+    const measured = progress?.total > 0 && Number.isInteger(progress.completed);
+    const label = (progress?.label || "Preparing image") +
+      (measured ? " · step " + progress.completed + " of " + progress.total : "");
+    if (!meter) {
+      const area = add(row, "div");
+      area.className = "batch-progress slot-progress";
+      meter = add(area, "progress");
+      add(area, "span");
+    }
+    if (measured) {
+      meter.max = progress.total;
+      meter.value = progress.completed;
+    } else {
+      meter.removeAttribute("value");
+    }
+    meter.setAttribute("aria-label", label);
+    if (meter.nextElementSibling.textContent !== label) meter.nextElementSibling.textContent = label;
   }
 
   async function manageBatch(batch, kind) {
@@ -1124,8 +1165,10 @@
         const label = {queued: "Queued", running: "Running", saved: "Image ready", failed: "Failed"}[slot.status];
         if (badge.textContent !== label) badge.textContent = badge.dataset.state = label;
         const message = row.querySelector(".slot-message");
-        const text = slot.message || (slot.status === "saved" ? "Verified output linked." : "Watching the DTFlow queue.");
+        const text = slot.message || (slot.status === "saved" ? "Verified output linked."
+          : slot.status === "running" ? "" : "Watching the DTFlow queue.");
         if (message.textContent !== text) message.textContent = text;
+        showSlotProgress(row, slot);
         let retry = row.querySelector(".retry-slot");
         const wholeBatch = slot.resume_count > 1;
         if (!slot.can_retry || (wholeBatch && (batchButtons.has(batch.id) || (resumePair && pairRetry)))) {

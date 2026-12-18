@@ -1556,6 +1556,29 @@ def serve_gallery(
     workers = {}
     quotes = {}
     launch_lock = Lock()
+    progress_lock = Lock()
+    live_progress = {}
+    progress_stages = {
+        "sampling": "Generating",
+        "sampling_pass_1": "Generating · first pass",
+        "waiting_pass_2": "Waiting for second pass",
+        "second_pass_sampling": "Generating · second pass",
+        "receiving_image": "Receiving image",
+        "processing_image": "Processing image",
+        "waiting_stream_completion": "Finishing image",
+        "restoring_assets": "Restoring LoRA on DT+",
+    }
+
+    def remember_progress(batch, item, event):
+        if event.kind not in ("preparing", "progress"):
+            return
+        label = progress_stages.get(event.stage, "Preparing" if event.kind == "preparing" else "Generating")
+        completed, total = event.completed, event.total
+        data = {"label": label}
+        if type(completed) is int and type(total) is int and 0 <= completed <= total and total > 0:
+            data.update(completed=completed, total=total)
+        with progress_lock:
+            live_progress.setdefault(batch, {})[item] = data
 
     def batch_table(db):
         db.execute(
@@ -1609,6 +1632,7 @@ def serve_gallery(
                 state,
                 batch,
                 auto_play=False,
+                on_event=remember_progress,
                 on_capacity=lambda actual: update(actual=actual),
                 before_start=recheck_pending if resume_entries is not None else None,
             )
@@ -1633,6 +1657,9 @@ def serve_gallery(
         except (OSError, sqlite3.Error) as exc:
             record_failure("batch.outcome_write_failed", exc, batch_id=batch)
             raise
+        finally:
+            with progress_lock:
+                live_progress.pop(batch, None)
 
     def manage_batch(action):
         from dtflow.persistence.queues import QueueError, post_control, read_queues
@@ -2055,6 +2082,8 @@ def serve_gallery(
                     has_history = True
                     if not include_history and position and not has_pending_pair:
                         continue
+                with progress_lock:
+                    progress = live_progress.get(batch, {}).copy() if active else {}
                 items = {item["request_id"]: item for item in view["items"]}
                 by_item = {item["item_id"]: item for item in view["items"]}
                 stages, asset_failures = {}, {}
@@ -2143,6 +2172,8 @@ def serve_gallery(
                         can_retry=status == "failed" and ((pair, slot) in retry_slots or resumable),
                         resume_count=len(entries) if resumable else 0,
                     )
+                    if status == "running" and (sample := progress.get(item.get("item_id"))):
+                        entry["progress"] = sample
                 batches.append(
                     {
                         "id": batch,
