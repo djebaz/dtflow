@@ -101,10 +101,10 @@
   .target-result.refinement-updated {
     outline: 2px solid ${color.focus};
     outline-offset: -2px;
-    animation: refinement-highlight 1.8s ease-out both;
+    animation: refinement-highlight 3.2s ease-out both;
   }
   @keyframes refinement-highlight {
-    0%, 42% { outline-color: ${color.focus}; }
+    0%, 62% { outline-color: ${color.focus}; }
     100% { outline-color: transparent; }
   }
   @media (prefers-reduced-motion: reduce) { .target-result.refinement-updated { animation: none; } }
@@ -946,7 +946,7 @@
         const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
         updated.scrollIntoView({block: "start", inline: "nearest", behavior: reducedMotion ? "instant" : "smooth"});
         updated.classList.add("refinement-updated");
-        setTimeout(() => updated.classList.remove("refinement-updated"), 1800);
+        setTimeout(() => updated.classList.remove("refinement-updated"), 3200);
       });
     }
     function frame(voting) {
