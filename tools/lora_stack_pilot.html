@@ -11,6 +11,12 @@
   header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
   header { justify-content: space-between; }
   #save-location { overflow-wrap: anywhere; font-size: .9rem; }
+  body:has(#lora-scope:not([hidden])) { height: 100dvh; }
+  #lora-scope { flex: 1; display: flex; flex-direction: column; gap: .55rem; min-height: 0; overflow: auto; }
+  #lora-scope > :not(#lora-scope-list) { flex: none; }
+  #lora-scope-list { flex: 1; min-height: 3rem; overflow: auto; display: grid; align-content: start; gap: .15rem; }
+  #lora-scope-list label { display: flex; align-items: start; gap: .45rem; overflow-wrap: anywhere; }
+  #lora-scope-list input { flex: none; }
   h1, h2, h3, h4 { margin: 0; color: ${color.title}; }
   h1 { font-size: ${type.title}; font-weight: ${type.weightTitle}; }
   h2 { font-size: ${type.analyticsHeading}; }
@@ -191,8 +197,24 @@
 <nav role="tablist" aria-label="Pilot views">
   <button id="vote-tab" type="button" role="tab" aria-selected="true" aria-controls="vote">Vote · F1</button>
   <button id="results-tab" type="button" role="tab" aria-selected="false" aria-controls="results" tabindex="-1">Results · F2</button>
+  <button id="lora-scope-tab" type="button" role="tab" aria-selected="false" aria-controls="lora-scope" tabindex="-1">LoRAs to test · F3</button>
 </nav>
 <p id="save-location"></p>
+<section id="lora-scope" role="tabpanel" aria-labelledby="lora-scope-tab" hidden>
+  <h2 id="lora-scope-heading">LoRAs to test</h2>
+  <p>Unchecked LoRAs are excluded as targets and companions. Votes involving them are kept, but do not count.</p>
+  <label>Filter LoRA names <input id="lora-scope-filter" type="search"></label>
+  <div class="choices">
+    <button id="lora-scope-all" type="button">Check all</button>
+    <button id="lora-scope-none" type="button">Uncheck all</button>
+  </div>
+  <div id="lora-scope-list" role="group" aria-label="Available LoRAs"></div>
+  <p id="lora-scope-status" role="status"></p>
+  <div class="choices">
+    <button id="lora-scope-apply" type="button" disabled>Apply selection</button>
+    <button id="lora-scope-reset" type="button" disabled>Reset changes</button>
+  </div>
+</section>
 <section id="generation" aria-label="Refinement generation" hidden>
   <div id="generation-selection" class="choices"></div>
   <p id="generation-summary" role="status"></p>
@@ -272,7 +294,9 @@
     ["other_loras", "Which image best preserves the intended effects of the other LoRAs?"],
   ];
   const main = document.querySelector("main");
-  const [voteTab, resultsTab] = document.querySelectorAll('[role="tab"]');
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  const [voteTab, resultsTab, scopeTab] = tabs;
+  let activeTab = voteTab;
   const voteChrome = [document.querySelector("#case-navigation"), document.querySelector("#save-location")];
   const resultsPanel = document.querySelector("#results");
   const refreshResults = document.querySelector("#refresh-results");
@@ -309,6 +333,12 @@
     cannot_tell: "Cannot tell", skip: "Skip",
   };
   let voteFocus, voteScroll, resultsVersion = 0, followupVersion = 0, completedCases = [], caseLimit = 20;
+  let resultsRevision = 0, renderedResultsRevision = -1, loadingResultsRevision;
+  let resultsScroll = [0, 0, 0, 0];
+
+  function invalidateResults() {
+    resultsRevision++;
+  }
   const refinementShortcuts = new Map();
   let refinementKeys;
   let refinementSaving = false;
@@ -336,6 +366,92 @@
     if (!response.ok) throw new Error(result.error || "The local server could not complete the request.");
     return result;
   }
+
+  const scopePanel = document.querySelector("#lora-scope");
+  const scopeList = document.querySelector("#lora-scope-list");
+  const scopeFilter = document.querySelector("#lora-scope-filter");
+  const scopeStatus = document.querySelector("#lora-scope-status");
+  const scopeApply = document.querySelector("#lora-scope-apply");
+  const scopeAll = document.querySelector("#lora-scope-all");
+  const scopeNone = document.querySelector("#lora-scope-none");
+  const scopeReset = document.querySelector("#lora-scope-reset");
+  let scopeChoices = [], scopeBaseline = "", scopeBusy = false, scopeLoaded = false;
+  const scopeValue = () => scopeChoices.map(({box}) => box.checked ? "1" : "0").join("");
+
+  function syncLoRAScope() {
+    const filter = scopeFilter.value.trim().toLowerCase();
+    let shown = 0, selected = 0;
+    for (const {key, label, box} of scopeChoices) {
+      label.hidden = !key.includes(filter);
+      if (!label.hidden) shown++;
+      if (box.checked) selected++;
+      box.disabled = scopeBusy;
+    }
+    scopeStatus.textContent = selected + " of " + scopeChoices.length + " selected · " + shown + " shown";
+    scopeAll.disabled = scopeNone.disabled = scopeBusy || !scopeChoices.length;
+    scopeReset.disabled = scopeApply.disabled = scopeBusy || scopeValue() === scopeBaseline;
+  }
+
+  async function loadLoRAScope() {
+    if (scopeBusy || scopeLoaded) return;
+    scopeBusy = true;
+    scopeChoices = [];
+    scopeBaseline = "";
+    scopeFilter.value = "";
+    scopeList.replaceChildren();
+    syncLoRAScope();
+    scopeStatus.textContent = "Reading saved LoRAs…";
+    try {
+      const result = await request("/lora-selection");
+      scopeBaseline = result.checked;
+      scopeLoaded = true;
+      scopeChoices = result.names.map((name, i) => {
+        const label = add(scopeList, "label");
+        const box = add(label, "input");
+        box.type = "checkbox";
+        box.checked = result.checked[i] === "1";
+        add(label, "span", name);
+        box.onchange = syncLoRAScope;
+        return {key: name.toLowerCase(), label, box};
+      });
+      scopeBusy = false;
+      syncLoRAScope();
+    } catch (error) {
+      scopeBusy = false;
+      syncLoRAScope();
+      scopeStatus.textContent = error.message;
+    }
+  }
+  scopeReset.onclick = () => {
+    scopeChoices.forEach(({box}, i) => { box.checked = scopeBaseline[i] === "1"; });
+    syncLoRAScope();
+  };
+  scopeFilter.oninput = syncLoRAScope;
+  scopeAll.onclick = scopeNone.onclick = event => {
+    const checked = event.currentTarget === scopeAll;
+    for (const {box} of scopeChoices) box.checked = checked;
+    syncLoRAScope();
+  };
+  scopeApply.onclick = async () => {
+    if (scopeBusy) return;
+    scopeBusy = true;
+    syncLoRAScope();
+    scopeStatus.textContent = "Applying selection…";
+    try {
+      const result = await request("/lora-selection", JSON.stringify({checked: scopeValue()}));
+      if (result.reload) {
+        history.replaceState(null, "", "#lora-scope");
+        location.reload();
+        return;
+      }
+      scopeBusy = false;
+      syncLoRAScope();
+    } catch (error) {
+      scopeBusy = false;
+      syncLoRAScope();
+      scopeStatus.textContent = error.message;
+    }
+  };
 
   const generation = document.querySelector("#generation");
   const generationSelection = document.querySelector("#generation-selection");
@@ -375,9 +491,9 @@
   let batchDetailKey = "";
 
   function generationView() {
-    const showSelection = main.hidden && !blindRefinement && selectedPairs.size > 0;
+    const showSelection = activeTab === resultsTab && !blindRefinement && selectedPairs.size > 0;
     const running = batches.some(batch => batch.active);
-    generation.hidden = !main.hidden || (!showSelection && !running && !batchNotice);
+    generation.hidden = activeTab !== resultsTab || (!showSelection && !running && !batchNotice);
     const slots = [...selectedPairs.values()].flat();
     const selectionKey = JSON.stringify([showSelection, slots, running, sendingBatch, awaitingBatch]);
     if (!generationSelection.contains(batchIntent?.button) && generationSelection.dataset.key !== selectionKey) {
@@ -567,8 +683,8 @@
 
   function showRefinementPair(pair) {
     if (batchHistory.open) batchHistory.close();
-    if (!main.hidden) switchTab(resultsTab);
-    if (!main.hidden) return;
+    if (activeTab !== resultsTab) switchTab(resultsTab);
+    if (activeTab !== resultsTab) return;
     openFollowup({...pair, observe_pair: pair.pair});
   }
 
@@ -693,7 +809,7 @@
           generationView();
           scheduleBatchWatch();
         }
-        if (entry && main.hidden && refinementPanel.hidden && !batchHistory.open) {
+        if (entry && activeTab === resultsTab && refinementPanel.hidden && !batchHistory.open) {
           showRefinementPair({id: entry.case_id, pair: entry.pair, target: entry.target});
         }
       };
@@ -707,6 +823,8 @@
   }
 
   function awaitBatch(id, button) {
+    // The generation area tracks the running batch; keep the rendered cards
+    // usable as the baseline for the targeted refresh when it settles.
     awaitingBatch = id;
     paintBatchButton(button, "Starting…", true);
     batchNotice = "Batch confirmed. Waiting for the DTFlow queue…";
@@ -740,9 +858,10 @@
       const expectedBatch = awaitingBatch;
       const data = await request(batchRoute + (includeHistory || expectedBatch ? "?history=1" : ""));
       if (document.hidden) return;
-      const settledGridBatch = data.batches.find(batch => !batch.active && batch.slots.some(slot => slot.grid)
-        && (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
-      const gridTarget = settledGridBatch?.slots.find(slot => slot.grid)?.target;
+      const settled = data.batches.filter(batch => !batch.active &&
+        (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
+      const settledSlots = settled.flatMap(batch => batch.slots);
+      const gridTarget = settledSlots.find(slot => slot.grid)?.target;
       batches = data.batches;
       if (expectedBatch && awaitingBatch === expectedBatch && batches.some(batch => batch.id === expectedBatch)) {
         awaitingBatch = undefined;
@@ -755,7 +874,7 @@
       }
       if (!awaitingBatch && batches.length && (batchNotice.startsWith("Batch confirmed.") ||
           batchNotice.startsWith("Cancellation requested."))) batchNotice = "";
-      if (restorePair && !busy) {
+      if (restorePair && !busy && activeTab !== scopeTab) {
         const pair = batches.flatMap(batch => batch.slots).find(slot => slot.pair === restorePair);
         restorePair = null;
         if (pair && refinementPanel.hidden) {
@@ -763,8 +882,10 @@
         }
       }
       observePair?.(batches);
-      if (gridTarget && !resultsPanel.hidden && !batchIntent) {
-        void loadResults(gridTarget, undefined, {highlight: true});
+      if (settled.length) {
+        const targets = [...new Set(settledSlots.map(slot => slot.target).filter(Boolean))];
+        if (!batchIntent) void refreshBatchResultCards(targets, gridTarget);
+        else invalidateResults();
       }
       generationView();
     } catch {
@@ -1003,13 +1124,14 @@
     let working = false, retryPending = false;
     function render(result) {
       if (result.card) {
-        const card = targetCards.get(item.target)?.node;
-        if (card) {
-          const node = createTargetCard(result.card);
-          if (card.querySelector(".card-body > details")?.open) {
+        const previous = targetCards.get(item.target);
+        if (previous) {
+          const updated = {...previous.item, ...result.card};
+          const node = createTargetCard(updated);
+          if (previous.node.querySelector(".card-body > details")?.open) {
             node.querySelector(".card-body > details").open = true;
           }
-          targetCards.set(item.target, {item: result.card, node});
+          targetCards.set(item.target, {item: updated, node});
           renderTargetOrder();
         }
       }
@@ -1790,20 +1912,68 @@
     renderTargetOrder();
   }
 
-  async function loadResults(focusTarget, reason, {highlight = false} = {}) {
+  async function refreshBatchResultCards(targets, focusTarget) {
+    const canPatch = renderedResultsRevision === resultsRevision && loadingResultsRevision === undefined;
+    invalidateResults();
+    const params = new URLSearchParams(targets.map(name => ["target", name]));
+    if (!canPatch || !targets.length || targets.length > 32 || params.toString().length > 4096) {
+      if (!resultsPanel.hidden) await loadResults(focusTarget, undefined, {highlight: !!focusTarget});
+      return;
+    }
+    const revision = resultsRevision;
+    const version = ++resultsVersion;
+    loadingResultsRevision = revision;
+    let failed = false;
+    try {
+      const result = await request("/result-cards?" + params);
+      if (version !== resultsVersion || revision !== resultsRevision) return;
+      const updated = new Map(result.targets.map(item => [item.target, item]));
+      for (const name of targets) {
+        const item = updated.get(name);
+        if (!item) {
+          targetCards.delete(name);
+          continue;
+        }
+        const previous = targetCards.get(name)?.node;
+        const node = createTargetCard(item);
+        if (previous?.querySelector(".card-body > details")?.open) {
+          node.querySelector(".card-body > details").open = true;
+        }
+        targetCards.set(name, {item, node});
+      }
+      renderTargetOrder();
+      renderedResultsRevision = revision;
+      if (focusTarget && !resultsPanel.hidden) highlightResultCard(focusTarget);
+    } catch {
+      failed = true;
+    } finally {
+      if (version === resultsVersion) {
+        loadingResultsRevision = undefined;
+        if ((failed || revision !== resultsRevision) && !resultsPanel.hidden) {
+          void loadResults(focusTarget, undefined, {highlight: !!focusTarget});
+        }
+      }
+    }
+  }
+
+  async function loadResults(focusTarget, reason, {highlight = false, force = false} = {}) {
+    if (force) invalidateResults();
+    const revision = resultsRevision;
+    if (revision === renderedResultsRevision || (revision === loadingResultsRevision && !focusTarget)) return;
+    loadingResultsRevision = revision;
     const version = ++resultsVersion;
     const preferenceVersion = orderRevision;
-    resultsStatus.textContent = "Reading saved votes…";
-    targetResults.hidden = resultsDetails.hidden = true;
+    resultsStatus.textContent = renderedResultsRevision < 0 ? "Reading saved votes…" : "Updating results…";
     try {
       const result = await request("/results");
-      if (version !== resultsVersion) return;
+      if (version !== resultsVersion || revision !== resultsRevision) return;
       if (!orderSaving && preferenceVersion === orderRevision) {
         currentOrder = result.order === "alphabetical" ? "alphabetical" : "priority";
         targetOrder.value = currentOrder;
       }
       targetOrder.disabled = orderSaving;
       showResults(result);
+      renderedResultsRevision = revision;
       targetResults.hidden = resultsDetails.hidden = false;
       if (typeof focusTarget === "string") {
         const card = targetCards.get(focusTarget)?.node;
@@ -1815,35 +1985,52 @@
         result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded." +
         (reason ? " " + reason : "");
     } catch (error) {
-      if (version === resultsVersion) resultsStatus.textContent = error.message;
+      if (version === resultsVersion && revision === resultsRevision) resultsStatus.textContent = error.message;
+    } finally {
+      if (version === resultsVersion) {
+        loadingResultsRevision = undefined;
+        if (revision !== resultsRevision && !resultsPanel.hidden) void loadResults(focusTarget, reason, {highlight});
+      }
     }
   }
 
   function switchTab(tab) {
     const showVote = tab === voteTab;
     const refining = !refinementPanel.hidden;
-    if (busy || refinementSaving || document.querySelector("dialog[open]") || (!refining && showVote === !main.hidden)) return;
+    if (tab.disabled || busy || refinementSaving || document.querySelector("dialog[open]") ||
+        (!refining && tab === activeTab)) return;
     if (!sendingBatch) clearBatchIntent();
     if (refining) leaveRefinement();
-    if (!showVote && !refining) voteScroll = [window.scrollX, window.scrollY, main.scrollLeft, main.scrollTop];
-    for (const button of [voteTab, resultsTab]) {
+    if (!showVote && activeTab === voteTab) voteScroll = [window.scrollX, window.scrollY, main.scrollLeft, main.scrollTop];
+    if (activeTab === resultsTab && !refining) {
+      resultsScroll = [window.scrollX, window.scrollY, resultsPanel.scrollLeft, resultsPanel.scrollTop];
+    }
+    activeTab = tab;
+    for (const button of tabs) {
       button.setAttribute("aria-selected", String(button === tab));
       button.tabIndex = button === tab ? 0 : -1;
     }
     main.hidden = !showVote;
-    generationView();
+    resultsPanel.hidden = tab !== resultsTab;
+    scopePanel.hidden = tab !== scopeTab;
     for (const node of voteChrome) node.hidden = !showVote;
-    resultsPanel.hidden = showVote;
+    generationView();
     if (showVote) {
+      if (!main.childElementCount) loadCase();
       if (voteFocus?.isConnected && !voteFocus.hidden && !voteFocus.disabled) voteFocus.focus({preventScroll: true});
       else voteTab.focus({preventScroll: true});
       window.scrollTo(voteScroll[0], voteScroll[1]);
       main.scrollTo(voteScroll[2], voteScroll[3]);
     } else {
-      resultsTab.focus({preventScroll: true});
-      if (!refining) {
-        window.scrollTo(0, 0);
-        loadResults();
+      tab.focus({preventScroll: true});
+      if (tab === scopeTab) {
+        void loadLoRAScope();
+      } else {
+        if (!refining) {
+          window.scrollTo(resultsScroll[0], resultsScroll[1]);
+          resultsPanel.scrollTo(resultsScroll[2], resultsScroll[3]);
+        }
+        void loadResults();
       }
     }
   }
@@ -1851,20 +2038,21 @@
   document.addEventListener("focusin", event => {
     if (main.contains(event.target) || voteChrome[0].contains(event.target)) voteFocus = event.target;
   });
-  for (const tab of [voteTab, resultsTab]) {
+  for (const [index, tab] of tabs.entries()) {
     tab.onclick = () => switchTab(tab);
     tab.onkeydown = event => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
-      const other = event.key === "Home" ? voteTab : event.key === "End" ? resultsTab :
-        tab === voteTab ? resultsTab : voteTab;
-      other.focus();
+      const direction = event.key === "ArrowLeft" ? -1 : 1;
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+        (index + direction + tabs.length) % tabs.length;
+      tabs[next].focus();
     };
   }
-  resultsTab.disabled = !localGallery;
+  resultsTab.disabled = scopeTab.disabled = !localGallery;
   refreshResults.onclick = () => {
     scheduleBatchWatch();
-    loadResults();
+    void loadResults(undefined, undefined, {force: true});
   };
   targetOrder.onchange = async () => {
     if (orderSaving) return;
@@ -1978,6 +2166,7 @@
       note.readOnly = true;
       run(() => request("/save-votes", body), message, result => {
         note.readOnly = false;
+        if (action.kind === "answer") invalidateResults();
         Object.assign(state, result.state);
         done(result);
       });
@@ -2144,15 +2333,15 @@
     const focused = document.activeElement;
     const refining = !refinementPanel.hidden;
     if (busy || pendingRetry || refinementSaving || event.defaultPrevented || event.repeat ||
-        event.isComposing || document.querySelector("dialog[open]") || event.shiftKey && /^F[12]$/.test(event.key)
-        || event.altKey || event.ctrlKey || event.metaKey
-        || focused?.isContentEditable || focused?.closest("input, select, textarea, [role='textbox'], [role='combobox']")) return;
-    if (localGallery && (event.key === "F1" || event.key === "F2")) {
+        event.isComposing || document.querySelector("dialog[open]") || event.shiftKey && /^F[123]$/.test(event.key)
+        || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (localGallery && /^F[123]$/.test(event.key)) {
       event.preventDefault();
-      switchTab(event.key === "F1" ? voteTab : resultsTab);
+      switchTab(tabs[Number(event.key[1]) - 1]);
       return;
     }
-    if ((!refining && main.hidden) || focused?.closest("[role='tablist']")) return;
+    if (activeTab === scopeTab || (!refining && main.hidden) || focused?.isContentEditable ||
+        focused?.closest("input, select, textarea, [role='textbox'], [role='combobox'], [role='tablist']")) return;
     if ((refining ? refinementKeys : discoveryKeys)?.(event)) {
       event.preventDefault();
       return;
@@ -2164,7 +2353,15 @@
     }
   });
   if (localGallery) {
-    loadCase();
+    if (location.hash === "#lora-scope") {
+      history.replaceState(null, "", location.pathname);
+      switchTab(scopeTab);
+    } else if (location.hash === "#results") {
+      history.replaceState(null, "", location.pathname);
+      switchTab(resultsTab);
+    } else {
+      loadCase();
+    }
     scheduleBatchWatch();
   }
 </script>

@@ -45,6 +45,12 @@ On a normal restart, completed history takes precedence over an opened or partia
 
 Use `-r` or `--ignore-history` to start a fresh pass without applying prior votes to selection. This flag takes no filename; `--target` and `--limit` work as usual. Reloading the browser resumes that active pass. Running the CLI again with `-r` starts a **different** pass without overwriting the earlier one.
 
+## LoRAs to test
+
+Open the **LoRAs to test** tab with **F3** to check or uncheck available saved LoRAs. **F1** returns to Vote and **F2** opens Results. Applying or resetting stays on the LoRA tab. The list is searchable and starts with all LoRAs enabled until you apply a selection. The explicit selection is saved in this gallery's review database and survives restarts; newly scanned LoRAs are unchecked after an explicit selection. Check or uncheck all works on the entire list, even when search is active.
+
+**Apply selection** rebuilds the review from the saved image metadata without rescanning or generating. A disabled LoRA excludes the entire image stack from new Discovery and Refine comparisons, even when it is a companion or recorded at zero. A recorded Discovery vote contributes only if all its original options belong to the selected scope; Refine grades from excluded contexts do not count toward Results or Sweet Spots. Votes, outputs and batch history are not deleted. Rechecking a LoRA restores the existing eligible evidence, without changing its meaning. Apply is unavailable while a generation batch is running.
+
 ## Voting
 
 Discovery explores broadly before repeating a subject. It takes one comparison per available subject in each round, rotates through that subject's companion-stack and image-context groups, and uses a bounded lookahead to avoid adjacent comparisons with overlapping changed LoRAs, matching image contexts, or matching companions where possible. For example, with many cases for LoRA A and fewer for B and C, the queue visits A, B and C before starting another round; once a subject is exhausted, the others remain eligible. Diversity is a preference, not a restriction that prevents reviewing the remaining saved images. Changes in seed, sampler or canvas size alone do not add diversity. The image-context key uses the checkpoint and prompts.
@@ -80,6 +86,8 @@ Vote export schema **2** records the target LoRA identifier and maps each displa
 The gallery and review database are private review material. The database holds case and output IDs, target weights (including zero versus removal), shuffled labels, notes, and answer-time reveal flags. It doesn't copy prompts or output paths into vote records. Notes are saved as entered, so don't paste private prompts or paths into them. Selected images are served in place, not copied. Use the printed loopback URL, not a hosted preview.
 
 ## Results
+
+The browser keeps Results in memory when switching between tabs. A saved Discovery answer invalidates the full view. Once a refinement batch settles, only its affected cards are refreshed when the Results view is already cached; an individual Refine action updates its card directly. Apply selection starts a fresh scoped view. Use **Refresh** to check changes made outside this browser tab.
 
 Results separates Discovery set-answer counts from legacy preference counts, and reports the count of blind exact-weight, relaxed weight, and stack comparisons. Stack selections stay visible by image label but do not enter the target-weight preference denominators or LoRA attribution. **Details** exposes image-level pass/fail evidence, its context and blocked estimates. An estimated overlap based on a set answer must be supported by the same output, without conflicting prompt evidence or a rejection of the companion group on that output. Prompt and companion-preservation halos fade to zero at a rejected or conflicting weight in the same context. These visual boundaries are not judgments on intervening weights. Companion group failure does not identify a failed individual LoRA or cut its lavender halo. Confirmed Sweet Spots still require controlled refinement.
 
