@@ -65,6 +65,9 @@ SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
 # Version 1 entries were validated against script hashes, not a shared compatibility contract.
 SCAN_CACHE_VERSION = 2
 MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
+REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
+PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
+CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
 
 @dataclass(frozen=True)
@@ -771,7 +774,19 @@ def open_gallery_browser(url):
 
 
 def serve_gallery(
-    review_path, session, queue, cases, html, token, *, open_browser, state, fresh=False, rows=(), log_enabled=False
+    review_path,
+    session,
+    queue,
+    cases,
+    html,
+    token,
+    *,
+    open_browser,
+    state,
+    fresh=False,
+    rows=(),
+    log_enabled=False,
+    diagnostic_dev=False,
 ):
     images = {}
 
@@ -1125,7 +1140,26 @@ def serve_gallery(
             "judgments": list(records.values()),
         }
 
-    def refinement_candidates(identity, records, source):
+    def grid_entries(db):
+        grids = defaultdict(dict)
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_batches'").fetchone():
+            for (raw,) in db.execute(
+                "SELECT slots FROM refinement_batches WHERE session=? AND EXISTS "
+                "(SELECT 1 FROM json_each(slots) WHERE json_type(value, '$.grid')='object') ORDER BY rowid",
+                (session,),
+            ):
+                for entry in json.loads(raw):
+                    if grid := entry.get("grid"):
+                        grids[grid["context"]][entry["weight"]] = entry
+        return grids
+
+    def grid_output(source, base, index, entry):
+        grid = entry["grid"]
+        variant = {"weight": entry["weight"], "request_id": entry["request_id"], **grid}
+        match = reconcile(source, base, index, variant, grid["config"])
+        return match[0] if match and not match[1] else None
+
+    def refinement_candidates(identity, records, source, grid):
         _, base, index, _, _, _ = contexts[identity]
         variants = candidates(identity)
         # Controlled handoff outputs belong to this refinement context, not the discovery scan.
@@ -1136,6 +1170,9 @@ def serve_gallery(
                     match = reconcile(source, base, index, variant, variant["config"])
                     if match and not match[1]:
                         variants[weight] = match[0]
+        for weight, entry in grid.items():
+            if weight not in variants and (saved := grid_output(source, base, index, entry)):
+                variants[weight] = saved
         return variants
 
     def readiness(identity, variants, records, plan):
@@ -1145,9 +1182,9 @@ def serve_gallery(
                 return {"action": "Vote on this pair"}
             if any(variant.get("request_id") for variant in plan["variants"]):
                 return {"action": "View batch progress"}
+            if all(variant["weight"] in variants for variant in plan["variants"]):
+                return {"action": "Vote on this pair"}
             if narrow_plan(plan):
-                if all(variant["weight"] in variants for variant in plan["variants"]):
-                    return {"action": "Vote on this pair"}
                 return {
                     "notice": refinement_fine_enough,
                     "action": "Check for saved images",
@@ -1243,6 +1280,7 @@ def serve_gallery(
                     )
                 }
             records = threshold_records(db)
+            grids = grid_entries(db)
         support, blocked = estimate_support(signals, signed, records)
 
         # For an unjudged LoRA, show its strongest discovery context.
@@ -1280,7 +1318,7 @@ def serve_gallery(
                 context = contexts[identity][-1]
                 target = contexts[identity][0]
                 judgments = records.get(context, {})
-                variants = refinement_candidates(identity, judgments, source)
+                variants = refinement_candidates(identity, judgments, source, grids[context])
                 card = projection(
                     identity,
                     judgments,
@@ -1292,6 +1330,12 @@ def serve_gallery(
                     answered_sets.get(context, []),
                 )
                 card.update(card_readiness(identity, variants, judgments, plans.get(context), card))
+                base = contexts[identity][1]
+                card["grid_available"] = (
+                    config_allowed
+                    and refine.ENGINES.get(base.settings["backend"], (None, None))[1] == "cloud"
+                    and any(weight not in variants and weight not in grids[context] for weight in REFINEMENT_GRID)
+                )
                 targets.append(card)
         return {**summary, "targets": targets, "order": order, "pass_id": session[:8], "fresh": fresh}
 
@@ -1459,6 +1503,19 @@ def serve_gallery(
                 return False
             return True
 
+        def preferred_weight(midpoint, low, high, reference, tested):
+            preferred = PREFERRED_REFINEMENT_MIDPOINTS.get(midpoint)
+            # Favor the ramp weights without leaving the bracket or losing a viable comparison.
+            if (
+                preferred is not None
+                and low < preferred < high
+                and preferred not in tested
+                and preferred not in variants
+                and not below_generation_gap(reference, preferred)
+            ):
+                return preferred
+            return midpoint
+
         grades = evidence(records)
         attempted = {
             (criterion, weight)
@@ -1472,21 +1529,24 @@ def serve_gallery(
             for left, right in zip(numeric, numeric[1:], strict=False):
                 if {status(grades, criterion, left), status(grades, criterion, right)} != {"accepted", "rejected"}:
                     continue
-                candidate = refine.intermediate(
-                    left, right, {}, {weight for key, weight in attempted if key == criterion}
-                )
-                if candidate and wide_enough(left, candidate[0]):
-                    return [left, candidate[0]], "Test the gap between an accepted and a rejected weight."
+                tested = {weight for key, weight in attempted if key == criterion}
+                candidate = refine.intermediate(left, right, {}, tested)
+                if candidate:
+                    weight = preferred_weight(candidate[0], left, right, left, tested)
+                    if wide_enough(left, weight):
+                        return [left, weight], "Test the gap between an accepted and a rejected weight."
         if len(positive) == 1 and None in variants:
             high = positive[0]
-            candidate = refine.intermediate(0, high, {}, {weight for _, weight in attempted})
+            tested = {weight for _, weight in attempted}
+            candidate = refine.intermediate(0, high, {}, tested)
             if candidate:
-                mid = candidate[0]
+                mid = preferred_weight(candidate[0], 0, high, 0, tested)
                 if ("prompt", 0) not in attempted and 0 not in variants and wide_enough(0, mid):
                     return (
                         [0, mid],
                         "Compare explicit zero with a lighter weight; removal is a separate control.",
                     )
+                mid = preferred_weight(candidate[0], 0, high, high, tested)
                 if ("effect", mid) not in attempted and wide_enough(high, mid):
                     return [high, mid], "Compare the saved positive weight with a lighter target effect."
         return None, refinement_fine_enough if too_close else no_pair
@@ -1498,7 +1558,7 @@ def serve_gallery(
         if (
             not isinstance(identity, str)
             or identity not in contexts
-            or kind not in ("open", "refresh", "prepare", "start", "answer", "observe")
+            or kind not in ("open", "refresh", "prepare", "start", "answer", "revote_prompt", "observe")
         ):
             raise ValueError("Open the refinement from its Results card.")
         target, base, index, _, stack, context = contexts[identity]
@@ -1506,7 +1566,8 @@ def serve_gallery(
             db.execute("BEGIN IMMEDIATE")
             all_records = threshold_records(db)
             records = all_records[context]
-            variants = refinement_candidates(identity, records, source)
+            grid = grid_entries(db)[context]
+            variants = refinement_candidates(identity, records, source, grid)
             available = {row.identity: row for row in variants.values()}
             db.execute(
                 "CREATE TABLE IF NOT EXISTS refinement_threshold_pending (session TEXT NOT NULL, "
@@ -1535,6 +1596,16 @@ def serve_gallery(
                     saved = available.get(output) or by_output.get(output)
                     if variant.get("config"):
                         found = reconcile(source, base, index, variant, variant["config"], report)
+                        if (
+                            found is None
+                            and not frozen
+                            and not output
+                            and not variant.get("request_id")
+                            and weight in grid
+                            and (saved_grid := variants.get(weight))
+                        ):
+                            found = (saved_grid, False, [])
+                            variant.pop("config", None)
                     elif saved and local_path(saved.image) == saved.image and saved.image.is_file():
                         found = (saved, False, [])
                     elif not frozen and output is None and (saved := variants.get(weight)):
@@ -1560,13 +1631,14 @@ def serve_gallery(
                 return located
 
             batch_completed = False
-            if kind in ("refresh", "prepare", "start", "answer", "observe"):
+            if kind in ("refresh", "prepare", "start", "answer", "revote_prompt", "observe"):
                 pair = action.get("pair")
                 if not isinstance(pair, str):
                     raise ValueError("Invalid refinement identity.")
                 criterion, choice = action.get("criterion"), action.get("choice")
                 previous = judgments(records[pair]) if pair in records else {}
-                if kind == "answer" and (
+                prompt_revision = records.get(pair, {}).get("prompt_revision", 0)
+                if kind in ("answer", "revote_prompt") and (
                     criterion not in criteria or not isinstance(choice, str) or choice not in choices
                 ):
                     raise ValueError("Invalid refinement judgment.")
@@ -1575,9 +1647,25 @@ def serve_gallery(
                         raise ValueError("This question already has a different judgment.")
                 elif not plan or pair != plan["pair"]:
                     raise ValueError("This comparison changed. Reopen refinement from Results.")
-                elif kind == "answer":
-                    if criterion != pending_criterion(records, pair):
+                elif kind in ("answer", "revote_prompt"):
+                    pending = pending_criterion(records, pair)
+                    editing = kind == "revote_prompt"
+                    if editing:
+                        if criterion != "prompt" or pending != "effect":
+                            raise ValueError("The prompt answer can only change before the target-effect answer.")
+                    elif criterion != pending:
                         raise ValueError("Answer the prompt question before judging the target effect.")
+                    revision_increment = 0
+                    if editing or criterion == "effect":
+                        expected = action.get("prompt_revision", None if editing else 0)
+                        if type(expected) is not int:
+                            raise ValueError("Invalid prompt revision.")
+                        duplicate_edit = (
+                            editing and expected + 1 == prompt_revision and previous["prompt"]["choice"] == choice
+                        )
+                        if expected != prompt_revision and not duplicate_edit:
+                            raise ValueError("The prompt answer changed. Reopen refinement before voting.")
+                        revision_increment = int(editing and not duplicate_edit)
                     located = locate(plan, frozen=True)
                     if not plan.get("ready") or not all(located):
                         raise ValueError("Both original comparison images must still be available.")
@@ -1589,6 +1677,7 @@ def serve_gallery(
                             **previous,
                             criterion: {"choice": choice, "exploratory": any(found[1] for found in located)},
                         },
+                        "prompt_revision": prompt_revision + revision_increment,
                         "weights": [variant["weight"] for variant in plan["variants"]],
                         "outputs": outputs,
                         "linked": [variant for variant in plan["variants"] if variant.get("config")],
@@ -1676,6 +1765,9 @@ def serve_gallery(
                     missing.append({"weight": weight, "reference": reference})
                     if variant.get("request_id") or below_minimum:
                         continue
+                    if weight in grid:
+                        blocked = "This weight already belongs to a grid batch. Check Batch history and saved images."
+                        continue
                     if reference:
                         blocked = "Restore the original saved reference, then use Check for saved images."
                         continue
@@ -1714,7 +1806,7 @@ def serve_gallery(
                         variant["config"] = path.name
                         commands.append({"weight": variant["weight"], "command": command})
                     pending_configs.clear()
-                recoverable = any(variant["reference"] for variant in missing)
+                recoverable = any(variant["reference"] or variant["weight"] in grid for variant in missing)
                 if blocked:
                     blockers[context] = {"reason": blocked, "recoverable": recoverable}
                 else:
@@ -1762,6 +1854,10 @@ def serve_gallery(
                 "card": card,
                 "pair": plan["pair"],
                 "criterion": pending_criterion(records, plan["pair"]),
+                "prompt_revision": records.get(plan["pair"], {}).get("prompt_revision", 0),
+                "prompt_answer": judgments(records[plan["pair"]]).get("prompt", {}).get("choice")
+                if plan["pair"] in records
+                else None,
                 "images": previews,
                 "exploratory": any(found[1] for found in located),
                 "prompt": base.settings["request"]["prompt"],
@@ -1803,6 +1899,7 @@ def serve_gallery(
         )
 
     def run_batch(batch, cap, requests, resume_entries=None):
+        from dtflow.composition import MissingCloudCredentialError
         from dtflow.core.models import BackendError
         from dtflow.persistence.store import StateBusyError
         from dtflow.services.queue_session import REFINEMENT_ORIGIN, create_queue, dispatch_queue
@@ -1850,6 +1947,7 @@ def serve_gallery(
                 on_event=remember_progress,
                 on_capacity=lambda actual: update(actual=actual),
                 before_start=recheck_pending if resume_entries is not None else None,
+                diagnostic_dev=diagnostic_dev,
             )
             summary = final["summary"]
             counts = {
@@ -1865,6 +1963,9 @@ def serve_gallery(
         except StateBusyError as exc:
             record_failure("batch.dispatch_failed", exc, batch_id=batch, reason="state_busy")
             outcome = "Another DTFlow process owns dispatch. This batch was not started. No automatic retry."
+        except MissingCloudCredentialError as exc:
+            record_failure("batch.dispatch_failed", exc, batch_id=batch, reason="cloud_key_missing")
+            outcome = CLOUD_KEY_DISPATCH_NOTICE
         except BackendError as exc:
             record_failure("batch.dispatch_failed", exc, batch_id=batch, category=exc.failure.category.value)
             outcome = f"DT+ could not finish dispatch ({exc.failure.category.value}). Check DTFlow diagnostics."
@@ -1995,8 +2096,125 @@ def serve_gallery(
             selected[pair, slot] = identity
         return selected
 
+    def grid_action(action):
+        from dtflow.persistence.settings import load_dtplus_concurrency
+
+        kind = action.get("kind")
+        fields = {"kind", "grid_case"} | ({"quote"} if kind == "confirm" else set())
+        identity = action.get("grid_case")
+        if (
+            kind not in ("quote", "confirm")
+            or action.keys() != fields
+            or not isinstance(identity, str)
+            or identity not in contexts
+        ):
+            raise ValueError("Invalid refinement grid action.")
+        token = uuid.uuid4().hex if kind == "quote" else action["quote"]
+        if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
+            raise ValueError("Invalid refinement grid confirmation.")
+        target, base, index, _, _, context = contexts[identity]
+        if not config_allowed or refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
+            raise ValueError("Grid generation is unavailable for this recorded context.")
+        selection = canonical(("grid", context, token))
+        with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
+            db.execute("BEGIN IMMEDIATE")
+            batch_table(db)
+            prior = db.execute(
+                "SELECT batch FROM refinement_batches WHERE session=? AND selection=?", (session, selection)
+            ).fetchone()
+            if prior:
+                return {"batch": prior[0]}
+            if any(worker.is_alive() for worker in workers.values()):
+                raise ValueError("A batch is already running. Wait for it to finish before launching another.")
+            existing = grid_entries(db)[context]
+            records = threshold_records(db)[context]
+            variants = refinement_candidates(identity, records, source, existing)
+            owned = set(existing)
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+                row = db.execute(
+                    "SELECT data FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+                ).fetchone()
+                if row:
+                    for variant in json.loads(row[0])["variants"]:
+                        weight = variant["weight"]
+                        if variant.get("request_id"):
+                            owned.add(weight)
+                        elif (name := variant.get("config")) and weight not in variants:
+                            report = {}
+                            found = reconcile(source, base, index, variant, name, report)
+                            if found and not found[1]:
+                                variants[weight] = found[0]
+                            elif found or report.get("message") != "No matching CLI attempt yet.":
+                                owned.add(weight)
+            saved = [weight for weight in REFINEMENT_GRID if weight in variants]
+            reserved = [weight for weight in REFINEMENT_GRID if weight not in variants and weight in owned]
+            missing = [weight for weight in REFINEMENT_GRID if weight not in variants and weight not in owned]
+            cap = min(load_dtplus_concurrency(state), len(missing))
+            snapshot = (identity, saved, reserved, missing, cap)
+            if kind == "quote":
+                if len(quotes) >= 24:
+                    quotes.pop(next(iter(quotes)))
+                quotes[selection] = (time.monotonic() + 300, snapshot)
+                return {
+                    "quote": token,
+                    "engine": "DT+ Cloud",
+                    "cap": cap,
+                    "saved": saved,
+                    "reserved": reserved,
+                    "slots": [{"target": target, "weight": weight} for weight in missing],
+                }
+            expires, reviewed = quotes.pop(selection, (0, None))
+            if not missing or time.monotonic() > expires or snapshot != reviewed:
+                raise ValueError("The saved images, reservation or parallelism changed. Preview the grid again.")
+            raw = source.execute(
+                "SELECT request_json FROM attempts WHERE attempt_id=?", (base.identity.rsplit(":", 1)[0],)
+            ).fetchone()
+            if not raw:
+                raise ValueError("The original generation request is unavailable.")
+            batch = uuid.uuid4().hex
+            entries, requests = [], []
+            for slot, weight in enumerate(missing):
+                name = refine.config_name(batch, slot)
+                path = config_dir / name
+                if local_path(path) != path or path.exists():
+                    raise ValueError("A safe grid configuration destination is unavailable.")
+                _, request, _ = refine.validated_config(
+                    json.loads(raw[0]), target, weight, base.settings["backend"], state, name, exact_queue=True
+                )
+                requests.append(request)
+                entries.append(
+                    {
+                        "case_id": identity,
+                        "pair": batch,
+                        "slot": slot,
+                        "target": target,
+                        "weight": weight,
+                        "request_id": request.request_id,
+                        "loras": [asset.identifier for asset in request.prepared_assets],
+                        "grid": {
+                            "context": context,
+                            "config": name,
+                            "asset_identity_digest": asset_identity_digest(
+                                [asdict(asset) for asset in request.prepared_assets]
+                            ),
+                        },
+                    }
+                )
+            db.execute(
+                "INSERT INTO refinement_batches VALUES (?, ?, ?, ?, ?, NULL)",
+                (session, batch, selection, canonical(entries), cap),
+            )
+        worker = Thread(target=run_batch, args=(batch, cap, requests), daemon=False)
+        workers[batch] = worker
+        record("batch.confirmed", batch_id=batch, images=len(entries), cap=cap, grid=True)
+        worker.start()
+        return {"batch": batch}
+
     def batch_action(action):
         from dtflow.persistence.settings import load_dtplus_concurrency
+
+        if isinstance(action, dict) and "grid_case" in action:
+            return grid_action(action)
 
         if isinstance(action, dict) and action.get("kind") in ("cancel", "dismiss", "restore"):
             return manage_batch(action)
@@ -2127,6 +2345,7 @@ def serve_gallery(
                     selected.update(eligible)
                 if not selected:
                     raise ValueError("There are no confirmed failures to retry in this batch.")
+            grids = grid_entries(db) if not retry_sources else {}
             for (pair, slot), identity in selected.items():
                 target, base, index, _, _, context = contexts[identity]
                 if context not in plans:
@@ -2142,6 +2361,8 @@ def serve_gallery(
                     raise ValueError(refinement_fine_enough)
                 variant = plan["variants"][slot]
                 weight = variant["weight"]
+                if not retry_sources and weight in grids[context]:
+                    raise ValueError("This weight already belongs to a grid batch. Check saved images first.")
                 name = refine.config_name(pair, slot)
                 report = {"state": "Waiting"}
                 found = reconcile(source, base, index, variant, name, report)
@@ -2265,11 +2486,15 @@ def serve_gallery(
                     )
                 }
             has_history = False
-            plans = {
-                pair["pair"]: pair
-                for (raw,) in db.execute("SELECT data FROM refinement_threshold_pending WHERE session=?", (session,))
-                if (pair := json.loads(raw))
-            }
+            plans = {}
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+                plans = {
+                    pair["pair"]: pair
+                    for (raw,) in db.execute(
+                        "SELECT data FROM refinement_threshold_pending WHERE session=?", (session,)
+                    )
+                    if (pair := json.loads(raw))
+                }
             records = threshold_records(db)
             batch_rows = db.execute(
                 "SELECT batch, slots, cap, outcome FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
@@ -2323,7 +2548,11 @@ def serve_gallery(
                         ]
                         if all(checked[pair]):
                             ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
-                    if voted or checked.get(pair, (False, False))[slot]:
+                    grid = entry.get("grid")
+                    grid_saved = (
+                        grid and current == "succeeded" and base is not None and grid_output(source, base, index, entry)
+                    )
+                    if grid_saved or (not grid and (voted or checked.get(pair, (False, False))[slot])):
                         status = "saved"
                     elif current == "running" and active:
                         status = "running"
@@ -2340,7 +2569,7 @@ def serve_gallery(
                         elif current in (None, "pending"):
                             message = (
                                 "This image was not sent to DT+. You can retry the batch."
-                                if resumable
+                                if resumable and outcome != CLOUD_KEY_DISPATCH_NOTICE
                                 else outcome or "Dispatch was interrupted or not started. No automatic retry."
                             )
                         else:
@@ -2379,6 +2608,7 @@ def serve_gallery(
                                 message += ". Check the DTFlow queue for details."
                     counts[status] += 1
                     entry.pop("request_id")
+                    entry["grid"] = bool(entry.get("grid"))
                     entry.update(
                         status=status,
                         message=message,
@@ -2789,6 +3019,7 @@ def main():
             fresh=args.ignore_history,
             rows=rows,
             log_enabled=log_session is not None,
+            diagnostic_dev=args.dev and log_session is not None,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)

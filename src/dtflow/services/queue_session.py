@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from dtflow.composition import BackendSelection, OwnerCloudAuth
+from dtflow.composition import BackendSelection, MissingCloudCredentialError, OwnerCloudAuth
 from dtflow.core.image_inputs import ImageContent, ImageInputSnapshot, PreparedImageInputs
 from dtflow.core.models import (
     MAX_QUEUE_CONCURRENCY,
@@ -555,6 +555,7 @@ async def dispatch_queue(
     owner_auth: OwnerCloudAuth | None = None,
     on_capacity: Callable[[int], None] | None = None,
     before_start: Callable[[], None] | None = None,
+    diagnostic_dev: bool = False,
 ) -> dict[str, Any]:
     """Make this process the dispatch owner and run the queue until it finishes or is cancelled, then auto-play.
 
@@ -568,6 +569,7 @@ async def dispatch_queue(
 
     ``before_start`` can reject a stale explicit start under the ownership lock, before backend work begins.
     ``on_event`` receives ``(queue_id, item_id, event)`` with the queue that owns the item.
+    ``diagnostic_dev`` emits safe dispatch validation details to the configured DTFlow diagnostic session.
 
     A single Generate request (#558) waiting up next starts at once, beside whatever runs, and its provider calls take
     the next free slot ahead of ordinary queue work. ``manual`` receives that queue's events, saved result or failure,
@@ -630,6 +632,8 @@ async def dispatch_queue(
         return found
 
     try:
+        if diagnostic_dev:
+            diagnostic_event(log, "queue.dispatch_begin", level=logging.DEBUG, data={"queue_id": queue_id})
         await store.open()
         owned = True
         if before_start is not None:
@@ -723,6 +727,13 @@ async def dispatch_queue(
                 pending = [task for _, task in chain if not task.done()]
                 if pending:
                     await asyncio.wait(pending, timeout=OVERLAP_POLL, return_when=asyncio.FIRST_COMPLETED)
+    except ValidationError as exc:
+        if diagnostic_dev:
+            data = {"queue_id": queue_id, "error_type": type(exc).__name__}
+            if isinstance(exc, MissingCloudCredentialError):
+                data.update(reason="cloud_key_missing", field="DRAWTHINGS_API_KEY")
+            diagnostic_event(log, "queue.dispatch_validation_failed", level=logging.DEBUG, data=data)
+        raise
     finally:
         for _, task in chain:
             task.cancel()

@@ -6,6 +6,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
+- Plan a LoRA refinement grid at weights 0, 0.2, 0.5, 0.8, and 1. The pilot reuses exact-context images and sends only missing weights in one confirmed DT+ queue.
+
 - Private LoRA Discovery voting supports multi-image pass/fail answers: Ctrl+click or 1–4 toggles images, and Enter confirms the current question. Results separates this evidence from legacy preferences and controlled refinement (#690).
 
 - The private [LoRA stack pilot](../../tools/lora-stack-pilot.md#results) shows overlapping prompt-match and target-effect bands. Soft discovery halos suggest weights worth a closer look; blind two-question refinement confirms which tested weights pass both criteria in the same context (#687). Generate missing images in a DT+ batch with an inline confirmation and a loading indicator, see which images were saved or failed, and vote as soon as the pair is ready. Copyable commands remain available as a fallback. Open **Batch history** from Results to inspect generation progress, cancel active batches, or remove finished batches from the list without deleting their images, votes, or records. Retry eligible failed images individually, as a pair, or by batch without regenerating saved images. Retry also resumes the original queue, with its original request IDs, if no image in that batch was sent. The pilot shows live generation steps when available, explains DT+ LoRA storage failures, and offers opt-in diagnostics in `./logs/` (#688). Results can also group cards by the next useful action, with ready votes first, or show an alphabetical list with group badges. The pilot remembers the selected order across restarts.
@@ -20,7 +22,11 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
-- The LoRA pilot only proposes new refinement generations for weight gaps of at least 0.08. Closer comparisons still work with saved images.
+- In LoRA refinement, edit the first answer from the second question without changing the image order. Returning to Results scrolls to the LoRA card and highlights it in blue for five seconds.
+
+- The LoRA pilot only proposes new refinement generations for weight gaps of at least 0.08. When eligible, adaptive proposals prefer 0.2 and 0.8 over 0.25 and 0.75. Closer comparisons still work with saved images.
+
+- Pilot debug logs include DTFlow queue dispatch validation. A missing cloud API key is identified without recording its value.
 
 - LoRA prompt hints in Generate, Queues and Workflows use native full-width, collapsed-by-default accordion headers (only one open at a time), with locally retained descriptions, distinct trigger/tag declarations and text-only generation examples loaded on expansion. In Generate, explicit per-field actions apply representable example prompts and generation settings without submitting; other fields, selections and weights remain unchanged (#677, iteration 1).
 
