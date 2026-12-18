@@ -915,6 +915,7 @@ async def _dispatch_one(
             if refinement
             else lambda: trigger_prefix_enabled(state, "generate" if manual else "queues"),
             retry_failures=not refinement,
+            stop_on_pause=refinement,
             manual=manual,
             on_result=(
                 (

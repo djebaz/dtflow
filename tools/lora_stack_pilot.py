@@ -1683,11 +1683,23 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
     def batch_progress():
         from dtflow.persistence.queues import QueueError, read_queues
 
-        def verified(source, base, index, variant):
+        def verified(source, base, index, variant, records):
             if name := variant.get("config"):
                 return reconcile(source, base, index, variant, name) is not None
-            saved = by_output.get(variant["output"])
-            return saved is not None and local_path(saved.image) == saved.image and saved.image.is_file()
+            output = variant["output"]
+            if saved := by_output.get(output):
+                return local_path(saved.image) == saved.image and saved.image.is_file()
+            if output is None:
+                return False
+            # A previously voted refinement can supply a reference for a later
+            # pair without being admitted into the discovery scan.
+            for record in records.values():
+                for linked in record.get("linked", []):
+                    if linked["output"] == output and linked["weight"] == variant["weight"]:
+                        found = reconcile(source, base, index, linked, linked["config"])
+                        if found and not found[1]:
+                            return True
+            return False
 
         batches = []
         with closing(review_connection(review_path, read_only=True)) as db, closing(attempts_connection()) as source:
@@ -1723,7 +1735,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     current, message = item.get("state"), ""
                     voted = context is not None and pending_criterion(records[context], pair) is None
                     if plan and context is not None and pair not in checked:
-                        checked[pair] = [verified(source, base, index, variant) for variant in plan["variants"]]
+                        checked[pair] = [
+                            verified(source, base, index, variant, records[context]) for variant in plan["variants"]
+                        ]
                         if all(checked[pair]):
                             ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     if voted or checked.get(pair, (False, False))[slot]:

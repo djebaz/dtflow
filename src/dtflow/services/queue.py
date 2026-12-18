@@ -80,6 +80,7 @@ class QueueDispatcher:
         trigger_prefix: Callable[[], bool] | None = None,
         manual: bool = False,
         retry_failures: bool = True,
+        stop_on_pause: bool = False,
         on_result: Callable[[str, ResolvedGenerationRequest, Any, BaseException | None], None] | None = None,
     ):
         self.store, self.service, self.poll, self.on_settle, self.on_event = store, service, poll, on_settle, on_event
@@ -87,6 +88,7 @@ class QueueDispatcher:
         # item's saved result or failure goes to ``on_result(item_id, request, saved, failure)`` for Generate to present.
         self.manual, self.on_result = manual, on_result
         self.retry_failures = retry_failures
+        self.stop_on_pause = stop_on_pause
         if service.admission is None:
             # A caller with no shared owner (tests, direct use) gets a private pool sized to its own backend.
             owner = ProviderAdmission()
@@ -240,8 +242,10 @@ class QueueDispatcher:
                     if failure is not None:
                         raise failure
                     state = await self.store.inspect_queue(queue_id)
-                    if state["state"] == "cancelled" or not (
-                        state["summary"]["pending"] or state["summary"]["running"]
+                    if (
+                        state["state"] == "cancelled"
+                        or (self.stop_on_pause and state["state"] == "paused")
+                        or not (state["summary"]["pending"] or state["summary"]["running"])
                     ):
                         return state
                     await asyncio.wait((changed,), timeout=self.poll)
