@@ -962,7 +962,7 @@
       heading.id = "followup-heading";
       heading.tabIndex = -1;
       add(header, "button", "Back to Results").onclick = () => {
-        if (!refinementSaving) back(backReason);
+        if (!refinementSaving) back(backReason, true);
       };
       return heading;
     }
