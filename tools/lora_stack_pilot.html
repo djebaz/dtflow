@@ -97,6 +97,17 @@
   .batch-row-details { margin-top: .4rem; border-top: 1px solid ${color.sectionBorder}; padding-top: .4rem; overflow-wrap: anywhere; }
   #results-status, .card-context { color: ${color.secondary}; font-size: ${type.small}; }
   .target-result { min-width: 0; background: ${color.surface}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; overflow-wrap: anywhere; }
+  .target-result { scroll-margin-block-start: .6rem; }
+  .target-result.refinement-updated {
+    outline: 2px solid ${color.focus};
+    outline-offset: -2px;
+    animation: refinement-highlight 1.8s ease-out both;
+  }
+  @keyframes refinement-highlight {
+    0%, 42% { outline-color: ${color.focus}; }
+    100% { outline-color: transparent; }
+  }
+  @media (prefers-reduced-motion: reduce) { .target-result.refinement-updated { animation: none; } }
   .target-result > header { background: ${color.sectionHeader}; border-bottom: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius} ${size.panelRadius} 0 0; padding: 6px 12px; }
   .card-body { padding: 8px 12px 12px; display: grid; gap: 6px; }
   .card-verdict { font-weight: ${type.weightEmphasis}; }
@@ -908,7 +919,8 @@
     refinementPanel.hidden = false;
     const active = () => version === followupVersion && !refinementPanel.hidden;
     let backReason, comparison, watchedPair = item.observe_pair, advanceBatch, pairRetry;
-    function back(reason) {
+    let savedRefinement = false;
+    function back(reason, highlight = false) {
       leaveRefinement();
       resultsPanel.hidden = false;
       const card = targetCards.get(item.target)?.node;
@@ -918,7 +930,24 @@
         note.className = "card-context refinement-note";
         note.setAttribute("role", "status");
       }
-      (card?.querySelector("button") ?? card?.querySelector("h3"))?.focus({preventScroll: true});
+      if (!highlight) {
+        (card?.querySelector("button") ?? card?.querySelector("h3"))?.focus({preventScroll: true});
+        return;
+      }
+      requestAnimationFrame(() => {
+        if (resultsPanel.hidden) return;
+        const updated = targetCards.get(item.target)?.node;
+        if (!updated?.isConnected) return;
+        const group = updated.closest(".result-group");
+        if (group) group.open = true;
+        const title = updated.querySelector("h3");
+        title.tabIndex = -1;
+        title.focus({preventScroll: true});
+        const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        updated.scrollIntoView({block: "start", inline: "nearest", behavior: reducedMotion ? "instant" : "smooth"});
+        updated.classList.add("refinement-updated");
+        setTimeout(() => updated.classList.remove("refinement-updated"), 1800);
+      });
     }
     function frame(voting) {
       if (!sendingBatch && refinementPanel.contains(batchIntent?.button)) clearBatchIntent();
@@ -956,7 +985,7 @@
       if (result.completed) {
         advanceBatch = batches.find(batch => batch.slots.some(slot => slot.pair === watchedPair))?.id;
         if (!advanceBatch) {
-          back(result.reason);
+          back(result.reason, savedRefinement);
           return;
         }
         heading = frame(false);
@@ -1084,7 +1113,7 @@
         return;
       }
       if (!result.pair) {
-        back(result.reason);
+        back(result.reason, savedRefinement);
         return;
       }
       watchedPair = result.pair;
@@ -1189,6 +1218,7 @@
         const result = await request("/refine", JSON.stringify({case_id: item.id, ...fields}));
         if (active()) {
           working = false;
+          if (fields.kind === "answer" && fields.criterion === "effect") savedRefinement = true;
           render(result);
         }
       } catch (error) {
@@ -1210,7 +1240,7 @@
       if (!active() || working || sendingBatch || batchIntent || document.querySelector("dialog[open]")) return;
       const owner = current.find(batch => batch.slots.some(slot => slot.pair === watchedPair));
       if (!owner) {
-        if (advanceBatch) back("Both refinement judgments saved.");
+        if (advanceBatch) back("Both refinement judgments saved.", savedRefinement);
         return;
       }
       rememberPair(watchedPair);
@@ -1280,7 +1310,7 @@
         const nextPair = owner.ready.find(pair => pair.pair !== watchedPair);
         if (nextPair) showRefinementPair(nextPair);
         else if (!owner.active) {
-          back("Batch voting finished for the ready pairs. Check image status for any missing slots.");
+          back("Batch voting finished for the ready pairs. Check image status for any missing slots.", savedRefinement);
         }
       } else if (!comparison && owner.ready.some(pair => pair.pair === watchedPair)) {
         act({kind: "observe", pair: watchedPair});
