@@ -87,7 +87,7 @@ The gallery and review database are private review material. The database holds 
 
 ## Results
 
-The browser keeps Results in memory when switching between tabs. A saved Discovery answer or refinement batch invalidates that view; an individual Refine action updates its card directly. Apply selection starts a fresh scoped view. Use **Refresh** to check changes made outside this browser tab.
+The browser keeps Results in memory when switching between tabs. A saved Discovery answer invalidates the full view. Once a refinement batch settles, only its affected cards are refreshed when the Results view is already cached; an individual Refine action updates its card directly. Apply selection starts a fresh scoped view. Use **Refresh** to check changes made outside this browser tab.
 
 Results separates Discovery set-answer counts from legacy preference counts, and reports the count of blind exact-weight, relaxed weight, and stack comparisons. Stack selections stay visible by image label but do not enter the target-weight preference denominators or LoRA attribution. **Details** exposes image-level pass/fail evidence, its context and blocked estimates. An estimated overlap based on a set answer must be supported by the same output, without conflicting prompt evidence or a rejection of the companion group on that output. Prompt and companion-preservation halos fade to zero at a rejected or conflicting weight in the same context. These visual boundaries are not judgments on intervening weights. Companion group failure does not identify a failed individual LoRA or cut its lavender halo. Confirmed Sweet Spots still require controlled refinement.
 

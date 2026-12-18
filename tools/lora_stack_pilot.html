@@ -859,8 +859,8 @@
       if (document.hidden) return;
       const settled = data.batches.filter(batch => !batch.active &&
         (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
-      const gridTarget = settled.flatMap(batch => batch.slots).find(slot => slot.grid)?.target;
-      if (settled.length) invalidateResults();
+      const settledSlots = settled.flatMap(batch => batch.slots);
+      const gridTarget = settledSlots.find(slot => slot.grid)?.target;
       batches = data.batches;
       if (expectedBatch && awaitingBatch === expectedBatch && batches.some(batch => batch.id === expectedBatch)) {
         awaitingBatch = undefined;
@@ -881,8 +881,10 @@
         }
       }
       observePair?.(batches);
-      if (settled.length && !resultsPanel.hidden && !batchIntent) {
-        void loadResults(gridTarget, undefined, {highlight: !!gridTarget});
+      if (settled.length) {
+        const targets = [...new Set(settledSlots.map(slot => slot.target).filter(Boolean))];
+        if (!batchIntent) void refreshBatchResultCards(targets, gridTarget);
+        else invalidateResults();
       }
       generationView();
     } catch {
@@ -1907,6 +1909,50 @@
     targetCards.clear();
     for (const item of result.targets) targetCards.set(item.target, {item, node: createTargetCard(item)});
     renderTargetOrder();
+  }
+
+  async function refreshBatchResultCards(targets, focusTarget) {
+    const canPatch = renderedResultsRevision === resultsRevision && loadingResultsRevision === undefined;
+    invalidateResults();
+    const params = new URLSearchParams(targets.map(name => ["target", name]));
+    if (!canPatch || !targets.length || targets.length > 32 || params.toString().length > 4096) {
+      if (!resultsPanel.hidden) await loadResults(focusTarget, undefined, {highlight: !!focusTarget});
+      return;
+    }
+    const revision = resultsRevision;
+    const version = ++resultsVersion;
+    loadingResultsRevision = revision;
+    let failed = false;
+    try {
+      const result = await request("/result-cards?" + params);
+      if (version !== resultsVersion || revision !== resultsRevision) return;
+      const updated = new Map(result.targets.map(item => [item.target, item]));
+      for (const name of targets) {
+        const item = updated.get(name);
+        if (!item) {
+          targetCards.delete(name);
+          continue;
+        }
+        const previous = targetCards.get(name)?.node;
+        const node = createTargetCard(item);
+        if (previous?.querySelector(".card-body > details")?.open) {
+          node.querySelector(".card-body > details").open = true;
+        }
+        targetCards.set(name, {item, node});
+      }
+      renderTargetOrder();
+      renderedResultsRevision = revision;
+      if (focusTarget && !resultsPanel.hidden) highlightResultCard(focusTarget);
+    } catch {
+      failed = true;
+    } finally {
+      if (version === resultsVersion) {
+        loadingResultsRevision = undefined;
+        if ((failed || revision !== resultsRevision) && !resultsPanel.hidden) {
+          void loadResults(focusTarget, undefined, {highlight: !!focusTarget});
+        }
+      }
+    }
   }
 
   async function loadResults(focusTarget, reason, {highlight = false, force = false} = {}) {

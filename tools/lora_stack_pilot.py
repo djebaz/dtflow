@@ -23,6 +23,7 @@ import subprocess
 import sys
 from threading import Event, Lock, Thread
 import time
+from urllib.parse import parse_qs
 import uuid
 import webbrowser
 
@@ -1507,20 +1508,22 @@ def serve_gallery(
             group = "blocked"
         return {**state, "analysis_group": group}
 
-    def results():
+    def results(only_targets=None):
         started = time.monotonic()
         with review_lock:
             position_snapshot = result_positions.copy()
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             order = get_result_order(db)
-            summary = summarize_votes(
-                db,
-                session,
-                positions=position_snapshot,
-                companion_count=companion_count,
-                eligible_cases=cases if lora_selection is not None else None,
-            )
+            summary = {}
+            if only_targets is None:
+                summary = summarize_votes(
+                    db,
+                    session,
+                    positions=position_snapshot,
+                    companion_count=companion_count,
+                    eligible_cases=cases if lora_selection is not None else None,
+                )
             signals, signed, answered_sets = discovery_signals(db)
             plans = {}
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
@@ -1566,9 +1569,10 @@ def serve_gallery(
         targets = []
         # Review reads are closed before opening the attempts database or checking files.
         with closing(attempts_connection()) as source:
-            for identity in visible.values():
+            for target, identity in visible.items():
+                if only_targets is not None and target not in only_targets:
+                    continue
                 context = contexts[identity][-1]
-                target = contexts[identity][0]
                 judgments = records.get(context, {})
                 variants = refinement_candidates(identity, judgments, source, grids[context])
                 card = projection(
@@ -1593,6 +1597,7 @@ def serve_gallery(
         record(
             "results.prepared",
             cards=len(targets),
+            scoped=only_targets is not None,
             snapshot_ms=round((snapshot_done - started) * 1000),
             projection_ms=round((finished - snapshot_done) * 1000),
             elapsed_ms=round((finished - started) * 1000),
@@ -3232,12 +3237,23 @@ def serve_gallery(
                     self.reply(200, **selection_view())
                 else:
                     self.reply(403, error="Reopen the current gallery URL.")
-            elif self.path == "/results":
+            elif self.path == "/results" or self.path.startswith("/result-cards?"):
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
                     return
+                only_targets = None
+                if self.path != "/results":
+                    try:
+                        params = parse_qs(self.path.partition("?")[2], strict_parsing=True, max_num_fields=32)
+                        names = params.get("target", [])
+                        if set(params) != {"target"} or not names or any(len(name) > 1024 for name in names):
+                            raise ValueError
+                        only_targets = frozenset(names)
+                    except ValueError:
+                        self.reply(400, error="Invalid Results card selection.")
+                        return
                 try:
-                    summary = results()
+                    summary = results(only_targets)
                 except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
                     record_failure("http.failed", exc, method="GET", route="/results", status=500)
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
