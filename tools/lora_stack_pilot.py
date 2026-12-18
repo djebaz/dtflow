@@ -2020,7 +2020,19 @@ def serve_gallery(
                             asset_failure = asset_failures.get(item.get("item_id"), {})
                             code = asset_failure.get("code") or failure.get("code") or ""
                             loras = entry.get("loras", [])
-                            if asset_failure or (code.startswith(("prepared_asset_", "asset_")) and loras):
+                            if "cloud_storage_limit_exceeded" in (failure.get("code"), asset_failure.get("code")):
+                                message = "DT+ LoRA storage limit reached."
+                                # Preserve the measured free space from DTFlow's public error, not free-form provider text.
+                                space = re.search(
+                                    r"\bAbout ([0-9]{1,8}(?:\.[0-9]{1,3})? (?:KB|MB|GB|TB)) (?:is|are) free\.",
+                                    failure.get("message") or "",
+                                )
+                                if space:
+                                    message += f" DT+ reports about {space[1]} free."
+                                message += " Free up space in DT+ before retrying."
+                                if failure.get("remote_outcome") == "not_started":
+                                    message += " This image was not generated."
+                            elif asset_failure or (code.startswith(("prepared_asset_", "asset_")) and loras):
                                 names = asset_failure.get("identifier") or ", ".join(loras)
                                 if code in ("prepared_asset_no_local_copy", "prepared_asset_local_copy_invalid"):
                                     message = (
