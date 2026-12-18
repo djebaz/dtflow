@@ -173,7 +173,10 @@ def extra_cases(rows, keys, target):
             yield (
                 (
                     primary,
-                    [(next((entry.weight for entry in row.stack if entry.name == primary), None), row) for row in choices],
+                    [
+                        (next((entry.weight for entry in row.stack if entry.name == primary), None), row)
+                        for row in choices
+                    ],
                 ),
                 "stack",
                 tuple(entry[0] for entry in anchor if entry[3] > 0),
