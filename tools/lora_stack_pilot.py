@@ -25,10 +25,10 @@ import webbrowser
 
 if __package__:
     from . import lora_stack_refine as refine
-    from .lora_stack_results import summarize_votes
+    from .lora_stack_results import QUESTIONS, summarize_votes
 else:
     import lora_stack_refine as refine
-    from lora_stack_results import summarize_votes
+    from lora_stack_results import QUESTIONS, summarize_votes
 
 
 FIELD_MAP = {
@@ -754,24 +754,46 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     "SELECT context, data FROM refinement_threshold_pending WHERE session=?", (session,)
                 )
             }
+
+    def describe_context(row, index):
+        entry = row.stack[index]
+        asset = replace(entry, weight=0)
+        stack = row.stack[:index] + row.stack[index + 1 :]
+        context = hashlib.sha256(
+            canonical([row.key, index, repr(asset), [repr(item) for item in stack]]).encode()
+        ).hexdigest()
+        return entry.name, row, index, asset, stack, context
+
     selected = {}
-    case_contexts = {}
+    contexts = {}
+    by_context = {}
     for identity, (target, original) in cases.items():
         _, base = original[0]
-        index = next(i for i, item in enumerate(base.stack) if item.name == target)
-        asset = replace(base.stack[index], weight=0)
-        stack = base.stack[:index] + base.stack[index + 1 :]
-        context = hashlib.sha256(
-            canonical([base.key, index, repr(asset), [repr(item) for item in stack]]).encode()
-        ).hexdigest()
-        case_contexts[identity] = context
+        descriptor = describe_context(base, next(i for i, item in enumerate(base.stack) if item.name == target))
+        context = descriptor[-1]
+        contexts[identity] = descriptor
+        by_context.setdefault(context, identity)
         previous = selected.get(target)
         prefer = context in pending_anchors and (
-            previous is None or previous[1][-1] not in pending_anchors or pending_anchors[context] == identity
+            previous is None or contexts[previous][-1] not in pending_anchors or pending_anchors[context] == identity
         )
         if previous is None or prefer:
-            selected[target] = (identity, (target, base, index, asset, stack, context))
-    contexts = dict(selected.values())
+            selected[target] = identity
+
+    # A companion can have valid discovery evidence even if it never headed a
+    # discovery case in this exact stack. Give that projection a stable identity.
+    attribution = {}
+    for row in rows:
+        for index, entry in enumerate(row.stack):
+            if entry.weight <= 0:
+                continue
+            descriptor = describe_context(row, index)
+            context = descriptor[-1]
+            if context not in by_context:
+                identity = "d-" + context
+                contexts[identity] = descriptor
+                by_context[context] = identity
+            attribution[row.identity, index] = context
 
     by_output = {row.identity: row for row in rows}
     rows_by_settings = defaultdict(list)
@@ -791,20 +813,30 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             return None
         return sum(not inactive for _, inactive in case_companions(case))
 
-    def discovery_preferences(db, only_context=None):
-        counts = defaultdict(Counter)
+    def discovery_signals(db):
+        signals = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
         for identity, data in db.execute("SELECT case_id, data FROM votes WHERE session=?", (session,)):
-            context = case_contexts.get(identity)
-            if context is None or (only_context is not None and context != only_context):
-                continue
             record = json.loads(data)
-            answer = record["answers"]["prompt_fidelity"]
-            if answer["revealed_before_vote"] is not False:
+            if companion_count(identity, record) is None:
                 continue
-            picked = record["display_to_output"].get(answer["choice"])
-            if picked is not None and not picked["target_removed"] and companion_count(identity, record) is not None:
-                counts[context][picked["target_weight"]] += 1
-        return counts
+            target, original = cases[identity]
+            by_label = record["display_to_output"]
+            outputs = {row.identity: row for _, row in original}
+            for question in QUESTIONS:
+                answer = record["answers"][question]
+                picked = by_label.get(answer["choice"])
+                if answer["revealed_before_vote"] is not False or picked is None:
+                    continue
+                row = outputs[picked["output_id"]]
+                for index, entry in enumerate(row.stack):
+                    context = attribution.get((row.identity, index))
+                    if context is None:
+                        continue
+                    signal = (
+                        "prompt" if question == "prompt_fidelity" else ("plum" if entry.name == target else "lavender")
+                    )
+                    signals[context][signal][entry.weight].add((identity, row.identity))
+        return signals
 
     criteria = ("prompt", "effect")
     choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
@@ -814,15 +846,14 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         "No further comparison ready. Another saved neighboring weight or an accepted/rejected boundary is needed."
     )
 
-    def saved_grades(db, context):
-        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
-            return {}
-        return {
-            pair: json.loads(data)
-            for pair, data in db.execute(
-                "SELECT pair, data FROM refinement_thresholds WHERE session=? AND context=?", (session, context)
-            )
-        }
+    def threshold_records(db):
+        records = defaultdict(dict)
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
+            for context, pair, data in db.execute(
+                "SELECT context, pair, data FROM refinement_thresholds WHERE session=?", (session,)
+            ):
+                records[context][pair] = json.loads(data)
+        return records
 
     def candidates(identity):
         _, base, index, asset, stack, _ = contexts[identity]
@@ -877,10 +908,51 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             return "rejected"
         return "untested" if marks is None else "uncertain"
 
-    def projection(identity, records, variants, preferences):
-        target, base, _, _, stack, _ = contexts[identity]
+    def estimate_support(signals, records):
+        support = defaultdict(lambda: defaultdict(dict))
+        for context, lanes in signals.items():
+            prompt, lavender = lanes.get("prompt", {}), lanes.get("lavender", {})
+            target = contexts[by_context[context]][0]
+            grades = evidence(records.get(context, {}))
+            for weight in prompt.keys() & lavender.keys():
+                if any(False in grades.get((criterion, weight), ()) for criterion in criteria):
+                    continue
+                support[target][weight][context] = {
+                    "prompt": sorted(prompt[weight]),
+                    "lavender": sorted(lavender[weight]),
+                    "plum": sorted(lanes.get("plum", {}).get(weight, ())),
+                }
+        return support
+
+    def unique_images(sources):
+        return len({output for _, output in sources})
+
+    def projection(identity, records, variants, signals, support):
+        target, base, _, _, stack, context = contexts[identity]
         grades = evidence(records)
-        weights = set(variants) | {weight for _, weight in grades}
+        weights = (
+            set(variants)
+            | {weight for _, weight in grades}
+            | {weight for counts in signals.values() for weight in counts}
+        )
+        stops = {
+            lane: sorted(
+                weight
+                for (key, weight), marks in grades.items()
+                if key == criterion and weight is not None and False in marks
+            )
+            for lane, criterion in (("prompt", "prompt"), ("lavender", "effect"))
+        }
+        estimate = [
+            {"weight": weight, "local": context in contexts_at_weight, "contexts": contexts_at_weight}
+            for weight, contexts_at_weight in sorted(support.items())
+        ]
+        estimated = [
+            item["weight"]
+            for item in estimate
+            if item["local"]
+            and not all(status(grades, criterion, item["weight"]) == "accepted" for criterion in criteria)
+        ]
         points = [
             {"weight": weight, **{criterion: status(grades, criterion, weight) for criterion in criteria}}
             for weight in sorted(weights, key=lambda value: (value is None, value))
@@ -892,12 +964,13 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             "model": base.settings["request"]["model_id"],
             "settings": base.settings,
             "points": points,
-            "prompt_preferences": sorted(preferences.items()),
-            "prompt_preference_stops": sorted(
-                weight
-                for (criterion, weight), marks in grades.items()
-                if criterion == "prompt" and weight is not None and False in marks
-            ),
+            "discovery_signals": {
+                lane: [(weight, unique_images(sources)) for weight, sources in sorted(counts.items())]
+                for lane, counts in signals.items()
+            },
+            "discovery_stops": stops,
+            "estimated_weights": estimated,
+            "estimate_support": estimate,
             "judgments": list(records.values()),
         }
 
@@ -931,7 +1004,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
-            preferences = discovery_preferences(db)
+            signals = discovery_signals(db)
             plans = {}
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
                 plans = {
@@ -940,13 +1013,48 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         "SELECT context, data FROM refinement_threshold_pending WHERE session=?", (session,)
                     )
                 }
+            records = threshold_records(db)
+            support = estimate_support(signals, records)
+
+            # For an unjudged LoRA, show its strongest discovery context.
+            # Pending plans and existing judgments keep their own context.
+            visible = dict(selected)
+            scores = {target: (0, 0, 0) for target in visible}
+            for context, lanes in signals.items():
+                identity = by_context[context]
+                target = contexts[identity][0]
+                matches = [seen for seen in support[target].values() if context in seen]
+                score = (
+                    sum(len(seen) for seen in matches),
+                    sum(bool(seen[context]["plum"]) for seen in matches),
+                    sum(unique_images(sources) for weights in lanes.values() for sources in weights.values()),
+                )
+                if score > scores.get(target, (0, 0, 0)):
+                    scores[target] = score
+                    visible[target] = identity
+            for known in (records, plans):
+                for context in known:
+                    if context not in by_context:
+                        continue
+                    preferred = known[context].get("anchor") if known is plans else None
+                    identity = (
+                        preferred
+                        if preferred in contexts and contexts[preferred][-1] == context
+                        else by_context[context]
+                    )
+                    visible[contexts[identity][0]] = identity
+                for target, identity in selected.items():
+                    if contexts[identity][-1] in known:
+                        visible[target] = identity
             targets = []
-            for identity, (_, _, _, _, _, context) in contexts.items():
-                records, variants = saved_grades(db, context), candidates(identity)
+            for identity in visible.values():
+                context = contexts[identity][-1]
+                target = contexts[identity][0]
+                judgments, variants = records.get(context, {}), candidates(identity)
                 targets.append(
                     {
-                        **projection(identity, records, variants, preferences.get(context, {})),
-                        **readiness(identity, variants, records, plans.get(context)),
+                        **projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {})),
+                        **readiness(identity, variants, judgments, plans.get(context)),
                     }
                 )
         return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
@@ -1125,7 +1233,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         target, base, index, _, stack, context = contexts[identity]
         with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
             db.execute("BEGIN IMMEDIATE")
-            records = saved_grades(db, context)
+            all_records = threshold_records(db)
+            records = all_records[context]
             variants = candidates(identity)
             # Handoff outputs are deliberately excluded from the discovery scan.
             # Reuse controlled ones only within their originating threshold context.
@@ -1241,8 +1350,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         )
                         plan = None
 
-            preferences = discovery_preferences(db, context)
-            card = projection(identity, records, variants, preferences.get(context, {}))
+            signals = discovery_signals(db)
+            support = estimate_support(signals, all_records)
+            card = projection(identity, records, variants, signals.get(context, {}), support.get(target, {}))
             if plan is None:
                 weights = next_pair(variants, records)
                 reason = "Compare neighboring saved weights."

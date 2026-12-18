@@ -61,6 +61,7 @@
   .card-body { padding: 8px 12px 12px; display: grid; gap: 6px; }
   .card-verdict { font-weight: ${type.weightEmphasis}; }
   .card-verdict.confirmed { color: ${color.selectionText}; font-size: ${type.analyticsMetric}; }
+  .estimated-verdict { color: ${color.ratingQualitySplit}; font-size: ${type.body}; }
   .primary-action { color: ${color.onAccent}; background: ${color.accent}; border-color: ${color.accentEdge}; font-weight: ${type.weightEmphasis}; }
   .primary-action:hover:not(:disabled) { background: ${color.accentHover}; }
   .primary-action:active:not(:disabled) { background: ${color.accentPressed}; }
@@ -73,8 +74,14 @@
   .scale-label.effect { top: calc(var(--effect-top) + var(--band-height) / 2); color: ${color.ratingQualitySplit}; }
   .band-plot, .axis-labels { margin-inline: 16px; min-width: 0; }
   .band-plot { isolation: isolate; }
-  .prompt-preferences { position: absolute; inset: 0 0 auto; height: var(--band-height); opacity: .4; }
-  .prompt-halo { position: absolute; inset-block: 0; background: linear-gradient(90deg, transparent, ${color.ratingFidelity5} var(--halo-center), transparent); }
+  .evidence-layer { position: absolute; inset: 0 0 auto; height: var(--band-height); opacity: .4; }
+  .evidence-layer.effect, .evidence-layer.estimated { top: var(--effect-top); }
+  .evidence-layer.estimated { height: var(--band-overlap); opacity: .35; }
+  .evidence-halo { position: absolute; inset-block: 0; background: linear-gradient(90deg, transparent, var(--halo-color) var(--halo-center), transparent); }
+  .evidence-halo.prompt { --halo-color: ${color.ratingFidelity5}; }
+  .evidence-halo.lavender { --halo-color: ${color.ratingQualitySplit}; }
+  .evidence-halo.plum { --halo-color: color-mix(in srgb, ${color.ratingQuality2} 70%, ${color.error}); }
+  .evidence-halo.estimated { --halo-color: color-mix(in srgb, ${color.ratingFidelity5} 40%, ${color.ratingQualitySplit}); }
   .criterion-band, .overlap-band { position: absolute; height: var(--band-height); border-radius: ${size.radius}; }
   .criterion-band.prompt { top: 0; background: ${color.ratingFidelity5}; }
   .criterion-band.effect { top: var(--effect-top); background: ${color.ratingQuality4}; }
@@ -643,29 +650,47 @@
     band.setAttribute("aria-hidden", "true");
   }
 
-  function drawPromptPreferences(plot, preferences, stops, min, max) {
-    if (!preferences.length) return;
+  function drawDiscoveryEvidence(plot, signals, stops, estimated, support, min, max) {
     // Composite the halos in an isolated layer so even neighboring or repeated
     // preferences cannot reach the opacity of a confirmed band.
-    const layer = add(plot, "div");
-    layer.className = "prompt-preferences";
-    layer.setAttribute("aria-hidden", "true");
     const radius = (max - min) * .1;
-    for (const [weight, count] of preferences) {
-      if (stops.includes(weight)) continue;
-      let start = Math.max(min, weight - radius);
-      let end = Math.min(max, weight + radius);
-      for (const stop of stops) {
-        if (stop < weight) start = Math.max(start, stop);
-        if (stop > weight) end = Math.min(end, stop);
+    const makeLayer = name => {
+      const layer = add(plot, "div");
+      layer.className = "evidence-layer " + name;
+      layer.setAttribute("aria-hidden", "true");
+      return layer;
+    };
+    function halos(layer, lane, preferences, barriers) {
+      for (const [weight, count] of preferences) {
+        if (barriers.includes(weight)) continue;
+        let start = Math.max(min, weight - radius);
+        let end = Math.min(max, weight + radius);
+        for (const stop of barriers) {
+          if (stop < weight) start = Math.max(start, stop);
+          if (stop > weight) end = Math.min(end, stop);
+        }
+        if (end <= start) continue;
+        const halo = add(layer, "span");
+        halo.className = "evidence-halo " + lane;
+        halo.dataset.weight = weight;
+        placeOnAxis(halo, start, min, max);
+        halo.style.width = (100 * (end - start) / (max - min)) + "%";
+        halo.style.setProperty("--halo-center", (100 * (weight - start) / (end - start)) + "%");
+        halo.style.opacity = 1 - .5 ** count;
       }
-      if (end <= start) continue;
-      const halo = add(layer, "span");
-      halo.className = "prompt-halo";
-      placeOnAxis(halo, start, min, max);
-      halo.style.width = (100 * (end - start) / (max - min)) + "%";
-      halo.style.setProperty("--halo-center", (100 * (weight - start) / (end - start)) + "%");
-      halo.style.opacity = 1 - .5 ** count;
+    }
+    if (signals.prompt?.length) halos(makeLayer("prompt"), "prompt", signals.prompt, stops.prompt ?? []);
+    if (signals.lavender?.length || signals.plum?.length) {
+      const layer = makeLayer("effect");
+      halos(layer, "plum", signals.plum ?? [], []);
+      halos(layer, "lavender", signals.lavender ?? [], stops.lavender ?? []);
+    }
+    if (estimated.length) {
+      const [prompt, lavender, plum] = ["prompt", "lavender", "plum"].map(lane => new Map(signals[lane]));
+      const weights = estimated.map(weight =>
+        [weight, Math.min(prompt.get(weight), lavender.get(weight)) + (plum.has(weight) ? 1 : 0) +
+          Math.max(0, (support.get(weight) ?? 1) - 1)]);
+      halos(makeLayer("estimated"), "estimated", weights, [...(stops.prompt ?? []), ...(stops.lavender ?? [])]);
     }
   }
 
@@ -729,8 +754,23 @@
       const names = item.stack.filter(([, weight]) => weight !== 0).map(([name]) => displayTarget(name));
       add(body, "p", displayTarget(item.model) + " · " + (names.length ? "With " + names.join(", ") : "No active companions")).className = "card-context";
       const confirmed = item.points.filter(sweet).map(point => point.weight);
-      const verdict = add(body, "p", confirmed.length ? "Sweet spot · " + confirmed.join(", ") : "Sweet spot not established yet.");
+      const estimated = item.estimated_weights ?? [];
+      const support = item.estimate_support ?? [];
+      const contextCounts = new Map(support.map(item => [item.weight, Object.keys(item.contexts).length]));
+      const describeWeight = weight => {
+        const n = contextCounts.get(weight) ?? 1;
+        return n > 1 ? weight + " (seen in " + n + " contexts)" : String(weight);
+      };
+      const elsewhere = support.filter(item => !item.local && !confirmed.includes(item.weight)).map(item => item.weight);
+      const verdict = add(body, "p", confirmed.length ? "Sweet spot · " + confirmed.join(", ")
+        : estimated.length ? "" : elsewhere.length ? "No confirmed Sweet Spot in this context." : "Sweet spot not established yet.");
       verdict.className = "card-verdict" + (confirmed.length ? " confirmed" : "");
+      if (estimated.length) {
+        add(verdict, "span", (confirmed.length ? " · " : "") + "Estimated Sweet Spot · " + estimated.map(describeWeight).join(", "))
+          .className = "estimated-verdict";
+      }
+      if (elsewhere.length) add(verdict, "span", " · Estimated in other contexts · " + elsewhere.map(describeWeight).join(", "))
+        .className = "estimated-verdict";
       const weights = item.points.filter(point => point.weight !== null).map(point => point.weight);
       const min = Math.min(0, ...weights), max = Math.max(1.5, ...weights);
       const grid = add(body, "div");
@@ -757,10 +797,10 @@
       const describe = spans => spans.map(([start, end]) => start === end ? String(start) : start + " to " + end).join(", ");
       plot.setAttribute("aria-label", "Prompt match: " + (describe(prompt) || "none") +
         ". LoRA effect: " + (describe(effect) || "none") +
-        ". Estimated overlap: " + (describe(overlap) || "none") + ". Only axis marks were tested." +
-        " Faint blue shows discovery preference, not confirmed acceptability.");
-      plot.title = "Faint blue: discovery prompt preference. Solid bands: refinement acceptability.";
-      drawPromptPreferences(plot, item.prompt_preferences ?? [], item.prompt_preference_stops ?? [], min, max);
+        ". Direct overlap: " + (describe(overlap) || "none") +
+        ". Discovery estimate: " + (estimated.join(", ") || "none") + ". Axis marks show directly judged weights.");
+      plot.title = "Soft blue: prompt preference. Lavender: visible as a companion. Plum: companions preserved. Solid bands: direct refinement.";
+      drawDiscoveryEvidence(plot, item.discovery_signals ?? {}, item.discovery_stops ?? {}, estimated, contextCounts, min, max);
       for (const span of prompt) drawBand(plot, "criterion-band prompt", span, min, max);
       for (const span of effect) drawBand(plot, "criterion-band effect", span, min, max);
       for (const span of overlap) drawBand(plot, "overlap-band", span, min, max);
@@ -776,6 +816,20 @@
       for (const point of item.points) {
         labeled(details, weightText(point.weight), thresholdLabels.effect + ": " + point.effect +
           " · " + thresholdLabels.prompt + ": " + point.prompt);
+      }
+      if (support.length) {
+        const evidence = add(details, "details");
+        add(evidence, "summary", "Discovery estimates and vote provenance");
+        for (const item of support) {
+          for (const [context, sources] of Object.entries(item.contexts)) {
+            const observation = add(evidence, "details");
+            add(observation, "summary", weightText(item.weight) + " · Context " + context.slice(0, 8));
+            for (const [lane, label] of [["prompt", "Prompt"], ["lavender", "Visible companion"], ["plum", "Companions preserved"]]) {
+              if (sources[lane].length) labeled(observation, label,
+                sources[lane].map(([vote, image]) => "Vote " + vote + " / image " + image).join(" · "));
+            }
+          }
+        }
       }
       labeled(details, "Recorded settings", JSON.stringify(item.settings));
       labeled(details, "Saved threshold judgments", JSON.stringify(item.judgments));
