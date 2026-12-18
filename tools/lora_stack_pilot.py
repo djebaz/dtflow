@@ -71,7 +71,6 @@ REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
 PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
 REFINEMENT_ANCHORS = (0.5, 1)
 REFINEMENT_COVERAGE = ((0.2, 0.3, 0.2), (0.7, 0.8, 0.8))
-REFINEMENT_FOLLOW_UP = 1.2
 CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
 
@@ -334,6 +333,14 @@ def scan_progress(counts):
         last, previous = now, line
 
     return update
+
+
+def eligible_weights(weights):
+    return all(weight is None or 0 <= weight <= refine.MAX_STACK_WEIGHT for weight in weights)
+
+
+def eligible_plan(plan):
+    return eligible_weights(slot["weight"] for slot in plan["variants"])
 
 
 def comparisons(rows, target):
@@ -1115,13 +1122,15 @@ def serve_gallery(
             if slot["output"] is None or other["output"] is None
         )
 
-    def threshold_records(db):
+    def threshold_records(db, *, include_history=False):
         records = defaultdict(dict)
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
             for context, pair, data in db.execute(
                 "SELECT context, pair, data FROM refinement_thresholds WHERE session=?", (session,)
             ):
-                records[context][pair] = json.loads(data)
+                record = json.loads(data)
+                if include_history or eligible_weights(record["weights"]):
+                    records[context][pair] = record
         return records
 
     def candidates(identity):
@@ -1323,7 +1332,11 @@ def serve_gallery(
                     if match and not match[1]:
                         variants[weight] = match[0]
         for weight, entry in grid.items():
-            if weight not in variants and (saved := grid_output(source, base, index, entry)):
+            if (
+                eligible_weights((weight,))
+                and weight not in variants
+                and (saved := grid_output(source, base, index, entry))
+            ):
                 variants[weight] = saved
         return variants
 
@@ -1332,6 +1345,8 @@ def serve_gallery(
         if obsolete_plan(plan, records):
             plan = None
         if plan:
+            if not eligible_plan(plan):
+                return {"notice": refine.STACK_WEIGHT_NOTICE}
             if not useful_plan(plan, records):
                 return {"notice": no_pair}
             if plan.get("ready"):
@@ -1550,10 +1565,7 @@ def serve_gallery(
             return with_control(coverage), "Review zero, 0.5, 1 and at least one low and one high weight."
 
         if not confirmed_weights(grades, known):
-            if not untested_weight(grades, REFINEMENT_FOLLOW_UP):
-                return None, no_valid_weight
-            references = [weight for weight in REFINEMENT_ANCHORS if weight in variants]
-            return with_control([*references, REFINEMENT_FOLLOW_UP]), "Check 1.2 before closing this context."
+            return None, no_valid_weight
 
         weights = sorted(weight for weight in variants if untested_weight(grades, weight))
         if weights:
@@ -1571,6 +1583,8 @@ def serve_gallery(
         return any(untested_weight(grades, slot["weight"]) for slot in plan["variants"])
 
     def obsolete_plan(plan, records):
+        if plan is not None and not eligible_plan(plan):
+            return not any(slot.get("request_id") for slot in plan["variants"])
         # Never discard a saved answer, dispatched request or prepared manual command.
         return (
             plan is not None
@@ -1798,6 +1812,8 @@ def serve_gallery(
             if kind == "open" and obsolete_plan(plan, records):
                 db.execute("DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context))
                 plan = None
+            if plan is not None and not eligible_plan(plan):
+                raise ValueError(refine.STACK_WEIGHT_NOTICE)
 
             slot_status = []
 
@@ -2301,7 +2317,13 @@ def serve_gallery(
             if item["state"] != "pending" or item.get("attempt_id") or item.get("failure"):
                 return False
             plan = plans.get(entry["pair"])
-            if not plan or plan["anchor"] != entry["case_id"] or plan.get("ready"):
+            if (
+                entry["case_id"] not in contexts
+                or not plan
+                or not eligible_plan(plan)
+                or plan["anchor"] != entry["case_id"]
+                or plan.get("ready")
+            ):
                 return False
             variant = plan["variants"][entry["slot"]]
             if variant.get("request_id") != request or variant["output"] is not None:
@@ -2331,6 +2353,7 @@ def serve_gallery(
             if (
                 identity not in contexts
                 or not plan
+                or not eligible_plan(plan)
                 or plan["anchor"] != identity
                 or plan.get("ready")
                 or item.get("state") not in ("failed", "cancelled")
@@ -2619,6 +2642,8 @@ def serve_gallery(
                     or slot >= len(plan["variants"])
                 ):
                     raise ValueError("A selected comparison changed. Reopen it before confirming.")
+                if not eligible_plan(plan):
+                    raise ValueError(refine.STACK_WEIGHT_NOTICE)
                 if not retry_sources and narrow_plan(plan):
                     raise ValueError(refinement_fine_enough)
                 variant = plan["variants"][slot]
@@ -2757,7 +2782,7 @@ def serve_gallery(
                     )
                     if (pair := json.loads(raw))
                 }
-            records = threshold_records(db)
+            records = threshold_records(db, include_history=True)
             batch_rows = db.execute(
                 "SELECT batch, slots, cap, outcome FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
                 (session,),
@@ -2808,7 +2833,7 @@ def serve_gallery(
                         checked[pair] = [
                             verified(source, base, index, variant, records[context]) for variant in plan["variants"]
                         ]
-                        if all(checked[pair]) and useful_plan(plan, records[context]):
+                        if all(checked[pair]) and eligible_plan(plan) and useful_plan(plan, records[context]):
                             ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     grid = entry.get("grid")
                     grid_saved = (
@@ -3331,6 +3356,9 @@ def main():
             write_scan_cache(cache_path, signature, refreshed_cache)
         print("Selecting cases…", flush=True)
         selection_start = time.monotonic()
+        eligible_rows = [row for row in rows if eligible_weights(item.weight for item in row.stack)]
+        print(f"Excluded {len(rows) - len(eligible_rows)} saved images with a LoRA weight above 1.0.", flush=True)
+        rows = eligible_rows
         unique, metadata = {}, {}
         comparison_keys = {row.identity: discovery.comparison_key(row) for row in rows}
         for case in comparisons(rows, args.target):
