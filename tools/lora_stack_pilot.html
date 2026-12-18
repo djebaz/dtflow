@@ -24,9 +24,6 @@
   .prompt-preview { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
   .question-context button { flex: none; }
   .companion-label { flex: none; padding: .2rem .45rem; border: 1px solid ${color.selectionBorder}; border-radius: .3rem; background: ${color.selection}; }
-  .refine-target-label { flex: none; max-width: 44ch; padding: .3rem .6rem; border: 1px solid ${color.focus}; border-radius: .35rem; background: ${color.selection}; color: ${color.title}; overflow-wrap: anywhere; }
-  .refine-companions-label { color: ${color.secondary}; }
-  .refine-companion-label { border-color: ${color.border}; background: transparent; color: ${color.secondary}; }
   .review { min-height: 8rem; align-content: start; }
   .answer-history { min-height: 2rem; display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .8rem; }
   .pending-answer { min-height: 1.25em; }
@@ -876,6 +873,15 @@
     addPromptButton(context, "Full prompt", text);
   }
 
+  function showCompanions(context, names, emptyMessage) {
+    if (!names.length) {
+      add(context, "p", emptyMessage);
+      return;
+    }
+    context.tabIndex = 0;
+    for (const name of names) add(context, "strong", name).className = "companion-label";
+  }
+
   function addImageStrip(section, images, onMissing, onLoad, onToggle) {
     const strip = add(section, "div");
     strip.className = "images";
@@ -971,12 +977,17 @@
       refinementShortcuts.clear();
       refinementKeys = undefined;
       const header = add(refinementPanel, "header");
-      const heading = add(header, "h2", "Refine weight · " + displayTarget(item.target));
+      const heading = add(header, "h2", voting ? "Refine weight" : "Refine weight · " + displayTarget(item.target));
       heading.id = "followup-heading";
       heading.tabIndex = -1;
       add(header, "button", "Back to Results").onclick = () => {
         if (!refinementSaving) back(backReason, true);
       };
+      if (voting) {
+        const context = add(refinementPanel, "div");
+        context.className = "context";
+        labeled(context, "LoRA being tested:", displayTarget(item.target));
+      }
       return heading;
     }
     let heading = frame(false);
@@ -1283,15 +1294,11 @@
           context.removeAttribute("tabindex");
           showPrompt(context, result.prompt);
         } else {
-          context.tabIndex = 0;
-          add(context, "strong", "Target LoRA: " + displayTarget(item.target)).className = "refine-target-label";
-          add(context, "span", result.companions.length ? "Active companions:" : "No active companions").className =
-            "refine-companions-label";
-          for (const name of result.companions) {
-            add(context, "span", displayTarget(name)).className = "companion-label refine-companion-label";
-          }
+          context.removeAttribute("tabindex");
+          showCompanions(context, result.companions.map(displayTarget), "No active companion LoRAs.");
           if (result.effect_control) {
-            add(context, "span", "Zero control: " + result.effect_control + " (target off, same companion stack).");
+            context.tabIndex = 0;
+            labeled(context, "Zero control:", result.effect_control + " (target off, same companion stack).");
           }
         }
         question.textContent = prompt ? "Which images follow the prompt well enough?"
@@ -2003,13 +2010,14 @@
       questionContext.scrollLeft = questionContext.scrollTop = 0;
       if (active === 0) {
         showPrompt(questionContext, item.prompt);
-      } else if (active === 1 && activeCompanions.length) {
-        questionContext.tabIndex = 0;
-        for (const [name] of activeCompanions) {
-          add(questionContext, "strong", name).className = "companion-label";
-        }
+      } else if (active === 1) {
+        showCompanions(
+          questionContext,
+          activeCompanions.map(([name]) => name),
+          "No active companion LoRAs. Choose Cannot tell if you can't judge their effects."
+        );
       } else {
-        add(questionContext, "p", active === 1 ? "No active companion LoRAs. Choose Cannot tell if you can't judge their effects." : "Use Edit answer to revisit either question.");
+        add(questionContext, "p", "Use Edit answer to revisit either question.");
       }
       review.replaceChildren();
       next.disabled = unanswered() !== -1;
