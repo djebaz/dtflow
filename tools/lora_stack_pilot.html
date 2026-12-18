@@ -333,6 +333,12 @@
     cannot_tell: "Cannot tell", skip: "Skip",
   };
   let voteFocus, voteScroll, resultsVersion = 0, followupVersion = 0, completedCases = [], caseLimit = 20;
+  let resultsRevision = 0, renderedResultsRevision = -1, loadingResultsRevision;
+  let resultsScroll = [0, 0, 0, 0];
+
+  function invalidateResults() {
+    resultsRevision++;
+  }
   const refinementShortcuts = new Map();
   let refinementKeys;
   let refinementSaving = false;
@@ -817,6 +823,7 @@
   }
 
   function awaitBatch(id, button) {
+    invalidateResults();
     awaitingBatch = id;
     paintBatchButton(button, "Starting…", true);
     batchNotice = "Batch confirmed. Waiting for the DTFlow queue…";
@@ -850,9 +857,10 @@
       const expectedBatch = awaitingBatch;
       const data = await request(batchRoute + (includeHistory || expectedBatch ? "?history=1" : ""));
       if (document.hidden) return;
-      const settledGridBatch = data.batches.find(batch => !batch.active && batch.slots.some(slot => slot.grid)
-        && (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
-      const gridTarget = settledGridBatch?.slots.find(slot => slot.grid)?.target;
+      const settled = data.batches.filter(batch => !batch.active &&
+        (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
+      const gridTarget = settled.flatMap(batch => batch.slots).find(slot => slot.grid)?.target;
+      if (settled.length) invalidateResults();
       batches = data.batches;
       if (expectedBatch && awaitingBatch === expectedBatch && batches.some(batch => batch.id === expectedBatch)) {
         awaitingBatch = undefined;
@@ -873,8 +881,8 @@
         }
       }
       observePair?.(batches);
-      if (gridTarget && !resultsPanel.hidden && !batchIntent) {
-        void loadResults(gridTarget, undefined, {highlight: true});
+      if (settled.length && !resultsPanel.hidden && !batchIntent) {
+        void loadResults(gridTarget, undefined, {highlight: !!gridTarget});
       }
       generationView();
     } catch {
@@ -1113,13 +1121,14 @@
     let working = false, retryPending = false;
     function render(result) {
       if (result.card) {
-        const card = targetCards.get(item.target)?.node;
-        if (card) {
-          const node = createTargetCard(result.card);
-          if (card.querySelector(".card-body > details")?.open) {
+        const previous = targetCards.get(item.target);
+        if (previous) {
+          const updated = {...previous.item, ...result.card};
+          const node = createTargetCard(updated);
+          if (previous.node.querySelector(".card-body > details")?.open) {
             node.querySelector(".card-body > details").open = true;
           }
-          targetCards.set(item.target, {item: result.card, node});
+          targetCards.set(item.target, {item: updated, node});
           renderTargetOrder();
         }
       }
@@ -1900,20 +1909,24 @@
     renderTargetOrder();
   }
 
-  async function loadResults(focusTarget, reason, {highlight = false} = {}) {
+  async function loadResults(focusTarget, reason, {highlight = false, force = false} = {}) {
+    if (force) invalidateResults();
+    const revision = resultsRevision;
+    if (revision === renderedResultsRevision || (revision === loadingResultsRevision && !focusTarget)) return;
+    loadingResultsRevision = revision;
     const version = ++resultsVersion;
     const preferenceVersion = orderRevision;
-    resultsStatus.textContent = "Reading saved votes…";
-    targetResults.hidden = resultsDetails.hidden = true;
+    resultsStatus.textContent = renderedResultsRevision < 0 ? "Reading saved votes…" : "Updating results…";
     try {
       const result = await request("/results");
-      if (version !== resultsVersion) return;
+      if (version !== resultsVersion || revision !== resultsRevision) return;
       if (!orderSaving && preferenceVersion === orderRevision) {
         currentOrder = result.order === "alphabetical" ? "alphabetical" : "priority";
         targetOrder.value = currentOrder;
       }
       targetOrder.disabled = orderSaving;
       showResults(result);
+      renderedResultsRevision = revision;
       targetResults.hidden = resultsDetails.hidden = false;
       if (typeof focusTarget === "string") {
         const card = targetCards.get(focusTarget)?.node;
@@ -1925,7 +1938,12 @@
         result.pass_id + "), including earlier batches in this pass only. Other passes and legacy exports are excluded." +
         (reason ? " " + reason : "");
     } catch (error) {
-      if (version === resultsVersion) resultsStatus.textContent = error.message;
+      if (version === resultsVersion && revision === resultsRevision) resultsStatus.textContent = error.message;
+    } finally {
+      if (version === resultsVersion) {
+        loadingResultsRevision = undefined;
+        if (revision !== resultsRevision && !resultsPanel.hidden) void loadResults(focusTarget, reason, {highlight});
+      }
     }
   }
 
@@ -1937,6 +1955,9 @@
     if (!sendingBatch) clearBatchIntent();
     if (refining) leaveRefinement();
     if (!showVote && activeTab === voteTab) voteScroll = [window.scrollX, window.scrollY, main.scrollLeft, main.scrollTop];
+    if (activeTab === resultsTab && !refining) {
+      resultsScroll = [window.scrollX, window.scrollY, resultsPanel.scrollLeft, resultsPanel.scrollTop];
+    }
     activeTab = tab;
     for (const button of tabs) {
       button.setAttribute("aria-selected", String(button === tab));
@@ -1957,9 +1978,12 @@
       tab.focus({preventScroll: true});
       if (tab === scopeTab) {
         void loadLoRAScope();
-      } else if (!refining) {
-        window.scrollTo(0, 0);
-        loadResults();
+      } else {
+        if (!refining) {
+          window.scrollTo(resultsScroll[0], resultsScroll[1]);
+          resultsPanel.scrollTo(resultsScroll[2], resultsScroll[3]);
+        }
+        void loadResults();
       }
     }
   }
@@ -1981,7 +2005,7 @@
   resultsTab.disabled = scopeTab.disabled = !localGallery;
   refreshResults.onclick = () => {
     scheduleBatchWatch();
-    loadResults();
+    void loadResults(undefined, undefined, {force: true});
   };
   targetOrder.onchange = async () => {
     if (orderSaving) return;
@@ -2095,6 +2119,7 @@
       note.readOnly = true;
       run(() => request("/save-votes", body), message, result => {
         note.readOnly = false;
+        if (action.kind === "answer") invalidateResults();
         Object.assign(state, result.state);
         done(result);
       });
