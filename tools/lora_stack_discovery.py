@@ -13,9 +13,20 @@ def fingerprint(value):
 
 
 def comparison_key(row):
-    """Ignore seed/sampler, not model, prompt, effective CFG, or the other controls."""
+    """Ignore seed, sampler and canvas size for saved-image matching."""
     settings = row.settings
-    ignored = {"seed", "seed_mode", "sampler", "sampler_id", "sampler_wire_id", "sampler_wire_value"}
+    ignored = {
+        "seed",
+        "seed_mode",
+        "sampler",
+        "sampler_id",
+        "sampler_wire_id",
+        "sampler_wire_value",
+        "width",
+        "height",
+        "width_px",
+        "height_px",
+    }
     return fingerprint(
         [
             settings["backend"],
@@ -49,7 +60,7 @@ def case_info(case, keys, kind="exact", shared=()):
         companions = tuple(entry[:3] for entry in options[0] if entry[0] != target and entry[3] > 0)
     focus = frozenset(entry[:3] for stack in options for entry in stack if entry not in common)
     request = base.settings["request"]
-    context = fingerprint([request.get(key) for key in ("model", "prompt", "negative_prompt", "width", "height")])
+    context = fingerprint([request.get(key) for key in ("model_id", "prompt", "negative_prompt")])
     return {
         "query": query,
         "subject": target,
@@ -127,14 +138,18 @@ def extra_cases(rows, keys, target):
         )
 
 
-def rank_cases(ids, metadata, history, previous=None):
+def rank_cases(ids, metadata, history, previous=None, *, explain=()):
     """Interleave subjects and contexts before using informative evidence to break ties."""
     coverage = Counter()
     observations = defaultdict(lambda: defaultdict(set))
     strength = defaultdict(set)
     for identity, record in history:
         info = metadata.get(identity)
-        if not info or record.get("target_lora") != info["subject"]:
+        if (
+            not info
+            or record.get("target_lora") != info["subject"]
+            or record.get("comparison_kind", "exact") != info["kind"]
+        ):
             continue
         subject = info["evidence_subject"]
         labels = {key: value["output_id"] for key, value in record["display_to_output"].items()}
@@ -183,9 +198,10 @@ def rank_cases(ids, metadata, history, previous=None):
             return (2, coverage[subject], identity), "Explore a new comparison context"
         return (3, coverage[subject], identity), "Diversify evidence from saved images"
 
-    priorities = {identity: priority(identity) for identity in ids}
+    ids = tuple(dict.fromkeys(ids))
+    priorities = {identity: priority(identity) for identity in dict.fromkeys((*ids, *explain))}
     buckets = defaultdict(lambda: defaultdict(deque))
-    for identity in sorted(priorities, key=lambda key: priorities[key][0]):
+    for identity in sorted(ids, key=lambda key: priorities[key][0]):
         info = metadata[identity]
         buckets[info["evidence_subject"]][info["companions"], info["context"]].append(identity)
 

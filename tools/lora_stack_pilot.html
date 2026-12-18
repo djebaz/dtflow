@@ -1624,7 +1624,7 @@
       (coverage.inconsistent ? " · Inconsistent records excluded: " + coverage.inconsistent : ""));
     const modes = result.blind_kinds ?? {};
     add(resultsContent, "p", "Blind comparisons · exact weight: " + (modes.exact ?? 0) +
-      " · seed/sampler-tolerant weight: " + (modes.relaxed ?? 0) + " · stack: " + (modes.stack ?? 0) + ".");
+      " · relaxed weight: " + (modes.relaxed ?? 0) + " · stack: " + (modes.stack ?? 0) + ".");
     const both = agreement.same_image + agreement.different_image;
     add(resultsContent, "p", "Legacy preference agreement (before reveal): " + agreement.same_image + " same image / " +
       agreement.different_image + " different, out of " + both + " cases with two image choices. " +

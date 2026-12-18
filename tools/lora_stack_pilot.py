@@ -621,14 +621,16 @@ def review_connection(path, *, create=False, read_only=False):
 
 
 def restore_discovery_cases(db, session, fresh, cases, metadata, rows, keys, target):
-    """Recover prior comparisons from persisted output IDs, not current candidate selection."""
+    """Restore opened comparison identity and scope, even when a candidate ID still exists."""
     by_id = {row.identity: row for row in rows}
+    restored = set()
     records = db.execute(
-        "SELECT case_id, data FROM votes WHERE session=? OR (?=0 AND complete=1) ORDER BY session=? DESC",
+        "SELECT case_id, data FROM votes WHERE session=? OR (?=0 AND complete=1) "
+        "ORDER BY session=? DESC, session, case_id",
         (session, int(fresh), session),
     )
     for identity, data in records:
-        if identity in cases:
+        if identity in restored:
             continue
         saved = json.loads(data)
         name = saved["target_lora"]
@@ -664,10 +666,22 @@ def restore_discovery_cases(db, session, fresh, cases, metadata, rows, keys, tar
             continue
         cases[identity] = case
         metadata[identity] = discovery.case_info(case, keys, kind, shared)
+        restored.add(identity)
 
 
 def prepare_review(
-    path, session, cases, reviewed, limit, fresh, discovery_info=None, *, rows=(), keys=None, target=None
+    path,
+    session,
+    cases,
+    reviewed,
+    limit,
+    fresh,
+    discovery_info=None,
+    *,
+    rows=(),
+    keys=None,
+    target=None,
+    priority_reasons=None,
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(review_connection(path, create=True)) as db, db:
@@ -725,7 +739,11 @@ def prepare_review(
         if discovery_info is None:
             queue.extend(key for key in order_cases(pending) if key not in prior_ids)
         else:
-            ranked, _ = discovery.rank_cases(pending, discovery_info, discovery_history(db, session, fresh))
+            ranked, reasons = discovery.rank_cases(
+                pending, discovery_info, discovery_history(db, session, fresh), explain=queue
+            )
+            if priority_reasons is not None:
+                priority_reasons.update(reasons)
             # Restore every opened slot at its saved position among the retained cases.
             pinned = {index: key for index, key in enumerate(queue) if key in own}
             fixed = set(pinned.values())
@@ -810,7 +828,8 @@ def case_view(case, record, revision, index, total, images, info=None, priority_
                     "target_weight": weight if weight is not None else "removed",
                     "stack": [[item.name, item.weight, item.digest] for item in row.stack],
                     "controls": {
-                        key: row.settings["request"].get(key) for key in ("seed", "sampler_id", "guidance", "steps")
+                        key: row.settings["request"].get(key)
+                        for key in ("seed", "sampler_id", "width_px", "height_px", "guidance", "steps")
                     },
                 }
             )
@@ -884,6 +903,7 @@ def serve_gallery(
     diagnostic_dev=False,
     discovery_info=None,
     comparison_keys=None,
+    priority_reasons=None,
 ):
     images = {}
 
@@ -913,10 +933,14 @@ def serve_gallery(
 
     discovery_info = discovery_info or {}
     comparison_keys = comparison_keys or {row.identity: discovery.comparison_key(row) for row in rows}
-    with closing(review_connection(review_path, read_only=True)) as db:
-        _, priority_reasons = discovery.rank_cases(
-            (key for key in queue if key in discovery_info), discovery_info, discovery_history(db, session, fresh)
-        )
+    if priority_reasons is None:
+        with closing(review_connection(review_path, read_only=True)) as db:
+            _, priority_reasons = discovery.rank_cases(
+                (),
+                discovery_info,
+                discovery_history(db, session, fresh),
+                explain=(key for key in queue if key in discovery_info),
+            )
 
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
@@ -3175,6 +3199,7 @@ def main():
         if refreshed_cache is not None and refreshed_cache != previous_cache:
             write_scan_cache(cache_path, signature, refreshed_cache)
         print("Selecting cases…", flush=True)
+        selection_start = time.monotonic()
         unique, metadata = {}, {}
         comparison_keys = {row.identity: discovery.comparison_key(row) for row in rows}
         for case in comparisons(rows, args.target):
@@ -3186,6 +3211,7 @@ def main():
             if identity not in unique:
                 unique[identity] = case
                 metadata[identity] = discovery.case_info(case, comparison_keys, kind, shared)
+        print(f"Case selection completed in {time.monotonic() - selection_start:.2f} s.", flush=True)
         print(
             f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
             f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "
@@ -3203,6 +3229,8 @@ def main():
         if not unique and not review_path.exists():
             print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
             return 0
+        queue_start = time.monotonic()
+        priority_reasons = {}
         queue, excluded, unavailable, unfinished = prepare_review(
             review_path,
             session,
@@ -3214,7 +3242,9 @@ def main():
             rows=rows,
             keys=comparison_keys,
             target=args.target,
+            priority_reasons=priority_reasons,
         )
+        print(f"Review queue prepared in {time.monotonic() - queue_start:.2f} s.", flush=True)
         total = len(unique)
         if not unique:
             print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
@@ -3227,7 +3257,7 @@ def main():
         targets = len({unique[key][0] for key in queue})
         kinds = Counter(metadata[key]["kind"] for key in queue)
         print(
-            f"Discovery queue: {kinds['exact']} exact-weight, {kinds['relaxed']} seed/sampler-tolerant weight, "
+            f"Discovery queue: {kinds['exact']} exact-weight, {kinds['relaxed']} relaxed weight, "
             f"{kinds['stack']} stack comparisons.",
             flush=True,
         )
@@ -3253,6 +3283,7 @@ def main():
             diagnostic_dev=args.dev and log_session is not None,
             discovery_info=metadata,
             comparison_keys=comparison_keys,
+            priority_reasons=priority_reasons,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
