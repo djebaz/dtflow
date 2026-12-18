@@ -426,13 +426,15 @@
     openFollowup({...pair, observe_pair: pair.pair});
   }
 
-  async function launchBatch(slots, retryBatch = null) {
+  async function launchBatch(slots, retryBatch = null, retrySlot = null, onError = null) {
     if (sendingBatch || batches.some(batch => batch.active)) return;
     sendingBatch = true;
     batchNotice = "";
     if (retryBatch) historyStatus.textContent = "";
     generationView();
-    const selection = retryBatch ? {retry_batch: retryBatch} : {slots};
+    const selection = retryBatch ? {
+      retry_batch: retryBatch, ...(retrySlot ? {retry_slot: retrySlot} : {}),
+    } : {slots};
     try {
       const quote = await request(batchRoute, JSON.stringify({kind: "quote", ...selection}));
       if (!quote.batch) {
@@ -465,7 +467,8 @@
       }
     } catch (error) {
       const message = error.message + " Check the batch status before confirming again.";
-      if (retryBatch) historyStatus.textContent = message;
+      if (onError) onError(message);
+      else if (retryBatch) historyStatus.textContent = message;
       else batchNotice = message;
     } finally {
       sendingBatch = false;
@@ -908,7 +911,15 @@
         return;
       }
       rememberPair(watchedPair);
-      for (const slot of owner.slots.filter(slot => slot.pair === watchedPair)) {
+      const latestSlots = new Map();
+      for (const batch of current) {
+        for (const slot of batch.slots) {
+          if (slot.pair === watchedPair && !latestSlots.has(slot.slot)) {
+            latestSlots.set(slot.slot, {batch, slot});
+          }
+        }
+      }
+      for (const {batch, slot} of latestSlots.values()) {
         const row = refinementPanel.querySelector(`[data-slot="${slot.slot}"]`);
         if (!row) continue;
         const badge = row.querySelector(".handoff-state");
@@ -917,6 +928,23 @@
         const message = row.querySelector(".slot-message");
         const text = slot.message || (slot.status === "saved" ? "Verified output linked." : "Watching the DTFlow queue.");
         if (message.textContent !== text) message.textContent = text;
+        let retry = row.querySelector(".retry-slot");
+        if (!slot.can_retry) {
+          retry?.remove();
+        } else {
+          if (!retry) {
+            retry = add(row, "button", "Retry");
+            retry.className = "retry-slot";
+            retry.setAttribute("aria-label", "Retry image at weight " + slot.weight);
+          }
+          retry.disabled = current.some(item => item.active);
+          retry.onclick = () => {
+            status.textContent = "";
+            launchBatch([], batch.id, {pair: slot.pair, slot: slot.slot}, error => {
+              if (active()) status.textContent = error;
+            });
+          };
+        }
       }
       if (advanceBatch) {
         const nextPair = owner.ready.find(pair => pair.pair !== watchedPair);

@@ -1668,10 +1668,23 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         selected = {}
         retry = action.get("retry_batch")
         quote_id = None
-        if set(action) == ({"kind", "retry_batch"} if kind == "quote" else {"kind", "retry_batch", "quote"}):
+        retry_slot = action.get("retry_slot")
+        retry_fields = {"kind", "retry_batch"} if kind == "quote" else {"kind", "retry_batch", "quote"}
+        if set(action) in (retry_fields, retry_fields | {"retry_slot"}):
             if not isinstance(retry, str) or not re.fullmatch(r"[a-f0-9]{32}", retry):
                 raise ValueError("Invalid refinement batch.")
-            selection = canonical(("retry", retry))
+            if "retry_slot" in action:
+                if not isinstance(retry_slot, dict) or set(retry_slot) != {"pair", "slot"}:
+                    raise ValueError("Invalid refinement slot.")
+                pair, slot = retry_slot["pair"], retry_slot["slot"]
+                if (
+                    not isinstance(pair, str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", pair)
+                    or type(slot) is not int
+                    or slot not in (0, 1)
+                ):
+                    raise ValueError("Invalid refinement slot.")
+            selection = canonical(("retry", retry, pair, slot) if retry_slot else ("retry", retry))
             quote_id = uuid.uuid4().hex if kind == "quote" else action["quote"]
             if not isinstance(quote_id, str) or not re.fullmatch(r"[a-f0-9]{32}", quote_id):
                 raise ValueError("Invalid retry confirmation.")
@@ -1734,6 +1747,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     if (plan := json.loads(data))
                 }
                 selected = retryable_slots(source, json.loads(history[0]), pending, view)
+                if retry_slot:
+                    selected = {key: identity for key, identity in selected.items() if key == (pair, slot)}
                 if not selected:
                     raise ValueError("There are no confirmed failures to retry in this batch.")
             for (pair, slot), identity in selected.items():
@@ -1905,8 +1920,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         stages[detail["item_id"]] = detail.get("stage")
                     if event["kind"] == "refinement_asset_failed":
                         asset_failures[detail["item_id"]] = detail
-                retry_count = (
-                    0 if active or not view.get("items") else len(retryable_slots(source, entries, plans, view))
+                retry_slots = (
+                    {} if active or not view.get("items") else retryable_slots(source, entries, plans, view)
                 )
                 for entry in entries:
                     identity, pair, slot = entry["case_id"], entry["pair"], entry["slot"]
@@ -1960,7 +1975,11 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                                 message += ". Check the DTFlow queue for details."
                     counts[status] += 1
                     entry.pop("request_id")
-                    entry.update(status=status, message=message)
+                    entry.update(
+                        status=status,
+                        message=message,
+                        can_retry=status == "failed" and (pair, slot) in retry_slots,
+                    )
                 batches.append(
                     {
                         "id": batch,
@@ -1971,7 +1990,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         "can_cancel": can_cancel,
                         "cancel_pending": "cancel" in view.get("pending_controls", []),
                         "dismissed": batch in dismissed,
-                        "retry_count": retry_count,
+                        "retry_count": sum(entry["can_retry"] for entry in entries),
                         "ready": list(ready.values()),
                         "outcome": outcome,
                     }
