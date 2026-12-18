@@ -3204,8 +3204,16 @@ def main():
             print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
             return 0
         queue, excluded, unavailable, unfinished = prepare_review(
-            review_path, session, unique, reviewed, args.limit, args.ignore_history, metadata,
-            rows=rows, keys=comparison_keys, target=args.target,
+            review_path,
+            session,
+            unique,
+            reviewed,
+            args.limit,
+            args.ignore_history,
+            metadata,
+            rows=rows,
+            keys=comparison_keys,
+            target=args.target,
         )
         total = len(unique)
         if not unique:
