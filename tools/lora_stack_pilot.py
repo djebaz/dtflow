@@ -5,6 +5,7 @@ import asyncio
 from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
+from decimal import Decimal
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -63,6 +64,7 @@ SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
 # Bump only for format changes or changes to cached extraction, normalization, or eligibility.
 # Version 1 entries were validated against script hashes, not a shared compatibility contract.
 SCAN_CACHE_VERSION = 2
+MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
 REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
 
 
@@ -945,6 +947,19 @@ def serve_gallery(
         "No further comparison ready. Another saved neighboring weight or an accepted/rejected boundary is needed."
     )
 
+    refinement_fine_enough = "Refinement is fine enough. New images require a weight difference of at least 0.08."
+
+    def below_generation_gap(left, right):
+        return (
+            left is not None
+            and right is not None
+            and abs(Decimal(str(right)) - Decimal(str(left))) < MIN_GENERATED_REFINEMENT_GAP
+        )
+
+    def narrow_plan(plan):
+        left, right = plan["variants"]
+        return below_generation_gap(left["weight"], right["weight"])
+
     def threshold_records(db):
         records = defaultdict(dict)
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
@@ -1155,6 +1170,12 @@ def serve_gallery(
                 return {"action": "View batch progress"}
             if all(variant["weight"] in variants for variant in plan["variants"]):
                 return {"action": "Vote on this pair"}
+            if narrow_plan(plan):
+                return {
+                    "notice": refinement_fine_enough,
+                    "action": "Check for saved images",
+                    "check_pair": plan["pair"],
+                }
             if blocker := blockers.get(context):
                 if blocker["recoverable"]:
                     return {
@@ -1168,11 +1189,12 @@ def serve_gallery(
             return {"action": "View missing images"}
         if next_pair(variants, records):
             return {"action": "Vote on this pair"}
-        if missing_pair(variants, records):
+        weights, reason = missing_pair(variants, records)
+        if weights is not None:
             if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
                 return {"notice": "Generation unavailable. This recorded engine has no verified CLI handoff."}
             return {"action": "View missing images"}
-        return {"notice": no_pair}
+        return {"notice": reason}
 
     result_orders = ("priority", "alphabetical")
 
@@ -1223,7 +1245,7 @@ def serve_gallery(
             group = "batch"
         elif action in ("View missing images", "View commands"):
             group = "missing"
-        elif state.get("notice") == no_pair:
+        elif state.get("notice") in (no_pair, refinement_fine_enough):
             group = "complete"
         else:
             group = "blocked"
@@ -1458,6 +1480,15 @@ def serve_gallery(
         return exploratory
 
     def missing_pair(variants, records):
+        too_close = False
+
+        def wide_enough(left, right):
+            nonlocal too_close
+            if below_generation_gap(left, right):
+                too_close = True
+                return False
+            return True
+
         grades = evidence(records)
         attempted = {
             (criterion, weight)
@@ -1474,21 +1505,21 @@ def serve_gallery(
                 candidate = refine.intermediate(
                     left, right, {}, {weight for key, weight in attempted if key == criterion}
                 )
-                if candidate:
+                if candidate and wide_enough(left, candidate[0]):
                     return [left, candidate[0]], "Test the gap between an accepted and a rejected weight."
         if len(positive) == 1 and None in variants:
             high = positive[0]
             candidate = refine.intermediate(0, high, {}, {weight for _, weight in attempted})
             if candidate:
                 mid = candidate[0]
-                if ("prompt", 0) not in attempted and 0 not in variants:
+                if ("prompt", 0) not in attempted and 0 not in variants and wide_enough(0, mid):
                     return (
                         [0, mid],
                         "Compare explicit zero with a lighter weight; removal is a separate control.",
                     )
-                if ("effect", mid) not in attempted:
+                if ("effect", mid) not in attempted and wide_enough(high, mid):
                     return [high, mid], "Compare the saved positive weight with a lighter target effect."
-        return None
+        return None, refinement_fine_enough if too_close else no_pair
 
     def threshold_action(action):
         if not isinstance(action, dict):
@@ -1643,10 +1674,9 @@ def serve_gallery(
                 weights = next_pair(variants, records)
                 reason = "Compare neighboring saved weights."
                 if weights is None:
-                    proposal = missing_pair(variants, records)
-                    if proposal is None:
-                        return {"card": {**card, "notice": no_pair, "analysis_group": "complete"}, "reason": no_pair}
-                    weights, reason = proposal
+                    weights, reason = missing_pair(variants, records)
+                    if weights is None:
+                        return {"card": {**card, "notice": reason, "analysis_group": "complete"}, "reason": reason}
                 pair = uuid.uuid4().hex
                 random.SystemRandom().shuffle(weights)
                 plan = {
@@ -1661,6 +1691,17 @@ def serve_gallery(
             located = locate(plan, frozen=plan.get("ready", False))
             if not all(located):
                 plan["ready"] = False
+                below_minimum = narrow_plan(plan)
+                if below_minimum and not any(variant.get("request_id") for variant in plan["variants"]):
+                    store(plan)
+                    card.update(card_readiness(identity, variants, records, plan, card))
+                    return {
+                        "card": card,
+                        "pending": plan["pair"],
+                        "reason": refinement_fine_enough,
+                        "slots": slot_status,
+                        "can_check": True,
+                    }
                 missing, commands = [], []
                 blocked = None
                 raw = source.execute(
@@ -1674,7 +1715,7 @@ def serve_gallery(
                     weight = variant["weight"]
                     reference = variant["output"] is not None
                     missing.append({"weight": weight, "reference": reference})
-                    if variant.get("request_id"):
+                    if variant.get("request_id") or below_minimum:
                         continue
                     if weight in grid:
                         blocked = "This weight already belongs to a grid batch. Check Batch history and saved images."
@@ -2259,6 +2300,8 @@ def serve_gallery(
                 plan = plans[context]
                 if not plan or plan["pair"] != pair or plan["anchor"] != identity or plan.get("ready"):
                     raise ValueError("A selected comparison changed. Reopen it before confirming.")
+                if not retry_sources and narrow_plan(plan):
+                    raise ValueError(refinement_fine_enough)
                 variant = plan["variants"][slot]
                 weight = variant["weight"]
                 if not retry_sources and weight in grids[context]:
