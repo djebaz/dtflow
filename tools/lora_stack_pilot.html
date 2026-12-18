@@ -11,6 +11,9 @@
   header, nav, .choices, .note-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
   header { justify-content: space-between; }
   #save-location { overflow-wrap: anywhere; font-size: .9rem; }
+  #lora-scope-list { overflow: auto; max-height: min(45vh, 24rem); display: grid; align-content: start; gap: .15rem; }
+  #lora-scope-list label { display: flex; align-items: start; gap: .45rem; overflow-wrap: anywhere; }
+  #lora-scope-list input { flex: none; }
   h1, h2, h3, h4 { margin: 0; color: ${color.title}; }
   h1 { font-size: ${type.title}; font-weight: ${type.weightTitle}; }
   h2 { font-size: ${type.analyticsHeading}; }
@@ -192,7 +195,25 @@
   <button id="vote-tab" type="button" role="tab" aria-selected="true" aria-controls="vote">Vote · F1</button>
   <button id="results-tab" type="button" role="tab" aria-selected="false" aria-controls="results" tabindex="-1">Results · F2</button>
 </nav>
-<p id="save-location"></p>
+<div class="choices">
+  <button id="open-lora-scope" type="button" aria-haspopup="dialog" hidden>LoRAs to test</button>
+  <p id="save-location"></p>
+</div>
+<dialog id="lora-scope" aria-labelledby="lora-scope-heading">
+  <h2 id="lora-scope-heading">LoRAs to test</h2>
+  <p>Unchecked LoRAs are excluded as targets and companions. Votes involving them are kept, but do not count.</p>
+  <label>Filter LoRA names <input id="lora-scope-filter" type="search" autofocus></label>
+  <div class="choices">
+    <button id="lora-scope-all" type="button">Check all</button>
+    <button id="lora-scope-none" type="button">Uncheck all</button>
+  </div>
+  <div id="lora-scope-list" role="group" aria-label="Available LoRAs"></div>
+  <p id="lora-scope-status" role="status"></p>
+  <div class="choices">
+    <button id="lora-scope-apply" type="button" disabled>Apply selection</button>
+    <form method="dialog"><button type="submit">Cancel</button></form>
+  </div>
+</dialog>
 <section id="generation" aria-label="Refinement generation" hidden>
   <div id="generation-selection" class="choices"></div>
   <p id="generation-summary" role="status"></p>
@@ -336,6 +357,90 @@
     if (!response.ok) throw new Error(result.error || "The local server could not complete the request.");
     return result;
   }
+
+  const scopeDialog = document.querySelector("#lora-scope");
+  const openScope = document.querySelector("#open-lora-scope");
+  const scopeList = document.querySelector("#lora-scope-list");
+  const scopeFilter = document.querySelector("#lora-scope-filter");
+  const scopeStatus = document.querySelector("#lora-scope-status");
+  const scopeApply = document.querySelector("#lora-scope-apply");
+  const scopeAll = document.querySelector("#lora-scope-all");
+  const scopeNone = document.querySelector("#lora-scope-none");
+  let scopeChoices = [], scopeBaseline = "", scopeBusy = false;
+  const scopeValue = () => scopeChoices.map(({box}) => box.checked ? "1" : "0").join("");
+
+  function syncLoRAScope() {
+    const filter = scopeFilter.value.trim().toLowerCase();
+    let shown = 0, selected = 0;
+    for (const {key, label, box} of scopeChoices) {
+      label.hidden = !key.includes(filter);
+      if (!label.hidden) shown++;
+      if (box.checked) selected++;
+      box.disabled = scopeBusy;
+    }
+    scopeStatus.textContent = selected + " of " + scopeChoices.length + " selected · " + shown + " shown";
+    scopeAll.disabled = scopeNone.disabled = scopeBusy || !scopeChoices.length;
+    scopeApply.disabled = scopeBusy || scopeValue() === scopeBaseline;
+  }
+
+  openScope.hidden = !localGallery;
+  openScope.onclick = async () => {
+    if (busy || refinementSaving || sendingBatch || awaitingBatch || scopeBusy) return;
+    if (!sendingBatch) clearBatchIntent();
+    scopeBusy = true;
+    scopeChoices = [];
+    scopeBaseline = "";
+    scopeFilter.value = "";
+    scopeList.replaceChildren();
+    syncLoRAScope();
+    scopeStatus.textContent = "Reading saved LoRAs…";
+    scopeDialog.showModal();
+    try {
+      const result = await request("/lora-selection");
+      scopeBaseline = result.checked;
+      scopeChoices = result.names.map((name, i) => {
+        const label = add(scopeList, "label");
+        const box = add(label, "input");
+        box.type = "checkbox";
+        box.checked = result.checked[i] === "1";
+        add(label, "span", name);
+        box.onchange = syncLoRAScope;
+        return {key: name.toLowerCase(), label, box};
+      });
+      scopeBusy = false;
+      syncLoRAScope();
+    } catch (error) {
+      scopeBusy = false;
+      syncLoRAScope();
+      scopeStatus.textContent = error.message;
+    }
+  };
+  scopeFilter.oninput = syncLoRAScope;
+  scopeAll.onclick = scopeNone.onclick = event => {
+    const checked = event.currentTarget === scopeAll;
+    for (const {box} of scopeChoices) box.checked = checked;
+    syncLoRAScope();
+  };
+  scopeApply.onclick = async () => {
+    if (scopeBusy) return;
+    scopeBusy = true;
+    syncLoRAScope();
+    scopeStatus.textContent = "Applying selection…";
+    try {
+      const result = await request("/lora-selection", JSON.stringify({checked: scopeValue()}));
+      if (result.reload) {
+        if (main.hidden) history.replaceState(null, "", "#results");
+        location.reload();
+        return;
+      }
+      scopeDialog.close();
+      scopeBusy = false;
+    } catch (error) {
+      scopeBusy = false;
+      syncLoRAScope();
+      scopeStatus.textContent = error.message;
+    }
+  };
 
   const generation = document.querySelector("#generation");
   const generationSelection = document.querySelector("#generation-selection");
@@ -1835,6 +1940,7 @@
     for (const node of voteChrome) node.hidden = !showVote;
     resultsPanel.hidden = showVote;
     if (showVote) {
+      if (!main.childElementCount) loadCase();
       if (voteFocus?.isConnected && !voteFocus.hidden && !voteFocus.disabled) voteFocus.focus({preventScroll: true});
       else voteTab.focus({preventScroll: true});
       window.scrollTo(voteScroll[0], voteScroll[1]);
@@ -2164,7 +2270,12 @@
     }
   });
   if (localGallery) {
-    loadCase();
+    if (location.hash === "#results") {
+      history.replaceState(null, "", location.pathname);
+      switchTab(resultsTab);
+    } else {
+      loadCase();
+    }
     scheduleBatchWatch();
   }
 </script>

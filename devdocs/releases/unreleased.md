@@ -22,6 +22,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- The LoRA pilot can persist a searchable checklist of LoRAs to test. Excluded LoRAs remove their stacks from Discovery and Refine and their prior votes from active calculations, without deleting evidence.
+
 - Discovery explores diverse LoRAs, companion stacks and image contexts before repeating a subject, using informative blind evidence to guide priorities. Stack comparisons prioritize saved one- and two-LoRA removals over additions and swaps. Ranking refreshes in the background after batches of five completed comparisons, preserving opened cases and the next five prepared slots. Previously opened comparisons retain their original comparison kind, shared stack and answers even if candidate selection changes. Seed, sampler and canvas dimensions no longer split comparable saved images in Discovery or fixed-stack Refine. Startup reuses ranking reasons and reports separate scan, case selection and queue preparation timings (#694).
 
 - Discovery and Refine only select stacks with every LoRA at 1.0 or below, including fixed companions. Refine checks explicit 0, fixed anchors 0.5 and 1, and at least one low (0.2–0.3) and high (0.7–0.8) weight. Only missing images enter one confirmed concurrent DT+ queue. If no weight passes both criteria after coverage, Refine stops proposing generation. The effect question identifies the zero control without revealing positive weights. Prior votes and batch records are retained.

@@ -43,7 +43,7 @@ def _role(image, highest):
     return "highest" if weight == highest else "lighter"
 
 
-def summarize_votes(db, session_id, *, positions=None, companion_count=None):
+def summarize_votes(db, session_id, *, positions=None, companion_count=None, eligible_cases=None):
     """Project saved votes; optional case context comes from the already loaded pilot."""
     positions = positions or {}
     coverage = dict.fromkeys(("blind", "other_completed", "partial", "opened_only", "inconsistent"), 0)
@@ -54,6 +54,8 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
     for identity, raw, complete in db.execute(
         "SELECT case_id, data, complete FROM votes WHERE session=?", (session_id,)
     ):
+        if eligible_cases is not None and identity not in eligible_cases:
+            continue
         record = json.loads(raw)
         answers = record["answers"]
         choices = {question: answers[question]["choice"] for question in QUESTIONS}

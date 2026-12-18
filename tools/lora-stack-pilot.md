@@ -45,6 +45,12 @@ On a normal restart, completed history takes precedence over an opened or partia
 
 Use `-r` or `--ignore-history` to start a fresh pass without applying prior votes to selection. This flag takes no filename; `--target` and `--limit` work as usual. Reloading the browser resumes that active pass. Running the CLI again with `-r` starts a **different** pass without overwriting the earlier one.
 
+## LoRAs to test
+
+Use **LoRAs to test** to check or uncheck available saved LoRAs. The list is searchable and starts with all LoRAs enabled until you apply a selection. The explicit selection is saved in this gallery's review database and survives restarts; newly scanned LoRAs are unchecked after an explicit selection. Check or uncheck all works on the entire list, even when search is active.
+
+**Apply selection** rebuilds the review from the saved image metadata without rescanning or generating. A disabled LoRA excludes the entire image stack from new Discovery and Refine comparisons, even when it is a companion or recorded at zero. A recorded Discovery vote contributes only if all its original options belong to the selected scope; Refine grades from excluded contexts do not count toward Results or Sweet Spots. Votes, outputs and batch history are not deleted. Rechecking a LoRA restores the existing eligible evidence, without changing its meaning. Apply is unavailable while a generation batch is running.
+
 ## Voting
 
 Discovery explores broadly before repeating a subject. It takes one comparison per available subject in each round, rotates through that subject's companion-stack and image-context groups, and uses a bounded lookahead to avoid adjacent comparisons with overlapping changed LoRAs, matching image contexts, or matching companions where possible. For example, with many cases for LoRA A and fewer for B and C, the queue visits A, B and C before starting another round; once a subject is exhausted, the others remain eligible. Diversity is a preference, not a restriction that prevents reviewing the remaining saved images. Changes in seed, sampler or canvas size alone do not add diversity. The image-context key uses the checkpoint and prompts.

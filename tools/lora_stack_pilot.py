@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 import hashlib
@@ -21,7 +21,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 import uuid
 import webbrowser
@@ -617,6 +617,13 @@ REVIEW_DB_VERSION = 1
 REVIEW_DB_APP = 0x44544652  # DTFR
 
 
+class PilotHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    allow_reuse_port = False
+    # Let any in-flight save complete its cleanup on shutdown.
+    daemon_threads = False
+
+
 def review_connection(path, *, create=False, read_only=False):
     for suffix in ("", "-journal", "-wal", "-shm"):
         candidate = path.with_name(path.name + suffix)
@@ -628,6 +635,21 @@ def review_connection(path, *, create=False, read_only=False):
             require_ignored_output(candidate)
     mode = "ro" if read_only else "rwc" if create else "rw"
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5)
+
+
+def read_lora_selection(path):
+    if not path.exists():
+        return None
+    with closing(review_connection(path, read_only=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='pilot_results_preferences'").fetchone():
+            return None
+        row = db.execute("SELECT value FROM pilot_results_preferences WHERE key='lora_selection'").fetchone()
+    if row is None:
+        return None
+    selected = json.loads(row[0])
+    if not isinstance(selected, list) or not all(isinstance(name, str) for name in selected):
+        raise ValueError("Invalid saved LoRA selection.")
+    return frozenset(selected)
 
 
 def restore_discovery_cases(db, session, fresh, cases, metadata, rows, keys, target):
@@ -914,8 +936,44 @@ def serve_gallery(
     discovery_info=None,
     comparison_keys=None,
     priority_reasons=None,
+    listener=None,
+    lora_names=(),
+    lora_selection=None,
 ):
     images = {}
+    changing_scope = Event()
+    action_lock = Lock()
+
+    def selection_view():
+        return {
+            "names": lora_names,
+            "checked": "".join("1" if lora_selection is None or name in lora_selection else "0" for name in lora_names),
+        }
+
+    def save_lora_selection(action):
+        if not isinstance(action, dict) or set(action) != {"checked"}:
+            raise ValueError("Invalid LoRA selection.")
+        checked = action["checked"]
+        if not isinstance(checked, str) or len(checked) != len(lora_names) or set(checked) - {"0", "1"}:
+            raise ValueError("The LoRA list changed. Reopen it before applying your choices.")
+        if checked == selection_view()["checked"]:
+            return False
+        with launch_lock:
+            if any(worker.is_alive() for worker in workers.values()):
+                raise ValueError("Wait for the current batch before changing the LoRA selection.")
+            selected = set(lora_selection or ()).difference(lora_names)
+            selected.update(name for name, enabled in zip(lora_names, checked, strict=True) if enabled == "1")
+            with closing(review_connection(review_path)) as db, db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS pilot_results_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                db.execute(
+                    "INSERT INTO pilot_results_preferences VALUES ('lora_selection', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (canonical(sorted(selected)),),
+                )
+            changing_scope.set()
+        return True
 
     def record(event_name, *, level=logging.INFO, **data):
         if log_enabled:
@@ -1129,7 +1187,9 @@ def serve_gallery(
                 "SELECT context, pair, data FROM refinement_thresholds WHERE session=?", (session,)
             ):
                 record = json.loads(data)
-                if include_history or eligible_weights(record["weights"]):
+                if include_history or (
+                    eligible_weights(record["weights"]) and (lora_selection is None or context in by_context)
+                ):
                     records[context][pair] = record
         return records
 
@@ -1451,7 +1511,13 @@ def serve_gallery(
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             order = get_result_order(db)
-            summary = summarize_votes(db, session, positions=position_snapshot, companion_count=companion_count)
+            summary = summarize_votes(
+                db,
+                session,
+                positions=position_snapshot,
+                companion_count=companion_count,
+                eligible_cases=cases if lora_selection is not None else None,
+            )
             signals, signed, answered_sets = discovery_signals(db)
             plans = {}
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
@@ -3099,12 +3165,6 @@ def serve_gallery(
             request_discovery_refresh()
         return view
 
-    class Server(ThreadingHTTPServer):
-        allow_reuse_address = False
-        allow_reuse_port = False
-        # Let any in-flight save complete its cleanup on shutdown.
-        daemon_threads = False
-
     class Handler(BaseHTTPRequestHandler):
         timeout = 8
 
@@ -3145,8 +3205,21 @@ def serve_gallery(
             if not self.allowed_request():
                 self.reply(403, error="Open the printed loopback URL directly.")
             elif self.path in ("/", "/index.html"):
-                self.start_response(200, "text/html; charset=utf-8", len(html))
-                self.wfile.write(html)
+                page = (
+                    b'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="1">'
+                    b'<title>Applying selection</title><p>Applying the LoRA selection&hellip;</p>'
+                    if changing_scope.is_set()
+                    else html
+                )
+                self.start_response(200, "text/html; charset=utf-8", len(page))
+                self.wfile.write(page)
+            elif changing_scope.is_set():
+                self.reply(409, error="The LoRA selection changed. Reload this page.")
+            elif self.path == "/lora-selection":
+                if self.valid_token():
+                    self.reply(200, **selection_view())
+                else:
+                    self.reply(403, error="Reopen the current gallery URL.")
             elif self.path == "/results":
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
@@ -3202,7 +3275,7 @@ def serve_gallery(
             if not self.allowed_request(post=True):
                 self.reply(403, error="Save requests must come from this gallery.")
                 return
-            if self.path not in ("/save-votes", "/refine", "/refinement-batches", "/results-order"):
+            if self.path not in ("/save-votes", "/refine", "/refinement-batches", "/results-order", "/lora-selection"):
                 self.reply(404, error="Not found.")
                 return
             if not self.valid_token():
@@ -3218,8 +3291,9 @@ def serve_gallery(
                 self.reply(400, error="Expected a bounded JSON request.")
                 return
             size = int(lengths[0])
-            if not 0 < size <= 8192:
-                self.reply(413, error="Vote request exceeds the 8 KiB limit.")
+            limit = max(8192, len(lora_names) + 32) if self.path == "/lora-selection" else 8192
+            if not 0 < size <= limit:
+                self.reply(413, error="The gallery request is too large.")
                 return
             try:
                 raw = self.rfile.read(size)
@@ -3238,13 +3312,20 @@ def serve_gallery(
                 and action["case_id"] in contexts
             )
             try:
-                if self.path == "/refinement-batches":
-                    with launch_lock:
-                        saved = batch_action(action)
-                elif self.path == "/results-order":
-                    saved = save_result_order(action)
-                else:
-                    saved = threshold_action(action) if self.path == "/refine" else save_action(action)
+                with action_lock:
+                    if changing_scope.is_set():
+                        raise ValueError("The LoRA selection changed. Reload this page.")
+                    if self.path == "/refinement-batches":
+                        with launch_lock:
+                            saved = batch_action(action)
+                    elif self.path == "/results-order":
+                        saved = save_result_order(action)
+                    elif self.path == "/lora-selection":
+                        saved = {"reload": save_lora_selection(action)}
+                        if saved["reload"]:
+                            Thread(target=self.server.shutdown, daemon=True).start()
+                    else:
+                        saved = threshold_action(action) if self.path == "/refine" else save_action(action)
             except ValueError as exc:
                 if expect_vote:
                     record("vote_not_opened", case_id=action["case_id"], reason="review_state_changed")
@@ -3255,6 +3336,8 @@ def serve_gallery(
                 message = (
                     "Could not save Results order."
                     if self.path == "/results-order"
+                    else "Could not save the LoRA selection."
+                    if self.path == "/lora-selection"
                     else "Could not write votes. Check the output directory and its permissions."
                 )
                 self.reply(500, error=message)
@@ -3264,7 +3347,9 @@ def serve_gallery(
                 record("vote_not_opened", case_id=action["case_id"], reason=reason)
             self.reply(200, **saved)
 
-    with Server(("127.0.0.1", 0), Handler) as server:
+    scope = nullcontext(listener) if listener is not None else PilotHTTPServer(("127.0.0.1", 0), Handler)
+    with scope as server:
+        server.RequestHandlerClass = Handler
         host = f"127.0.0.1:{server.server_port}"
         origin = f"http://{host}"
         url = f"{origin}/"
@@ -3281,6 +3366,7 @@ def serve_gallery(
             print("\nStopping the local gallery server.", flush=True)
     if refresh_thread is not None:
         refresh_thread.join()
+    return changing_scope.is_set()
 
 
 def main():
@@ -3354,29 +3440,10 @@ def main():
         )
         if refreshed_cache is not None and refreshed_cache != previous_cache:
             write_scan_cache(cache_path, signature, refreshed_cache)
-        print("Selecting cases…", flush=True)
-        selection_start = time.monotonic()
         eligible_rows = [row for row in rows if eligible_weights(item.weight for item in row.stack)]
         print(f"Excluded {len(rows) - len(eligible_rows)} saved images with a LoRA weight above 1.0.", flush=True)
-        rows = eligible_rows
-        unique, metadata = {}, {}
-        comparison_keys = {row.identity: discovery.comparison_key(row) for row in rows}
-        for case in comparisons(rows, args.target):
-            identity = case_id(case)
-            unique[identity] = case
-            metadata[identity] = discovery.case_info(case, comparison_keys)
-        for case, kind, shared in discovery.extra_cases(rows, comparison_keys, args.target):
-            identity = case_id(case)
-            if identity not in unique:
-                unique[identity] = case
-                metadata[identity] = discovery.case_info(case, comparison_keys, kind, shared)
-        print(f"Case selection completed in {time.monotonic() - selection_start:.2f} s.", flush=True)
-        print(
-            f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
-            f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "
-            f"incomplete or unsupported metadata: {counts['incomplete']}; "
-            f"outside scope: {counts['out_of_scope']}."
-        )
+        names = {item.name for row in eligible_rows for item in row.stack}
+        lora_names = tuple(sorted(names, key=lambda name: (name.casefold(), name)))
         session = (
             uuid.uuid4().hex
             if args.ignore_history
@@ -3385,65 +3452,96 @@ def main():
             ).hexdigest()
         )
         review_path = destination.with_name(REVIEW_DB_NAME)
-        if not unique and not review_path.exists():
-            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
+        if not eligible_rows and not review_path.exists():
+            print("No eligible saved images found; no gallery written.")
             return 0
-        queue_start = time.monotonic()
-        priority_reasons = {}
-        queue, excluded, unavailable, unfinished = prepare_review(
-            review_path,
-            session,
-            unique,
-            reviewed,
-            args.limit,
-            args.ignore_history,
-            metadata,
-            rows=rows,
-            keys=comparison_keys,
-            target=args.target,
-            priority_reasons=priority_reasons,
-        )
-        print(f"Review queue prepared in {time.monotonic() - queue_start:.2f} s.", flush=True)
-        total = len(unique)
-        if not unique:
-            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
-            return 0
-        print(f"Excluded {excluded} reviewed cases.", flush=True)
-        if unavailable:
-            print(f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True)
-        if not unfinished:
-            print("No unfinished cases in this review queue; opening the gallery for Results.")
-        targets = len({unique[key][0] for key in queue})
-        kinds = Counter(metadata[key]["kind"] for key in queue)
-        print(
-            f"Discovery queue: {kinds['exact']} exact-weight, {kinds['relaxed']} relaxed weight, "
-            f"{kinds['stack']} stack comparisons.",
-            flush=True,
-        )
-        print("Writing gallery…", flush=True)
-        token = secrets.token_urlsafe(32)
-        html = gallery(destination, token)
-        print(
-            f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\nGallery file: {destination}",
-            flush=True,
-        )
-        serve_gallery(
-            review_path,
-            session,
-            queue,
-            unique,
-            html,
-            token,
-            open_browser=not args.no_open,
-            state=state,
-            fresh=args.ignore_history,
-            rows=rows,
-            log_enabled=log_session is not None,
-            diagnostic_dev=args.dev and log_session is not None,
-            discovery_info=metadata,
-            comparison_keys=comparison_keys,
-            priority_reasons=priority_reasons,
-        )
+        open_browser = not args.no_open
+        with PilotHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as listener:
+            while True:
+                lora_selection = read_lora_selection(review_path)
+                rows = [
+                    row for row in eligible_rows
+                    if lora_selection is None or all(item.name in lora_selection for item in row.stack)
+                ]
+                print("Selecting cases…", flush=True)
+                selection_start = time.monotonic()
+                unique, metadata = {}, {}
+                comparison_keys = {row.identity: discovery.comparison_key(row) for row in rows}
+                for case in comparisons(rows, args.target):
+                    identity = case_id(case)
+                    unique[identity] = case
+                    metadata[identity] = discovery.case_info(case, comparison_keys)
+                for case, kind, shared in discovery.extra_cases(rows, comparison_keys, args.target):
+                    identity = case_id(case)
+                    if identity not in unique:
+                        unique[identity] = case
+                        metadata[identity] = discovery.case_info(case, comparison_keys, kind, shared)
+                print(f"Case selection completed in {time.monotonic() - selection_start:.2f} s.", flush=True)
+                print(
+                    f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
+                    f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "
+                    f"incomplete or unsupported metadata: {counts['incomplete']}; "
+                    f"outside scope: {counts['out_of_scope']}."
+                )
+                queue_start = time.monotonic()
+                priority_reasons = {}
+                queue, excluded, unavailable, unfinished = prepare_review(
+                    review_path,
+                    session,
+                    unique,
+                    reviewed,
+                    args.limit,
+                    args.ignore_history,
+                    metadata,
+                    rows=rows,
+                    keys=comparison_keys,
+                    target=args.target,
+                    priority_reasons=priority_reasons,
+                )
+                print(f"Review queue prepared in {time.monotonic() - queue_start:.2f} s.", flush=True)
+                total = len(unique)
+                print(f"Excluded {excluded} reviewed cases.", flush=True)
+                if unavailable:
+                    print(f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True)
+                if not unfinished:
+                    print("No unfinished cases in this review queue; opening the gallery for Results.")
+                targets = len({unique[key][0] for key in queue})
+                kinds = Counter(metadata[key]["kind"] for key in queue)
+                print(
+                    f"Discovery queue: {kinds['exact']} exact-weight, {kinds['relaxed']} relaxed weight, "
+                    f"{kinds['stack']} stack comparisons.",
+                    flush=True,
+                )
+                print("Writing gallery…", flush=True)
+                token = secrets.token_urlsafe(32)
+                html = gallery(destination, token)
+                print(
+                    f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\nGallery file: {destination}",
+                    flush=True,
+                )
+                reloaded = serve_gallery(
+                    review_path,
+                    session,
+                    queue,
+                    unique,
+                    html,
+                    token,
+                    open_browser=open_browser,
+                    state=state,
+                    fresh=args.ignore_history,
+                    rows=rows,
+                    log_enabled=log_session is not None,
+                    diagnostic_dev=args.dev and log_session is not None,
+                    discovery_info=metadata,
+                    comparison_keys=comparison_keys,
+                    priority_reasons=priority_reasons,
+                    listener=listener,
+                    lora_names=lora_names,
+                    lora_selection=lora_selection,
+                )
+                if not reloaded:
+                    break
+                open_browser = False
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
