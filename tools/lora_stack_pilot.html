@@ -598,7 +598,8 @@
     batchIntent = intent;
     const visible = () => batchIntent === intent && button.isConnected && !button.closest("[hidden]") &&
       (!batchHistory.contains(button) || batchHistory.open);
-    const isRetry = !selection.slots;
+    const isGrid = !!selection.grid_case;
+    const isRetry = !selection.slots && !isGrid;
     const report = error => {
       const message = error.message + " Check the batch status before confirming again.";
       if (onError) onError(message);
@@ -621,12 +622,24 @@
       note.className = "batch-confirmation";
       intent.note = note;
       const n = quote.slots.length;
+      if (isGrid && !n) {
+        const saved = quote.saved.length ? " Saved: " + quote.saved.map(weightText).join(", ") + "." : "";
+        const reserved = quote.reserved.length ? " Already tracked: " + quote.reserved.map(weightText).join(", ") + "." : "";
+        if (onError) onError("No new grid images to generate." + saved + reserved);
+        return;
+      }
       const label = "Confirm " + (isRetry ? "retry" : "generation") + " · " + n + " image" + (n === 1 ? "" : "s");
       const summary = add(note, "p", quote.engine + " · " + n + " image" + (n === 1 ? "" : "s") +
         " · parallelism up to " + quote.cap + ". Uses DT+ credits.");
       summary.setAttribute("role", "status");
       add(note, "p", "If DT+ confirms a required LoRA is missing, DTFlow can upload its verified exact local copy. " +
         "Only an image proven not to have started can resume once after restoration.");
+      if (isGrid) {
+        add(note, "p", "Reuse saved weights: " + (quote.saved.map(weightText).join(", ") || "none") + ".");
+        if (quote.reserved.length) {
+          add(note, "p", "Already tracked; not sent again: " + quote.reserved.map(weightText).join(", ") + ".");
+        }
+      }
       const list = add(note, "ul");
       for (const slot of quote.slots) add(list, "li", displayTarget(slot.target) + " · weight " + slot.weight);
       const cancel = add(note, "button", "Cancel confirmation");
@@ -650,11 +663,11 @@
         let entry;
         try {
           const confirmed = await request(batchRoute, JSON.stringify({
-            kind: "confirm", ...selection, ...(isRetry ? {quote: quote.quote} : {}),
+            kind: "confirm", ...selection, ...(isRetry || isGrid ? {quote: quote.quote} : {}),
           }));
           awaitBatch(confirmed.batch, button);
-          if (!isRetry) selectedPairs.clear();
-          entry = quote.slots[0];
+          if (!isRetry && !isGrid) selectedPairs.clear();
+          if (!isGrid) entry = quote.slots[0];
         } catch (error) {
           report(error);
         } finally {
@@ -710,6 +723,8 @@
       const expectedBatch = awaitingBatch;
       const data = await request(batchRoute + (includeHistory || expectedBatch ? "?history=1" : ""));
       if (document.hidden) return;
+      const gridSettled = data.batches.some(batch => !batch.active && batch.slots.some(slot => slot.grid)
+        && (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
       batches = data.batches;
       if (expectedBatch && awaitingBatch === expectedBatch && batches.some(batch => batch.id === expectedBatch)) {
         awaitingBatch = undefined;
@@ -730,6 +745,7 @@
         }
       }
       observePair?.(batches);
+      if (gridSettled && !resultsPanel.hidden && !batchIntent) void loadResults();
       generationView();
     } catch {
       failed = true;
@@ -1379,6 +1395,18 @@
     }
     const body = add(card, "div");
     body.className = "card-body";
+    if (item.grid_available) {
+      const preview = add(body, "div");
+      const button = add(preview, "button", "Plan refinement grid");
+      button.setAttribute("aria-label", "Plan refinement grid: " + name);
+      const notice = add(body, "p");
+      notice.className = "card-context";
+      notice.setAttribute("role", "status");
+      button.onclick = () => {
+        notice.textContent = "";
+        launchBatch(button, {grid_case: item.id}, message => { notice.textContent = message; });
+      };
+    }
     if (item.notice) {
       add(body, "p", item.notice).className = "card-context";
       header.querySelector("h3").tabIndex = -1;

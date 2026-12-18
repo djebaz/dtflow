@@ -63,6 +63,7 @@ SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
 # Bump only for format changes or changes to cached extraction, normalization, or eligibility.
 # Version 1 entries were validated against script hashes, not a shared compatibility contract.
 SCAN_CACHE_VERSION = 2
+REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
 
 
 @dataclass(frozen=True)
@@ -1110,7 +1111,26 @@ def serve_gallery(
             "judgments": list(records.values()),
         }
 
-    def refinement_candidates(identity, records, source):
+    def grid_entries(db):
+        grids = defaultdict(dict)
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_batches'").fetchone():
+            for (raw,) in db.execute(
+                "SELECT slots FROM refinement_batches WHERE session=? AND EXISTS "
+                "(SELECT 1 FROM json_each(slots) WHERE json_type(value, '$.grid')='object') ORDER BY rowid",
+                (session,),
+            ):
+                for entry in json.loads(raw):
+                    if grid := entry.get("grid"):
+                        grids[grid["context"]][entry["weight"]] = entry
+        return grids
+
+    def grid_output(source, base, index, entry):
+        grid = entry["grid"]
+        variant = {"weight": entry["weight"], "request_id": entry["request_id"], **grid}
+        match = reconcile(source, base, index, variant, grid["config"])
+        return match[0] if match and not match[1] else None
+
+    def refinement_candidates(identity, records, source, grid):
         _, base, index, _, _, _ = contexts[identity]
         variants = candidates(identity)
         # Controlled handoff outputs belong to this refinement context, not the discovery scan.
@@ -1121,6 +1141,9 @@ def serve_gallery(
                     match = reconcile(source, base, index, variant, variant["config"])
                     if match and not match[1]:
                         variants[weight] = match[0]
+        for weight, entry in grid.items():
+            if weight not in variants and (saved := grid_output(source, base, index, entry)):
+                variants[weight] = saved
         return variants
 
     def readiness(identity, variants, records, plan):
@@ -1130,6 +1153,8 @@ def serve_gallery(
                 return {"action": "Vote on this pair"}
             if any(variant.get("request_id") for variant in plan["variants"]):
                 return {"action": "View batch progress"}
+            if all(variant["weight"] in variants for variant in plan["variants"]):
+                return {"action": "Vote on this pair"}
             if blocker := blockers.get(context):
                 if blocker["recoverable"]:
                     return {
@@ -1219,6 +1244,7 @@ def serve_gallery(
                     )
                 }
             records = threshold_records(db)
+            grids = grid_entries(db)
         support, blocked = estimate_support(signals, signed, records)
 
         # For an unjudged LoRA, show its strongest discovery context.
@@ -1256,7 +1282,7 @@ def serve_gallery(
                 context = contexts[identity][-1]
                 target = contexts[identity][0]
                 judgments = records.get(context, {})
-                variants = refinement_candidates(identity, judgments, source)
+                variants = refinement_candidates(identity, judgments, source, grids[context])
                 card = projection(
                     identity,
                     judgments,
@@ -1268,6 +1294,12 @@ def serve_gallery(
                     answered_sets.get(context, []),
                 )
                 card.update(card_readiness(identity, variants, judgments, plans.get(context), card))
+                base = contexts[identity][1]
+                card["grid_available"] = (
+                    config_allowed
+                    and refine.ENGINES.get(base.settings["backend"], (None, None))[1] == "cloud"
+                    and any(weight not in variants and weight not in grids[context] for weight in REFINEMENT_GRID)
+                )
                 targets.append(card)
         return {**summary, "targets": targets, "order": order, "pass_id": session[:8], "fresh": fresh}
 
@@ -1473,7 +1505,8 @@ def serve_gallery(
             db.execute("BEGIN IMMEDIATE")
             all_records = threshold_records(db)
             records = all_records[context]
-            variants = refinement_candidates(identity, records, source)
+            grid = grid_entries(db)[context]
+            variants = refinement_candidates(identity, records, source, grid)
             available = {row.identity: row for row in variants.values()}
             db.execute(
                 "CREATE TABLE IF NOT EXISTS refinement_threshold_pending (session TEXT NOT NULL, "
@@ -1502,6 +1535,16 @@ def serve_gallery(
                     saved = available.get(output) or by_output.get(output)
                     if variant.get("config"):
                         found = reconcile(source, base, index, variant, variant["config"], report)
+                        if (
+                            found is None
+                            and not frozen
+                            and not output
+                            and not variant.get("request_id")
+                            and weight in grid
+                            and (saved_grid := variants.get(weight))
+                        ):
+                            found = (saved_grid, False, [])
+                            variant.pop("config", None)
                     elif saved and local_path(saved.image) == saved.image and saved.image.is_file():
                         found = (saved, False, [])
                     elif not frozen and output is None and (saved := variants.get(weight)):
@@ -1633,6 +1676,9 @@ def serve_gallery(
                     missing.append({"weight": weight, "reference": reference})
                     if variant.get("request_id"):
                         continue
+                    if weight in grid:
+                        blocked = "This weight already belongs to a grid batch. Check Batch history and saved images."
+                        continue
                     if reference:
                         blocked = "Restore the original saved reference, then use Check for saved images."
                         continue
@@ -1671,7 +1717,7 @@ def serve_gallery(
                         variant["config"] = path.name
                         commands.append({"weight": variant["weight"], "command": command})
                     pending_configs.clear()
-                recoverable = any(variant["reference"] for variant in missing)
+                recoverable = any(variant["reference"] or variant["weight"] in grid for variant in missing)
                 if blocked:
                     blockers[context] = {"reason": blocked, "recoverable": recoverable}
                 else:
@@ -1952,8 +1998,125 @@ def serve_gallery(
             selected[pair, slot] = identity
         return selected
 
+    def grid_action(action):
+        from dtflow.persistence.settings import load_dtplus_concurrency
+
+        kind = action.get("kind")
+        fields = {"kind", "grid_case"} | ({"quote"} if kind == "confirm" else set())
+        identity = action.get("grid_case")
+        if (
+            kind not in ("quote", "confirm")
+            or action.keys() != fields
+            or not isinstance(identity, str)
+            or identity not in contexts
+        ):
+            raise ValueError("Invalid refinement grid action.")
+        token = uuid.uuid4().hex if kind == "quote" else action["quote"]
+        if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
+            raise ValueError("Invalid refinement grid confirmation.")
+        target, base, index, _, _, context = contexts[identity]
+        if not config_allowed or refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
+            raise ValueError("Grid generation is unavailable for this recorded context.")
+        selection = canonical(("grid", context, token))
+        with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
+            db.execute("BEGIN IMMEDIATE")
+            batch_table(db)
+            prior = db.execute(
+                "SELECT batch FROM refinement_batches WHERE session=? AND selection=?", (session, selection)
+            ).fetchone()
+            if prior:
+                return {"batch": prior[0]}
+            if any(worker.is_alive() for worker in workers.values()):
+                raise ValueError("A batch is already running. Wait for it to finish before launching another.")
+            existing = grid_entries(db)[context]
+            records = threshold_records(db)[context]
+            variants = refinement_candidates(identity, records, source, existing)
+            owned = set(existing)
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+                row = db.execute(
+                    "SELECT data FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+                ).fetchone()
+                if row:
+                    for variant in json.loads(row[0])["variants"]:
+                        weight = variant["weight"]
+                        if variant.get("request_id"):
+                            owned.add(weight)
+                        elif (name := variant.get("config")) and weight not in variants:
+                            report = {}
+                            found = reconcile(source, base, index, variant, name, report)
+                            if found and not found[1]:
+                                variants[weight] = found[0]
+                            elif found or report.get("message") != "No matching CLI attempt yet.":
+                                owned.add(weight)
+            saved = [weight for weight in REFINEMENT_GRID if weight in variants]
+            reserved = [weight for weight in REFINEMENT_GRID if weight not in variants and weight in owned]
+            missing = [weight for weight in REFINEMENT_GRID if weight not in variants and weight not in owned]
+            cap = min(load_dtplus_concurrency(state), len(missing))
+            snapshot = (identity, saved, reserved, missing, cap)
+            if kind == "quote":
+                if len(quotes) >= 24:
+                    quotes.pop(next(iter(quotes)))
+                quotes[selection] = (time.monotonic() + 300, snapshot)
+                return {
+                    "quote": token,
+                    "engine": "DT+ Cloud",
+                    "cap": cap,
+                    "saved": saved,
+                    "reserved": reserved,
+                    "slots": [{"target": target, "weight": weight} for weight in missing],
+                }
+            expires, reviewed = quotes.pop(selection, (0, None))
+            if not missing or time.monotonic() > expires or snapshot != reviewed:
+                raise ValueError("The saved images, reservation or parallelism changed. Preview the grid again.")
+            raw = source.execute(
+                "SELECT request_json FROM attempts WHERE attempt_id=?", (base.identity.rsplit(":", 1)[0],)
+            ).fetchone()
+            if not raw:
+                raise ValueError("The original generation request is unavailable.")
+            batch = uuid.uuid4().hex
+            entries, requests = [], []
+            for slot, weight in enumerate(missing):
+                name = refine.config_name(batch, slot)
+                path = config_dir / name
+                if local_path(path) != path or path.exists():
+                    raise ValueError("A safe grid configuration destination is unavailable.")
+                _, request, _ = refine.validated_config(
+                    json.loads(raw[0]), target, weight, base.settings["backend"], state, name, exact_queue=True
+                )
+                requests.append(request)
+                entries.append(
+                    {
+                        "case_id": identity,
+                        "pair": batch,
+                        "slot": slot,
+                        "target": target,
+                        "weight": weight,
+                        "request_id": request.request_id,
+                        "loras": [asset.identifier for asset in request.prepared_assets],
+                        "grid": {
+                            "context": context,
+                            "config": name,
+                            "asset_identity_digest": asset_identity_digest(
+                                [asdict(asset) for asset in request.prepared_assets]
+                            ),
+                        },
+                    }
+                )
+            db.execute(
+                "INSERT INTO refinement_batches VALUES (?, ?, ?, ?, ?, NULL)",
+                (session, batch, selection, canonical(entries), cap),
+            )
+        worker = Thread(target=run_batch, args=(batch, cap, requests), daemon=False)
+        workers[batch] = worker
+        record("batch.confirmed", batch_id=batch, images=len(entries), cap=cap, grid=True)
+        worker.start()
+        return {"batch": batch}
+
     def batch_action(action):
         from dtflow.persistence.settings import load_dtplus_concurrency
+
+        if isinstance(action, dict) and "grid_case" in action:
+            return grid_action(action)
 
         if isinstance(action, dict) and action.get("kind") in ("cancel", "dismiss", "restore"):
             return manage_batch(action)
@@ -2084,6 +2247,7 @@ def serve_gallery(
                     selected.update(eligible)
                 if not selected:
                     raise ValueError("There are no confirmed failures to retry in this batch.")
+            grids = grid_entries(db) if not retry_sources else {}
             for (pair, slot), identity in selected.items():
                 target, base, index, _, _, context = contexts[identity]
                 if context not in plans:
@@ -2097,6 +2261,8 @@ def serve_gallery(
                     raise ValueError("A selected comparison changed. Reopen it before confirming.")
                 variant = plan["variants"][slot]
                 weight = variant["weight"]
+                if not retry_sources and weight in grids[context]:
+                    raise ValueError("This weight already belongs to a grid batch. Check saved images first.")
                 name = refine.config_name(pair, slot)
                 report = {"state": "Waiting"}
                 found = reconcile(source, base, index, variant, name, report)
@@ -2220,11 +2386,13 @@ def serve_gallery(
                     )
                 }
             has_history = False
-            plans = {
-                pair["pair"]: pair
-                for (raw,) in db.execute("SELECT data FROM refinement_threshold_pending WHERE session=?", (session,))
-                if (pair := json.loads(raw))
-            }
+            plans = {}
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+                plans = {
+                    pair["pair"]: pair
+                    for (raw,) in db.execute("SELECT data FROM refinement_threshold_pending WHERE session=?", (session,))
+                    if (pair := json.loads(raw))
+                }
             records = threshold_records(db)
             batch_rows = db.execute(
                 "SELECT batch, slots, cap, outcome FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
@@ -2278,7 +2446,11 @@ def serve_gallery(
                         ]
                         if all(checked[pair]):
                             ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
-                    if voted or checked.get(pair, (False, False))[slot]:
+                    grid = entry.get("grid")
+                    grid_saved = (
+                        grid and current == "succeeded" and base is not None and grid_output(source, base, index, entry)
+                    )
+                    if grid_saved or (not grid and (voted or checked.get(pair, (False, False))[slot])):
                         status = "saved"
                     elif current == "running" and active:
                         status = "running"
@@ -2334,6 +2506,7 @@ def serve_gallery(
                                 message += ". Check the DTFlow queue for details."
                     counts[status] += 1
                     entry.pop("request_id")
+                    entry["grid"] = bool(entry.get("grid"))
                     entry.update(
                         status=status,
                         message=message,
