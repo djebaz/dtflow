@@ -47,7 +47,7 @@ Use `-r` or `--ignore-history` to start a fresh pass without applying prior vote
 
 ## LoRAs to test
 
-Use **LoRAs to test** to check or uncheck available saved LoRAs. The list is searchable and starts with all LoRAs enabled until you apply a selection. The explicit selection is saved in this gallery's review database and survives restarts; newly scanned LoRAs are unchecked after an explicit selection. Check or uncheck all works on the entire list, even when search is active.
+Open the **LoRAs to test** tab with **F3** to check or uncheck available saved LoRAs. **F1** returns to Vote and **F2** opens Results. Applying or resetting stays on the LoRA tab. The list is searchable and starts with all LoRAs enabled until you apply a selection. The explicit selection is saved in this gallery's review database and survives restarts; newly scanned LoRAs are unchecked after an explicit selection. Check or uncheck all works on the entire list, even when search is active.
 
 **Apply selection** rebuilds the review from the saved image metadata without rescanning or generating. A disabled LoRA excludes the entire image stack from new Discovery and Refine comparisons, even when it is a companion or recorded at zero. A recorded Discovery vote contributes only if all its original options belong to the selected scope; Refine grades from excluded contexts do not count toward Results or Sweet Spots. Votes, outputs and batch history are not deleted. Rechecking a LoRA restores the existing eligible evidence, without changing its meaning. Apply is unavailable while a generation batch is running.
 
