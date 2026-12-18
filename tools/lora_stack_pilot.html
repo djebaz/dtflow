@@ -53,7 +53,19 @@
   :focus-visible { outline: 2px solid ${color.focus}; outline-offset: 1px; }
   #results { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: .75rem; }
   #results-content, #result-cases { display: grid; gap: .5rem; }
-  #target-results { display: grid; gap: .7rem; min-width: 0; }
+  #target-results, .result-group-cards { display: grid; gap: .7rem; min-width: 0; }
+  .result-group > summary { cursor: pointer; padding: .5rem 0; border-top: 1px solid ${color.sectionBorder}; color: ${color.text}; font-weight: ${type.weightEmphasis}; }
+  .result-group:first-child > summary { border-top: 0; }
+  .result-group[data-group="vote"] > summary { color: ${color.selectionText}; }
+  .result-group-cards { padding-top: .2rem; }
+  .result-group-pill { justify-self: end; padding: .15rem .55rem; background: ${color.surface}; color: ${color.secondary}; border: 1px solid ${color.sectionBorder}; border-radius: 999px; font-size: ${type.small}; }
+  .result-group-pill[data-group="vote"] { background: ${color.selection}; border-color: ${color.selectionBorder}; color: ${color.selectionText}; }
+  .result-group-pill[data-group="missing"] {
+    --pill-lavender: color-mix(in srgb, ${color.ratingQuality5} 70%, ${color.ratingFidelitySplit});
+    background: color-mix(in srgb, var(--pill-lavender) 18%, ${color.surface});
+    border-color: color-mix(in srgb, var(--pill-lavender) 65%, ${color.sectionBorder});
+    color: color-mix(in srgb, var(--pill-lavender) 28%, ${color.text});
+  }
   .results-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: ${color.toolbar}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; }
   .batch-confirmation { width: 100%; margin-top: .35rem; }
   button.batch-confirm-action:not(:disabled) { color: ${color.selectionText}; background: ${color.selection}; border-color: ${color.selectionBorder}; font-weight: ${type.weightEmphasis}; }
@@ -181,11 +193,16 @@
   <div class="results-heading">
     <h2>LoRA weight evidence</h2>
     <div class="batch-actions">
+      <label>Order <select id="target-order" disabled>
+        <option value="priority">Analysis priority</option>
+        <option value="alphabetical">Alphabetical (A–Z)</option>
+      </select></label>
       <button id="open-generation-history" type="button" aria-haspopup="dialog" hidden>Batch history</button>
       <button id="refresh-results" type="button">Refresh</button>
     </div>
   </div>
   <p id="results-status" role="status"></p>
+  <p id="target-order-status" role="status" hidden></p>
   <div id="target-results"></div>
   <details id="results-details" hidden>
     <summary>Details</summary>
@@ -244,6 +261,17 @@
   const resultsStatus = document.querySelector("#results-status");
   const resultsContent = document.querySelector("#results-content");
   const targetResults = document.querySelector("#target-results");
+  const targetOrder = document.querySelector("#target-order");
+  const orderStatus = document.querySelector("#target-order-status");
+  const targetGroups = new Map([
+    ["vote", "Ready to vote"],
+    ["batch", "Batch follow-up"],
+    ["missing", "Images needed"],
+    ["blocked", "Blocked"],
+    ["complete", "No further comparison"],
+  ]);
+  const targetCards = new Map(), expandedTargetGroups = new Map();
+  let currentOrder = "priority", orderSaving = false, orderRevision = 0;
   const resultsDetails = document.querySelector("#results-details");
   const refinementPanel = document.querySelector("#refinement");
   const resultCases = document.querySelector("#result-cases");
@@ -852,7 +880,7 @@
     function back(reason) {
       leaveRefinement();
       resultsPanel.hidden = false;
-      const card = [...targetResults.children].find(node => node.dataset.target === item.target);
+      const card = targetCards.get(item.target)?.node;
       if (card && reason) {
         card.querySelector(".refinement-note")?.remove();
         const note = add(card.querySelector(".card-body"), "p", reason);
@@ -884,11 +912,14 @@
     let working = false, retryPending = false;
     function render(result) {
       if (result.card) {
-        const card = [...targetResults.children].find(node => node.dataset.target === item.target);
+        const card = targetCards.get(item.target)?.node;
         if (card) {
-          const replacement = document.createDocumentFragment();
-          showTargets([result.card], replacement);
-          card.replaceWith(replacement);
+          const node = createTargetCard(result.card);
+          if (card.querySelector(".card-body > details")?.open) {
+            node.querySelector(".card-body > details").open = true;
+          }
+          targetCards.set(item.target, {item: result.card, node});
+          renderTargetOrder();
         }
       }
       if (result.completed) {
@@ -1318,114 +1349,150 @@
   new ResizeObserver(fitWeightLabels).observe(targetResults);
   document.fonts.ready.then(fitWeightLabels);
 
-  function showTargets(targets, host = targetResults) {
-    host.replaceChildren();
-    if (!targets.length) add(targetResults, "p", "No comparable saved LoRA stacks in this gallery.");
-    const rank = item => item.points.some(sweet) ? 0
-      : item.points.some(point => ["accepted", "rejected"].includes(point.prompt) ||
-        ["accepted", "rejected"].includes(point.effect)) ? 1 : 2;
-    for (const item of [...targets].sort((a, b) => rank(a) - rank(b) || a.target.localeCompare(b.target))) {
-      const card = add(host, "article");
-      card.className = "target-result";
-      card.dataset.target = item.target;
-      const header = add(card, "header");
-      const name = displayTarget(item.target);
-      add(header, "h3", name);
-      if (item.action) {
-        const action = add(header, "button", item.action);
-        action.className = "primary-action";
-        action.setAttribute("aria-label", item.action + ": " + name);
-        action.onclick = () => openFollowup(item);
-      }
-      const body = add(card, "div");
-      body.className = "card-body";
-      if (item.notice) {
-        add(body, "p", item.notice).className = "card-context";
-        header.querySelector("h3").tabIndex = -1;
-      }
-      const names = item.stack.filter(([, weight]) => weight !== 0).map(([name]) => displayTarget(name));
-      add(body, "p", displayTarget(item.model) + " · " + (names.length ? "With " + names.join(", ") : "No active companions")).className = "card-context";
-      const confirmed = item.points.filter(sweet).map(point => point.weight);
-      const estimated = item.estimated_weights ?? [];
-      const support = item.estimate_support ?? [];
-      const contextCounts = new Map(support.map(item => [item.weight, Object.keys(item.contexts).length]));
-      const describeWeight = weight => {
-        const n = contextCounts.get(weight) ?? 1;
-        return n > 1 ? weight + " (seen in " + n + " contexts)" : String(weight);
-      };
-      const elsewhere = support.filter(item => !item.local && !confirmed.includes(item.weight)).map(item => item.weight);
-      const verdict = add(body, "p", confirmed.length ? "Sweet spot · " + confirmed.join(", ")
-        : estimated.length ? "" : elsewhere.length ? "No confirmed Sweet Spot in this context." : "Sweet spot not established yet.");
-      verdict.className = "card-verdict" + (confirmed.length ? " confirmed" : "");
-      if (estimated.length) {
-        add(verdict, "span", (confirmed.length ? " · " : "") + "Estimated Sweet Spot · " + estimated.map(describeWeight).join(", "))
-          .className = "estimated-verdict";
-      }
-      if (elsewhere.length) add(verdict, "span", " · Estimated in other contexts · " + elsewhere.map(describeWeight).join(", "))
+  function createTargetCard(item) {
+    const card = document.createElement("article");
+    card.className = "target-result";
+    card.dataset.target = item.target;
+    const header = add(card, "header");
+    const name = displayTarget(item.target);
+    add(header, "h3", name);
+    if (item.action) {
+      const action = add(header, "button", item.action);
+      if (item.analysis_group === "vote") action.className = "primary-action";
+      action.setAttribute("aria-label", item.action + ": " + name);
+      action.onclick = () => openFollowup(item);
+    }
+    const body = add(card, "div");
+    body.className = "card-body";
+    if (item.notice) {
+      add(body, "p", item.notice).className = "card-context";
+      header.querySelector("h3").tabIndex = -1;
+    }
+    if (item.analysis_hint) add(body, "p", item.analysis_hint).className = "card-context";
+    const names = item.stack.filter(([, weight]) => weight !== 0).map(([name]) => displayTarget(name));
+    add(body, "p", displayTarget(item.model) + " · " + (names.length ? "With " + names.join(", ") : "No active companions")).className = "card-context";
+    const confirmed = item.points.filter(sweet).map(point => point.weight);
+    const estimated = item.estimated_weights ?? [];
+    const support = item.estimate_support ?? [];
+    const contextCounts = new Map(support.map(item => [item.weight, Object.keys(item.contexts).length]));
+    const describeWeight = weight => {
+      const n = contextCounts.get(weight) ?? 1;
+      return n > 1 ? weight + " (seen in " + n + " contexts)" : String(weight);
+    };
+    const elsewhere = support.filter(item => !item.local && !confirmed.includes(item.weight)).map(item => item.weight);
+    const verdict = add(body, "p", confirmed.length ? "Sweet spot · " + confirmed.join(", ")
+      : estimated.length ? "" : elsewhere.length ? "No confirmed Sweet Spot in this context." : "Sweet spot not established yet.");
+    verdict.className = "card-verdict" + (confirmed.length ? " confirmed" : "");
+    if (estimated.length) {
+      add(verdict, "span", (confirmed.length ? " · " : "") + "Estimated Sweet Spot · " + estimated.map(describeWeight).join(", "))
         .className = "estimated-verdict";
-      const weights = item.points.filter(point => point.weight !== null).map(point => point.weight);
-      const min = Math.min(0, ...weights), max = Math.max(1.5, ...weights);
-      const grid = add(body, "div");
-      grid.className = "weight-scales";
-      grid.setAttribute("role", "group");
-      grid.setAttribute("aria-label", "Two criteria on a common target weight axis");
-      const points = item.points.filter(point => point.weight !== null);
-      const prompt = acceptedBands(points, "prompt");
-      const effect = acceptedBands(points, "effect");
-      const overlap = [];
-      for (const [blueStart, blueEnd] of prompt) {
-        for (const [violetStart, violetEnd] of effect) {
-          const start = Math.max(blueStart, violetStart), end = Math.min(blueEnd, violetEnd);
-          if (start <= end) overlap.push([start, end]);
-        }
+    }
+    if (elsewhere.length) add(verdict, "span", " · Estimated in other contexts · " + elsewhere.map(describeWeight).join(", "))
+      .className = "estimated-verdict";
+    const weights = item.points.filter(point => point.weight !== null).map(point => point.weight);
+    const min = Math.min(0, ...weights), max = Math.max(1.5, ...weights);
+    const grid = add(body, "div");
+    grid.className = "weight-scales";
+    grid.setAttribute("role", "group");
+    grid.setAttribute("aria-label", "Two criteria on a common target weight axis");
+    const points = item.points.filter(point => point.weight !== null);
+    const prompt = acceptedBands(points, "prompt");
+    const effect = acceptedBands(points, "effect");
+    const overlap = [];
+    for (const [blueStart, blueEnd] of prompt) {
+      for (const [violetStart, violetEnd] of effect) {
+        const start = Math.max(blueStart, violetStart), end = Math.min(blueEnd, violetEnd);
+        if (start <= end) overlap.push([start, end]);
       }
-      const labels = add(grid, "div");
-      labels.className = "scale-labels";
-      add(labels, "h4", "Prompt match").className = "scale-label prompt";
-      add(labels, "h4", "LoRA effect").className = "scale-label effect";
-      const plot = add(grid, "div");
-      plot.className = "band-plot";
-      plot.setAttribute("role", "img");
-      const describe = spans => spans.map(([start, end]) => start === end ? String(start) : start + " to " + end).join(", ");
-      plot.setAttribute("aria-label", "Prompt match: " + (describe(prompt) || "none") +
-        ". LoRA effect: " + (describe(effect) || "none") +
-        ". Direct overlap: " + (describe(overlap) || "none") +
-        ". Discovery estimate: " + (estimated.join(", ") || "none") + ". Axis marks show directly judged weights.");
-      plot.title = "Soft blue: prompt preference. Lavender: visible as a companion. Plum: companions preserved. Solid bands: direct refinement.";
-      drawDiscoveryEvidence(plot, item.discovery_signals ?? {}, item.discovery_stops ?? {}, estimated, contextCounts, min, max);
-      for (const span of prompt) drawBand(plot, "criterion-band prompt", span, min, max);
-      for (const span of effect) drawBand(plot, "criterion-band effect", span, min, max);
-      for (const span of overlap) drawBand(plot, "overlap-band", span, min, max);
-      testedAxis(grid, points, min, max);
-      const removed = item.points.find(point => point.weight === null);
-      if (removed) add(body, "p", "Removed (not zero) · Prompt: " + removed.prompt +
-        " · Target effect: not applicable").className = "card-context";
-      const details = add(body, "details");
-      add(details, "summary", "Details");
-      labeled(details, "LoRA identifier", item.target);
-      labeled(details, "Case ID", item.id);
-      labeled(details, "Companion stack", stackText(item.stack) || "None");
-      for (const point of item.points) {
-        labeled(details, weightText(point.weight), thresholdLabels.effect + ": " + point.effect +
-          " · " + thresholdLabels.prompt + ": " + point.prompt);
-      }
-      if (support.length) {
-        const evidence = add(details, "details");
-        add(evidence, "summary", "Discovery estimates and vote provenance");
-        for (const item of support) {
-          for (const [context, sources] of Object.entries(item.contexts)) {
-            const observation = add(evidence, "details");
-            add(observation, "summary", weightText(item.weight) + " · Context " + context.slice(0, 8));
-            for (const [lane, label] of [["prompt", "Prompt"], ["lavender", "Visible companion"], ["plum", "Companions preserved"]]) {
-              if (sources[lane].length) labeled(observation, label,
-                sources[lane].map(([vote, image]) => "Vote " + vote + " / image " + image).join(" · "));
-            }
+    }
+    const labels = add(grid, "div");
+    labels.className = "scale-labels";
+    add(labels, "h4", "Prompt match").className = "scale-label prompt";
+    add(labels, "h4", "LoRA effect").className = "scale-label effect";
+    const plot = add(grid, "div");
+    plot.className = "band-plot";
+    plot.setAttribute("role", "img");
+    const describe = spans => spans.map(([start, end]) => start === end ? String(start) : start + " to " + end).join(", ");
+    plot.setAttribute("aria-label", "Prompt match: " + (describe(prompt) || "none") +
+      ". LoRA effect: " + (describe(effect) || "none") +
+      ". Direct overlap: " + (describe(overlap) || "none") +
+      ". Discovery estimate: " + (estimated.join(", ") || "none") + ". Axis marks show directly judged weights.");
+    plot.title = "Soft blue: prompt preference. Lavender: visible as a companion. Plum: companions preserved. Solid bands: direct refinement.";
+    drawDiscoveryEvidence(plot, item.discovery_signals ?? {}, item.discovery_stops ?? {}, estimated, contextCounts, min, max);
+    for (const span of prompt) drawBand(plot, "criterion-band prompt", span, min, max);
+    for (const span of effect) drawBand(plot, "criterion-band effect", span, min, max);
+    for (const span of overlap) drawBand(plot, "overlap-band", span, min, max);
+    testedAxis(grid, points, min, max);
+    const removed = item.points.find(point => point.weight === null);
+    if (removed) add(body, "p", "Removed (not zero) · Prompt: " + removed.prompt +
+      " · Target effect: not applicable").className = "card-context";
+    const details = add(body, "details");
+    add(details, "summary", "Details");
+    labeled(details, "LoRA identifier", item.target);
+    labeled(details, "Case ID", item.id);
+    labeled(details, "Companion stack", stackText(item.stack) || "None");
+    for (const point of item.points) {
+      labeled(details, weightText(point.weight), thresholdLabels.effect + ": " + point.effect +
+        " · " + thresholdLabels.prompt + ": " + point.prompt);
+    }
+    if (support.length) {
+      const evidence = add(details, "details");
+      add(evidence, "summary", "Discovery estimates and vote provenance");
+      for (const item of support) {
+        for (const [context, sources] of Object.entries(item.contexts)) {
+          const observation = add(evidence, "details");
+          add(observation, "summary", weightText(item.weight) + " · Context " + context.slice(0, 8));
+          for (const [lane, label] of [["prompt", "Prompt"], ["lavender", "Visible companion"], ["plum", "Companions preserved"]]) {
+            if (sources[lane].length) labeled(observation, label,
+              sources[lane].map(([vote, image]) => "Vote " + vote + " / image " + image).join(" · "));
           }
         }
       }
-      labeled(details, "Recorded settings", JSON.stringify(item.settings));
-      labeled(details, "Saved threshold judgments", JSON.stringify(item.judgments));
     }
+    labeled(details, "Recorded settings", JSON.stringify(item.settings));
+    labeled(details, "Saved threshold judgments", JSON.stringify(item.judgments));
+    const group = item.analysis_group || "complete";
+    const pill = add(body, "span", targetGroups.get(group));
+    pill.className = "result-group-pill";
+    pill.dataset.group = group;
+    pill.hidden = true;
+    return card;
+  }
+
+  function renderTargetOrder() {
+    for (const group of targetResults.querySelectorAll(".result-group")) {
+      expandedTargetGroups.set(group.dataset.group, group.open);
+    }
+    const cards = [...targetCards.values()];
+    const byName = (a, b) => displayTarget(a.item.target).localeCompare(displayTarget(b.item.target), undefined,
+      {sensitivity: "base"}) || a.item.target.localeCompare(b.item.target);
+    cards.sort(byName);
+    const fragment = document.createDocumentFragment();
+    if (!cards.length) add(fragment, "p", "No comparable saved LoRA stacks in this gallery.");
+    if (currentOrder === "alphabetical") {
+      for (const {node} of cards) {
+        node.querySelector(".result-group-pill").hidden = false;
+        fragment.append(node);
+      }
+    } else {
+      for (const [key, name] of targetGroups) {
+        const members = cards.filter(({item}) => (item.analysis_group || "complete") === key);
+        if (!members.length) continue;
+        members.sort((a, b) => (b.item.analysis_priority ?? 0) - (a.item.analysis_priority ?? 0) || byName(a, b));
+        const group = add(fragment, "details");
+        group.className = "result-group";
+        group.dataset.group = key;
+        group.open = expandedTargetGroups.get(key) ?? true;
+        add(group, "summary", name + " (" + members.length + ")");
+        const list = add(group, "div");
+        list.className = "result-group-cards";
+        for (const {node} of members) {
+          node.querySelector(".result-group-pill").hidden = true;
+          list.append(node);
+        }
+      }
+    }
+    targetResults.replaceChildren(fragment);
     requestAnimationFrame(fitWeightLabels);
   }
 
@@ -1460,20 +1527,28 @@
     updateFilter(companionFilter, companions.sort((a, b) => (a ?? Infinity) - (b ?? Infinity)).map(companionText));
     showCompleted(true);
     resultCases.hidden = false;
-    showTargets(result.targets);
+    targetCards.clear();
+    for (const item of result.targets) targetCards.set(item.target, {item, node: createTargetCard(item)});
+    renderTargetOrder();
   }
 
   async function loadResults(focusTarget, reason) {
     const version = ++resultsVersion;
+    const preferenceVersion = orderRevision;
     resultsStatus.textContent = "Reading saved votes…";
     targetResults.hidden = resultsDetails.hidden = true;
     try {
       const result = await request("/results");
       if (version !== resultsVersion) return;
+      if (!orderSaving && preferenceVersion === orderRevision) {
+        currentOrder = result.order === "alphabetical" ? "alphabetical" : "priority";
+        targetOrder.value = currentOrder;
+      }
+      targetOrder.disabled = orderSaving;
       showResults(result);
       targetResults.hidden = resultsDetails.hidden = false;
       if (typeof focusTarget === "string") {
-        const card = [...targetResults.children].find(node => node.dataset.target === focusTarget);
+        const card = targetCards.get(focusTarget)?.node;
         if (card && reason) add(card.querySelector(".card-body"), "p", reason).className = "card-context";
         card?.querySelector("button")?.focus();
       }
@@ -1531,6 +1606,28 @@
   refreshResults.onclick = () => {
     scheduleBatchWatch();
     loadResults();
+  };
+  targetOrder.onchange = async () => {
+    if (orderSaving) return;
+    const previous = currentOrder;
+    currentOrder = targetOrder.value;
+    orderRevision++;
+    orderSaving = true;
+    targetOrder.disabled = true;
+    orderStatus.hidden = true;
+    renderTargetOrder();
+    try {
+      await request("/results-order", JSON.stringify({order: currentOrder}));
+    } catch (error) {
+      currentOrder = previous;
+      targetOrder.value = previous;
+      renderTargetOrder();
+      orderStatus.textContent = error.message;
+      orderStatus.hidden = false;
+    } finally {
+      orderSaving = false;
+      targetOrder.disabled = false;
+    }
   };
   targetFilter.onchange = companionFilter.onchange = () => showCompleted(true);
   moreResults.onclick = () => { caseLimit += 20; showCompleted(); };

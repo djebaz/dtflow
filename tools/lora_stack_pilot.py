@@ -1047,9 +1047,65 @@ def serve_gallery(
             return {"action": "View missing images"}
         return {"notice": no_pair}
 
+    result_orders = ("priority", "alphabetical")
+
+    def get_result_order(db):
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='pilot_results_preferences'").fetchone():
+            return "priority"
+        row = db.execute("SELECT value FROM pilot_results_preferences WHERE key='order'").fetchone()
+        return row[0] if row and row[0] in result_orders else "priority"
+
+    def save_result_order(action):
+        if not isinstance(action, dict) or set(action) != {"order"} or action["order"] not in result_orders:
+            raise ValueError("Invalid Results order.")
+        order = action["order"]
+        with closing(review_connection(review_path)) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS pilot_results_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO pilot_results_preferences VALUES ('order', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (order,),
+            )
+        return {"order": order}
+
+    def card_readiness(identity, variants, records, plan, card):
+        state = readiness(identity, variants, records, plan)
+        action = state.get("action")
+        if action == "Vote on this pair":
+            weights = [slot["weight"] for slot in plan["variants"]] if plan else next_pair(variants, records) or []
+            estimates = set(card["estimated_weights"])
+            grades = evidence(records)
+            unresolved = {"untested", "uncertain"}
+            positive = [weight for weight in weights if weight is not None and weight > 0]
+            direct = [[status(grades, criterion, weight) for criterion in criteria] for weight in positive]
+            if any(
+                weight in estimates and any(mark in unresolved for mark in marks)
+                for weight, marks in zip(positive, direct, strict=True)
+            ):
+                score, hint = 3, "Check an estimated Sweet Spot"
+            elif any("accepted" in marks and any(mark in unresolved for mark in marks) for marks in direct):
+                score, hint = 2, "Complete a partially judged weight"
+            elif any("uncertain" in marks for marks in direct):
+                score, hint = 1, "Clarify an uncertain result"
+            else:
+                score, hint = 0, "Compare saved images"
+            return {**state, "analysis_group": "vote", "analysis_priority": score, "analysis_hint": hint}
+        if action == "View batch progress":
+            group = "batch"
+        elif action in ("View missing images", "View commands"):
+            group = "missing"
+        elif state.get("notice") == no_pair:
+            group = "complete"
+        else:
+            group = "blocked"
+        return {**state, "analysis_group": group}
+
     def results():
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
+            order = get_result_order(db)
             summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
             signals = discovery_signals(db)
             plans = {}
@@ -1099,13 +1155,10 @@ def serve_gallery(
                 target = contexts[identity][0]
                 judgments = records.get(context, {})
                 variants = refinement_candidates(identity, judgments, source)
-                targets.append(
-                    {
-                        **projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {})),
-                        **readiness(identity, variants, judgments, plans.get(context)),
-                    }
-                )
-        return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
+                card = projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {}))
+                card.update(card_readiness(identity, variants, judgments, plans.get(context), card))
+                targets.append(card)
+        return {**summary, "targets": targets, "order": order, "pass_id": session[:8], "fresh": fresh}
 
     def next_pair(variants, records):
         grades = evidence(records)
@@ -1421,7 +1474,7 @@ def serve_gallery(
             support = estimate_support(signals, all_records)
             card = projection(identity, records, variants, signals.get(context, {}), support.get(target, {}))
             if batch_completed:
-                card.update(readiness(identity, variants, records, None))
+                card.update(card_readiness(identity, variants, records, None, card))
                 return {"card": card, "completed": True, "reason": "Both refinement judgments saved."}
             if plan is None:
                 weights = next_pair(variants, records)
@@ -1429,7 +1482,7 @@ def serve_gallery(
                 if weights is None:
                     proposal = missing_pair(variants, records)
                     if proposal is None:
-                        return {"card": {**card, "notice": no_pair}, "reason": no_pair}
+                        return {"card": {**card, "notice": no_pair, "analysis_group": "complete"}, "reason": no_pair}
                     weights, reason = proposal
                 pair = uuid.uuid4().hex
                 random.SystemRandom().shuffle(weights)
@@ -1505,7 +1558,7 @@ def serve_gallery(
                     blockers.pop(context, None)
                 store(plan)
                 return {
-                    "card": {**card, **readiness(identity, variants, records, plan)},
+                    "card": {**card, **card_readiness(identity, variants, records, plan, card)},
                     "pending": plan["pair"],
                     "reason": plan["reason"],
                     "missing": missing,
@@ -1522,7 +1575,7 @@ def serve_gallery(
             was_ready = plan.get("ready", False)
             plan["ready"] = True
             blockers.pop(context, None)
-            card.update(readiness(identity, variants, records, plan))
+            card.update(card_readiness(identity, variants, records, plan, card))
             store(plan)
             if kind in ("refresh", "prepare") or (
                 kind in ("open", "answer")
@@ -2362,7 +2415,7 @@ def serve_gallery(
             if not self.allowed_request(post=True):
                 self.reply(403, error="Save requests must come from this gallery.")
                 return
-            if self.path not in ("/save-votes", "/refine", "/refinement-batches"):
+            if self.path not in ("/save-votes", "/refine", "/refinement-batches", "/results-order"):
                 self.reply(404, error="Not found.")
                 return
             if not self.valid_token():
@@ -2401,6 +2454,8 @@ def serve_gallery(
                 if self.path == "/refinement-batches":
                     with launch_lock:
                         saved = batch_action(action)
+                elif self.path == "/results-order":
+                    saved = save_result_order(action)
                 else:
                     saved = threshold_action(action) if self.path == "/refine" else save_action(action)
             except ValueError as exc:
@@ -2410,7 +2465,12 @@ def serve_gallery(
                 return
             except (OSError, sqlite3.Error) as exc:
                 record_failure("http.failed", exc, method="POST", route=self.path, status=500)
-                self.reply(500, error="Could not write votes. Check the output directory and its permissions.")
+                message = (
+                    "Could not save Results order."
+                    if self.path == "/results-order"
+                    else "Could not write votes. Check the output directory and its permissions."
+                )
+                self.reply(500, error=message)
                 return
             if expect_vote and not saved.get("pair"):
                 reason = "no_pair_available" if saved.get("reason") == no_pair else "images_missing"
