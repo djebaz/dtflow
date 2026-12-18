@@ -69,8 +69,9 @@ SCAN_CACHE_VERSION = 2
 MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
 REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
 PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
-REFINEMENT_COVERAGE = ((0.1, 0.5, 0.2), (0.6, 1.5, 1))
-REFINEMENT_FOLLOW_UP = (0.5, 1, 1.2)
+REFINEMENT_ANCHORS = (0.5, 1)
+REFINEMENT_COVERAGE = ((0.2, 0.3, 0.2), (0.7, 0.8, 0.8))
+REFINEMENT_FOLLOW_UP = 1.2
 CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
 
@@ -1530,34 +1531,29 @@ def serve_gallery(
         return None
 
     def refinement_offer(variants, records, *, explore=False):
-        """Require one reviewed low and high weight plus an explicit zero control."""
+        """Require explicit zero, fixed anchors and a low/high sample before stopping."""
         grades = evidence(records)
         known = set(variants) | {weight for _, weight in grades}
         tested = {weight for weight in known if weight and not untested_weight(grades, weight)}
-        coverage = []
-        complete = status(grades, "prompt", 0) != "untested"
+        coverage = [weight for weight in REFINEMENT_ANCHORS if weight in variants or weight not in tested]
+        complete = status(grades, "prompt", 0) != "untested" and set(REFINEMENT_ANCHORS) <= tested
         for lower, upper, default in REFINEMENT_COVERAGE:
             saved = {weight for weight in variants if weight is not None and lower <= weight <= upper}
             reviewed = {weight for weight in tested if lower <= weight <= upper}
             complete = complete and bool(reviewed)
             options = (reviewed & saved) or saved
-            coverage.append(min(options, key=lambda weight: (abs(weight - default), weight)) if options else default)
+            if options:
+                coverage.append(min(options, key=lambda weight: (abs(weight - default), weight)))
+            elif not reviewed:
+                coverage.append(default)
         if not complete:
-            # One confirmation covers every missing slot. When a band is
-            # already reviewed, do not regenerate its reference just to show it.
-            weights = [
-                weight
-                for weight, (lower, upper, _) in zip(coverage, REFINEMENT_COVERAGE, strict=True)
-                if weight in variants or not any(lower <= done <= upper for done in tested)
-            ]
-            return with_control(weights), "Review explicit zero and cover one low and one high weight."
+            return with_control(coverage), "Review zero, 0.5, 1 and at least one low and one high weight."
 
         if not confirmed_weights(grades, known):
-            if all(not untested_weight(grades, weight) for weight in REFINEMENT_FOLLOW_UP):
+            if not untested_weight(grades, REFINEMENT_FOLLOW_UP):
                 return None, no_valid_weight
-            return with_control(
-                weight for weight in REFINEMENT_FOLLOW_UP if weight in variants or untested_weight(grades, weight)
-            ), "Review 0.5, 1 and 1.2 together where more judgments are needed."
+            references = [weight for weight in REFINEMENT_ANCHORS if weight in variants]
+            return with_control([*references, REFINEMENT_FOLLOW_UP]), "Check 1.2 before closing this context."
 
         weights = sorted(weight for weight in variants if untested_weight(grades, weight))
         if weights:
@@ -1578,10 +1574,12 @@ def serve_gallery(
         # Never discard a saved answer, dispatched request or prepared manual command.
         return (
             plan is not None
-            and "grade_slots" not in plan
             and plan["pair"] not in records
             and not any(slot.get("request_id") or slot.get("config") for slot in plan["variants"])
-            and (not plan.get("ready") or not useful_plan(plan, records))
+            and (
+                ("grade_slots" not in plan and (not plan.get("ready") or not useful_plan(plan, records)))
+                or (plan.get("zero_control") and not plan.get("fixed_anchors") and not plan.get("ready"))
+            )
         )
 
     def comparable_settings(output):
@@ -1974,6 +1972,7 @@ def serve_gallery(
                     "anchor": identity,
                     "reason": reason,
                     "zero_control": True,
+                    "fixed_anchors": True,
                     "grade_slots": {
                         criterion: [
                             i
