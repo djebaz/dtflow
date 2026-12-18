@@ -331,7 +331,8 @@
     const settled = batches.filter(batch => !batch.active);
     const hiddenCount = settled.filter(batch => batch.dismissed).length;
     const visible = settled.filter(batch => !batch.dismissed || showDismissed);
-    const key = JSON.stringify([historyLoaded, showDismissed, settled, [...batchActions]]);
+    const key = JSON.stringify([historyLoaded, showDismissed, settled, [...batchActions], sendingBatch,
+      batches.some(batch => batch.active)]);
     if (historyKey === key) return;
     historyKey = key;
     historyDetail.querySelector(".history-controls")?.remove();
@@ -369,6 +370,12 @@
         const action = add(row, "button", batch.dismissed ? "Show in history" : "Dismiss");
         action.disabled = batchActions.has(batch.id);
         action.onclick = () => manageBatch(batch, batch.dismissed ? "restore" : "dismiss");
+        if (batch.retry_count) {
+          const n = batch.retry_count;
+          const retry = add(row, "button", "Retry " + n + " failed image" + (n === 1 ? "" : "s"));
+          retry.disabled = sendingBatch || batches.some(item => item.active);
+          retry.onclick = () => launchBatch([], batch.id);
+        }
       }
       if (!showImages) continue;
       const details = add(row, "details");
@@ -419,17 +426,20 @@
     openFollowup({...pair, observe_pair: pair.pair});
   }
 
-  async function launchBatch(slots) {
+  async function launchBatch(slots, retryBatch = null) {
     if (sendingBatch || batches.some(batch => batch.active)) return;
     sendingBatch = true;
     batchNotice = "";
+    if (retryBatch) historyStatus.textContent = "";
     generationView();
+    const selection = retryBatch ? {retry_batch: retryBatch} : {slots};
     try {
-      const quote = await request(batchRoute, JSON.stringify({kind: "quote", slots}));
+      const quote = await request(batchRoute, JSON.stringify({kind: "quote", ...selection}));
       if (!quote.batch) {
         const n = quote.slots.length;
         document.querySelector("#generation-heading").textContent =
-          "Generate " + n + " missing image" + (n === 1 ? "" : "s") + " · " + quote.engine;
+          (retryBatch ? "Retry " + n + " failed image" : "Generate " + n + " missing image") +
+          (n === 1 ? "" : "s") + " · " + quote.engine;
         document.querySelector("#generation-warning").textContent =
           "This uses DT+ credits. " + n + " image" + (n === 1 ? "" : "s") +
           ", with rolling parallelism up to " + quote.cap + ". DTFlow reuses exact LoRAs already on this DT+ account. " +
@@ -443,17 +453,20 @@
         generationConfirm.showModal();
         await done;
         if (generationConfirm.returnValue !== "confirm") return;
-        await request(batchRoute, JSON.stringify({kind: "confirm", slots}));
+        await request(batchRoute, JSON.stringify({
+          kind: "confirm", ...selection, ...(retryBatch ? {quote: quote.quote} : {}),
+        }));
         batchNotice = "Batch confirmed. Watching the durable DTFlow queue…";
       }
-      selectedPairs.clear();
-      const slot = slots[0];
-      if (main.hidden && refinementPanel.hidden) {
-        const entry = quote.slots?.[0];
-        if (entry) showRefinementPair({id: slot.case_id, pair: slot.pair, target: entry.target});
+      if (!retryBatch) selectedPairs.clear();
+      const entry = quote.slots?.[0];
+      if (entry && main.hidden && refinementPanel.hidden) {
+        showRefinementPair({id: entry.case_id, pair: entry.pair, target: entry.target});
       }
     } catch (error) {
-      batchNotice = error.message + " Check the batch status before confirming again.";
+      const message = error.message + " Check the batch status before confirming again.";
+      if (retryBatch) historyStatus.textContent = message;
+      else batchNotice = message;
     } finally {
       sendingBatch = false;
       generationView();

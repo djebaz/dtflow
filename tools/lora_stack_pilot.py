@@ -1616,35 +1616,89 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     )
         return {"batch": batch}
 
+    def retryable_slots(source, entries, plans, view):
+        """Only retry a settled slot still owned by this batch, never an unknown or saved attempt."""
+        if view.get("status") in ("queued", "running"):
+            return {}
+        items = {item["request_id"]: item for item in view["items"]}
+        by_item = {item["item_id"]: item for item in view["items"]}
+        for event in view.get("events", []):
+            detail = event["detail"]
+            if event["kind"] == "item_retried" and detail.get("automatic") and detail.get("previous_request_id"):
+                items[detail["previous_request_id"]] = by_item.get(detail["item_id"], {})
+
+        selected = {}
+        for entry in entries:
+            identity, pair, slot = entry["case_id"], entry["pair"], entry["slot"]
+            plan = plans.get(pair)
+            request_id = entry["request_id"]
+            item = items.get(request_id, {})
+            if (
+                identity not in contexts
+                or not plan
+                or plan["anchor"] != identity
+                or plan.get("ready")
+                or item.get("state") not in ("failed", "cancelled")
+            ):
+                continue
+            variant = plan["variants"][slot]
+            if variant.get("request_id") != request_id or variant["output"] is not None:
+                continue
+            outcomes = source.execute(
+                "SELECT state, remote_outcome FROM attempts WHERE request_id IN (?, ?)",
+                (request_id, item["request_id"]),
+            )
+            if any(
+                attempt_state not in ("failed", "cancelled", "interrupted_before_submission")
+                or remote not in ("failed", "not_started")
+                for attempt_state, remote in outcomes
+            ):
+                continue
+            selected[pair, slot] = identity
+        return selected
+
     def batch_action(action):
         from dtflow.persistence.settings import load_dtplus_concurrency
 
         if isinstance(action, dict) and action.get("kind") in ("cancel", "dismiss", "restore"):
             return manage_batch(action)
-        if not isinstance(action, dict) or set(action) != {"kind", "slots"}:
-            raise ValueError("Expected only a refinement action and selected slots.")
-        kind, slots = action["kind"], action["slots"]
-        if kind not in ("quote", "confirm") or not isinstance(slots, list) or not 1 <= len(slots) <= 40:
-            raise ValueError("Select between 1 and 40 missing images.")
+        if not isinstance(action, dict) or action.get("kind") not in ("quote", "confirm"):
+            raise ValueError("Invalid refinement generation action.")
+        kind = action["kind"]
         selected = {}
-        for item in slots:
-            if not isinstance(item, dict) or set(item) != {"case_id", "pair", "slot"}:
-                raise ValueError("Invalid refinement slot.")
-            identity, pair, slot = item["case_id"], item["pair"], item["slot"]
-            if (
-                not isinstance(identity, str)
-                or identity not in contexts
-                or not isinstance(pair, str)
-                or not re.fullmatch(r"[a-f0-9]{32}", pair)
-                or type(slot) is not int
-                or slot not in (0, 1)
-            ):
-                raise ValueError("Invalid refinement slot.")
-            key = (pair, slot)
-            if key in selected:
-                raise ValueError("A refinement slot was selected twice.")
-            selected[key] = identity
-        selection = canonical(sorted((pair, slot, identity) for (pair, slot), identity in selected.items()))
+        retry = action.get("retry_batch")
+        quote_id = None
+        if set(action) == ({"kind", "retry_batch"} if kind == "quote" else {"kind", "retry_batch", "quote"}):
+            if not isinstance(retry, str) or not re.fullmatch(r"[a-f0-9]{32}", retry):
+                raise ValueError("Invalid refinement batch.")
+            selection = canonical(("retry", retry))
+            quote_id = uuid.uuid4().hex if kind == "quote" else action["quote"]
+            if not isinstance(quote_id, str) or not re.fullmatch(r"[a-f0-9]{32}", quote_id):
+                raise ValueError("Invalid retry confirmation.")
+        else:
+            if set(action) != {"kind", "slots"}:
+                raise ValueError("Expected selected slots or a refinement batch to retry.")
+            slots = action["slots"]
+            if not isinstance(slots, list) or not 1 <= len(slots) <= 40:
+                raise ValueError("Select between 1 and 40 missing images.")
+            for item in slots:
+                if not isinstance(item, dict) or set(item) != {"case_id", "pair", "slot"}:
+                    raise ValueError("Invalid refinement slot.")
+                identity, pair, slot = item["case_id"], item["pair"], item["slot"]
+                if (
+                    not isinstance(identity, str)
+                    or identity not in contexts
+                    or not isinstance(pair, str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", pair)
+                    or type(slot) is not int
+                    or slot not in (0, 1)
+                ):
+                    raise ValueError("Invalid refinement slot.")
+                key = (pair, slot)
+                if key in selected:
+                    raise ValueError("A refinement slot was selected twice.")
+                selected[key] = identity
+            selection = canonical(sorted((pair, slot, identity) for (pair, slot), identity in selected.items()))
         entries, requests, plans = [], [], {}
         with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
             db.execute("BEGIN IMMEDIATE")
@@ -1660,6 +1714,28 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     raise ValueError("A batch is already running. Wait for it to finish before launching another.")
             if not config_allowed:
                 raise ValueError("A safe configuration destination is unavailable.")
+            if retry:
+                from dtflow.persistence.queues import QueueError, read_queues
+
+                history = db.execute(
+                    "SELECT slots FROM refinement_batches WHERE session=? AND batch=?", (session, retry)
+                ).fetchone()
+                if not history:
+                    raise ValueError("This batch does not belong to the current review pass.")
+                try:
+                    view = read_queues(state, retry)[0]
+                except QueueError as exc:
+                    raise ValueError("Unable to confirm the previous results. No images were retried.") from exc
+                pending = {
+                    plan["pair"]: plan
+                    for (data,) in db.execute(
+                        "SELECT data FROM refinement_threshold_pending WHERE session=?", (session,)
+                    )
+                    if (plan := json.loads(data))
+                }
+                selected = retryable_slots(source, json.loads(history[0]), pending, view)
+                if not selected:
+                    raise ValueError("There are no confirmed failures to retry in this batch.")
             for (pair, slot), identity in selected.items():
                 target, base, index, _, _, context = contexts[identity]
                 if context not in plans:
@@ -1675,13 +1751,19 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 weight = variant["weight"]
                 name = refine.config_name(pair, slot)
                 report = {"state": "Waiting"}
+                found = reconcile(source, base, index, variant, name, report)
                 if (
                     variant["output"] is not None
-                    or variant.get("request_id")
-                    or reconcile(source, base, index, variant, name, report)
-                    or report["state"] != "Waiting"
-                    or report.get("message") != "No matching CLI attempt yet."
-                    or (not variant.get("config") and weight in candidates(identity))
+                    or found
+                    or (
+                        not retry
+                        and (
+                            variant.get("request_id")
+                            or report["state"] != "Waiting"
+                            or report.get("message") != "No matching CLI attempt yet."
+                            or (not variant.get("config") and weight in candidates(identity))
+                        )
+                    )
                 ):
                     raise ValueError("A selected slot is no longer missing or already has an attempt. Reopen the pair.")
                 raw = source.execute(
@@ -1713,18 +1795,21 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     asset_identity_digest=asset_identity_digest([asdict(asset) for asset in request.prepared_assets]),
                 )
             cap = min(load_dtplus_concurrency(state), len(entries))
+            confirmed_slots = sorted((pair, slot, identity) for (pair, slot), identity in selected.items())
+            quote_key = (selection, quote_id) if quote_id else selection
             if kind == "quote":
                 if len(quotes) >= 24:
                     quotes.pop(next(iter(quotes)))
-                quotes[selection] = (cap, time.monotonic() + 300)
+                quotes[quote_key] = (cap, time.monotonic() + 300, confirmed_slots)
                 return {
+                    "quote": quote_id,
                     "engine": "DT+ Cloud",
                     "cap": cap,
                     "slots": [{key: value for key, value in entry.items() if key != "request_id"} for entry in entries],
                 }
-            quoted_cap, expires = quotes.pop(selection, (0, 0))
-            if cap != quoted_cap or time.monotonic() > expires:
-                raise ValueError("The confirmation expired or the parallelism changed. Open a new confirmation.")
+            quoted_cap, expires, quoted_slots = quotes.pop(quote_key, (0, 0, []))
+            if cap != quoted_cap or time.monotonic() > expires or quoted_slots != confirmed_slots:
+                raise ValueError("The confirmation expired or the images or parallelism changed. Confirm again.")
             batch = uuid.uuid4().hex
             db.execute(
                 "INSERT INTO refinement_batches VALUES (?, ?, ?, ?, ?, NULL)",
@@ -1820,6 +1905,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         stages[detail["item_id"]] = detail.get("stage")
                     if event["kind"] == "refinement_asset_failed":
                         asset_failures[detail["item_id"]] = detail
+                retry_count = (
+                    0 if active or not view.get("items") else len(retryable_slots(source, entries, plans, view))
+                )
                 for entry in entries:
                     identity, pair, slot = entry["case_id"], entry["pair"], entry["slot"]
                     _, base, index, _, _, context = contexts.get(identity, (None,) * 6)
@@ -1883,6 +1971,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         "can_cancel": can_cancel,
                         "cancel_pending": "cancel" in view.get("pending_controls", []),
                         "dismissed": batch in dismissed,
+                        "retry_count": retry_count,
                         "ready": list(ready.values()),
                         "outcome": outcome,
                     }
