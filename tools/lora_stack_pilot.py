@@ -1197,8 +1197,6 @@ def serve_gallery(
         _, base, index, asset, stack, _ = contexts[identity]
         variants = {}
         for row in rows_by_settings[comparison_keys[base.identity]]:
-            if local_path(row.image) != row.image or not row.image.is_file():
-                continue
             if row.stack == stack:
                 weight = None
             elif (
@@ -1209,7 +1207,11 @@ def serve_gallery(
                 weight = row.stack[index].weight
             else:
                 continue
-            if weight not in variants or row.identity < variants[weight].identity:
+            current = variants.get(weight)
+            if current is not None and current.identity <= row.identity:
+                continue
+            # Check disk only for a matching candidate that could win this weight.
+            if local_path(row.image) == row.image and row.image.is_file():
                 variants[weight] = row
         return variants
 
@@ -1506,6 +1508,7 @@ def serve_gallery(
         return {**state, "analysis_group": group}
 
     def results():
+        started = time.monotonic()
         with review_lock:
             position_snapshot = result_positions.copy()
         with closing(review_connection(review_path, read_only=True)) as db:
@@ -1529,6 +1532,7 @@ def serve_gallery(
                 }
             records = threshold_records(db)
             grids = grid_entries(db)
+        snapshot_done = time.monotonic()
         support, blocked = estimate_support(signals, signed, records)
 
         # For an unjudged LoRA, show its strongest discovery context.
@@ -1585,6 +1589,14 @@ def serve_gallery(
                     and any(weight not in variants and weight not in grids[context] for weight in REFINEMENT_GRID)
                 )
                 targets.append(card)
+        finished = time.monotonic()
+        record(
+            "results.prepared",
+            cards=len(targets),
+            snapshot_ms=round((snapshot_done - started) * 1000),
+            projection_ms=round((finished - snapshot_done) * 1000),
+            elapsed_ms=round((finished - started) * 1000),
+        )
         return {**summary, "targets": targets, "order": order, "pass_id": session[:8], "fresh": fresh}
 
     def untested_weight(grades, weight):
