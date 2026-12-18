@@ -1007,6 +1007,19 @@ def serve_gallery(
             "judgments": list(records.values()),
         }
 
+    def refinement_candidates(identity, records, source):
+        _, base, index, _, _, _ = contexts[identity]
+        variants = candidates(identity)
+        # Controlled handoff outputs belong to this refinement context, not the discovery scan.
+        for record in records.values():
+            for variant in record.get("linked", []):
+                weight = variant["weight"]
+                if weight not in variants:
+                    match = reconcile(source, base, index, variant, variant["config"])
+                    if match and not match[1]:
+                        variants[weight] = match[0]
+        return variants
+
     def readiness(identity, variants, records, plan):
         _, base, _, _, _, context = contexts[identity]
         if plan:
@@ -1031,8 +1044,6 @@ def serve_gallery(
             if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
                 return {"notice": "Generation unavailable. This recorded engine has no verified CLI handoff."}
             return {"action": "View missing images"}
-        if any(record.get("linked") for record in records.values()):
-            return {"action": "Check refinement"}
         return {"notice": no_pair}
 
     def results():
@@ -1082,16 +1093,19 @@ def serve_gallery(
                 if contexts[identity][-1] in known:
                     visible[target] = identity
         targets = []
-        for identity in visible.values():
-            context = contexts[identity][-1]
-            target = contexts[identity][0]
-            judgments, variants = records.get(context, {}), candidates(identity)
-            targets.append(
-                {
-                    **projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {})),
-                    **readiness(identity, variants, judgments, plans.get(context)),
-                }
-            )
+        # Review reads are closed before opening the attempts database or checking files.
+        with closing(attempts_connection()) as source:
+            for identity in visible.values():
+                context = contexts[identity][-1]
+                target = contexts[identity][0]
+                judgments = records.get(context, {})
+                variants = refinement_candidates(identity, judgments, source)
+                targets.append(
+                    {
+                        **projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {})),
+                        **readiness(identity, variants, judgments, plans.get(context)),
+                    }
+                )
         return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
 
     def next_pair(variants, records):
@@ -1296,16 +1310,7 @@ def serve_gallery(
             db.execute("BEGIN IMMEDIATE")
             all_records = threshold_records(db)
             records = all_records[context]
-            variants = candidates(identity)
-            # Handoff outputs are deliberately excluded from the discovery scan.
-            # Reuse controlled ones only within their originating threshold context.
-            for record in records.values():
-                for variant in record.get("linked", []):
-                    weight = variant["weight"]
-                    if weight not in variants:
-                        match = reconcile(source, base, index, variant, variant["config"])
-                        if match and not match[1]:
-                            variants[weight] = match[0]
+            variants = refinement_candidates(identity, records, source)
             available = {row.identity: row for row in variants.values()}
             db.execute(
                 "CREATE TABLE IF NOT EXISTS refinement_threshold_pending (session TEXT NOT NULL, "
@@ -1417,6 +1422,7 @@ def serve_gallery(
             support = estimate_support(signals, all_records)
             card = projection(identity, records, variants, signals.get(context, {}), support.get(target, {}))
             if batch_completed:
+                card.update(readiness(identity, variants, records, None))
                 return {"card": card, "completed": True, "reason": "Both refinement judgments saved."}
             if plan is None:
                 weights = next_pair(variants, records)
