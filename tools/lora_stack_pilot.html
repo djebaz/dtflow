@@ -1100,18 +1100,23 @@
       const showRetryError = error => {
         if (active()) status.textContent = error;
       };
+      const first = latestSlots.get(0), second = latestSlots.get(1);
+      const resumePair = first?.slot.can_retry && second?.slot.can_retry &&
+        first.slot.resume_count === 2 && second.slot.resume_count === 2 && first.batch.id === second.batch.id;
       if (pairRetry) {
-        const first = latestSlots.get(0), second = latestSlots.get(1);
-        pairRetry.hidden = !(first?.slot.can_retry && second?.slot.can_retry) ||
-          first.slot.retry_separately || second.slot.retry_separately;
+        const regularPair = first?.slot.can_retry && second?.slot.can_retry &&
+          !first.slot.resume_count && !second.slot.resume_count;
+        pairRetry.hidden = !resumePair && !regularPair;
         pairRetry.disabled = running;
         pairRetry.onclick = pairRetry.hidden ? null : () => {
           status.textContent = "";
-          launchBatch(pairRetry, {retry_pair: {
-            pair: watchedPair, batches: [first.batch.id, second.batch.id],
-          }}, showRetryError);
+          const selection = resumePair ? {retry_batch: first.batch.id} : {
+            retry_pair: {pair: watchedPair, batches: [first.batch.id, second.batch.id]},
+          };
+          launchBatch(pairRetry, selection, showRetryError);
         };
       }
+      const batchButtons = new Set();
       for (const {batch, slot} of latestSlots.values()) {
         const row = refinementPanel.querySelector(`[data-slot="${slot.slot}"]`);
         if (!row) continue;
@@ -1122,18 +1127,24 @@
         const text = slot.message || (slot.status === "saved" ? "Verified output linked." : "Watching the DTFlow queue.");
         if (message.textContent !== text) message.textContent = text;
         let retry = row.querySelector(".retry-slot");
-        if (!slot.can_retry) {
+        const wholeBatch = slot.resume_count > 1;
+        if (!slot.can_retry || (wholeBatch && (batchButtons.has(batch.id) || (resumePair && pairRetry)))) {
           retry?.remove();
         } else {
           if (!retry) {
-            retry = add(row, "button", "Retry");
+            retry = add(row, "button");
             retry.className = "retry-slot";
-            retry.setAttribute("aria-label", "Retry image at weight " + slot.weight);
           }
+          retry.textContent = wholeBatch ? "Retry batch · " + slot.resume_count + " images" : "Retry";
+          retry.setAttribute("aria-label", wholeBatch ? "Retry batch of " + slot.resume_count + " images"
+            : "Retry image at weight " + slot.weight);
           retry.disabled = running;
+          if (wholeBatch) batchButtons.add(batch.id);
           retry.onclick = () => {
             status.textContent = "";
-            launchBatch(retry, {retry_batch: batch.id, retry_slot: {pair: slot.pair, slot: slot.slot}}, showRetryError);
+            const selection = wholeBatch ? {retry_batch: batch.id}
+              : {retry_batch: batch.id, retry_slot: {pair: slot.pair, slot: slot.slot}};
+            launchBatch(retry, selection, showRetryError);
           };
         }
       }
