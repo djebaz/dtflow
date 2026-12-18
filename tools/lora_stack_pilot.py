@@ -761,6 +761,7 @@ def serve_gallery(
         elif isinstance(exc, OSError):
             data.update(errno=exc.errno, winerror=getattr(exc, "winerror", None))
         record(event_name, level=logging.ERROR, error_type=type(exc).__name__, **data)
+
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
     config_dir = review_path.parent / "refinement-configs"
@@ -1084,9 +1085,7 @@ def serve_gallery(
                     continue
                 preferred = known[context].get("anchor") if known is plans else None
                 identity = (
-                    preferred
-                    if preferred in contexts and contexts[preferred][-1] == context
-                    else by_context[context]
+                    preferred if preferred in contexts and contexts[preferred][-1] == context else by_context[context]
                 )
                 visible[contexts[identity][0]] = identity
             for target, identity in selected.items():
@@ -1637,7 +1636,11 @@ def serve_gallery(
                 before_start=recheck_pending if resume_entries is not None else None,
             )
             summary = final["summary"]
-            counts = {key: summary[key] for key in ("pending", "succeeded", "failed", "cancelled", "unknown") if key in summary}
+            counts = {
+                key: summary[key]
+                for key in ("pending", "succeeded", "failed", "cancelled", "unknown")
+                if key in summary
+            }
             record("batch.settled", batch_id=batch, **counts)
             return "Dispatch stopped with images still missing. No automatic retry." if summary["pending"] else ""
 
@@ -1680,9 +1683,7 @@ def serve_gallery(
             except QueueError:
                 view = {}
             active = batch in workers and workers[batch].is_alive()
-            queue_active = view.get("status") == "queued" or (
-                active and view.get("status") in {"paused", "running"}
-            )
+            queue_active = view.get("status") == "queued" or (active and view.get("status") in {"paused", "running"})
             if kind == "cancel":
                 if not queue_active:
                     raise ValueError("This batch is not running or queued.")
@@ -1701,9 +1702,7 @@ def serve_gallery(
                 if kind == "dismiss":
                     db.execute("INSERT OR IGNORE INTO refinement_dismissed_batches VALUES (?, ?)", (session, batch))
                 else:
-                    db.execute(
-                        "DELETE FROM refinement_dismissed_batches WHERE session=? AND batch=?", (session, batch)
-                    )
+                    db.execute("DELETE FROM refinement_dismissed_batches WHERE session=? AND batch=?", (session, batch))
         record("batch.control", batch_id=batch, action=kind)
         return {"batch": batch}
 
@@ -2040,11 +2039,10 @@ def serve_gallery(
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_batches'").fetchone():
                 return {"batches": [], "has_history": False}
             dismissed = set()
-            if db.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name='refinement_dismissed_batches'"
-            ).fetchone():
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_dismissed_batches'").fetchone():
                 dismissed = {
-                    batch for (batch,) in db.execute(
+                    batch
+                    for (batch,) in db.execute(
                         "SELECT batch FROM refinement_dismissed_batches WHERE session=?", (session,)
                     )
                 }
@@ -2074,9 +2072,7 @@ def serve_gallery(
                     view = read_queues(state, batch)[0]
                 except QueueError:
                     view = {"items": []}
-                can_cancel = view.get("status") == "queued" or (
-                    active and view.get("status") in {"paused", "running"}
-                )
+                can_cancel = view.get("status") == "queued" or (active and view.get("status") in {"paused", "running"})
                 active = active or can_cancel
                 if not active:
                     has_history = True
@@ -2095,9 +2091,7 @@ def serve_gallery(
                         stages[detail["item_id"]] = detail.get("stage")
                     if event["kind"] == "refinement_asset_failed":
                         asset_failures[detail["item_id"]] = detail
-                retry_slots = (
-                    {} if active or not view.get("items") else retryable_slots(source, entries, plans, view)
-                )
+                retry_slots = {} if active or not view.get("items") else retryable_slots(source, entries, plans, view)
                 resumable = not active and bool(outcome) and never_started_batch(source, entries, plans, view)
                 for entry in entries:
                     identity, pair, slot = entry["case_id"], entry["pair"], entry["slot"]
@@ -2127,7 +2121,8 @@ def serve_gallery(
                             message = "Outcome uncertain. Check DTFlow before doing anything else."
                         elif current in (None, "pending"):
                             message = (
-                                "This image was not sent to DT+. You can retry the batch." if resumable
+                                "This image was not sent to DT+. You can retry the batch."
+                                if resumable
                                 else outcome or "Dispatch was interrupted or not started. No automatic retry."
                             )
                         else:
@@ -2395,9 +2390,12 @@ def serve_gallery(
                 self.reply(400, error="Votes do not match this gallery or the answers are invalid.")
                 return
             expect_vote = (
-                self.path == "/refine" and isinstance(action, dict) and action.get("kind") == "open"
+                self.path == "/refine"
+                and isinstance(action, dict)
+                and action.get("kind") == "open"
                 and action.get("expect_vote") is True
-                and isinstance(action.get("case_id"), str) and action["case_id"] in contexts
+                and isinstance(action.get("case_id"), str)
+                and action["case_id"] in contexts
             )
             try:
                 if self.path == "/refinement-batches":
