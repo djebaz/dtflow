@@ -847,7 +847,9 @@ async def _dispatch_one(
             store,
             out or state / "outputs",
             timeouts=policy,
-            assets=AssetService(backend, state=state, exact_content=True)
+            assets=AssetService(
+                backend, state=state, exact_content=True, may_restore_upload=lambda: store.can_submit(queue_id)
+            )
             if refinement
             else session.asset_validator(backend, state),
             input_state=state if permits or has_pose else None,

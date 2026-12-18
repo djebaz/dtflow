@@ -16,7 +16,7 @@ import time
 import threading
 from pathlib import Path, PureWindowsPath
 from contextlib import AsyncExitStack
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Protocol
 
@@ -190,6 +190,7 @@ class AssetService:
         state: Path | None = None,
         store: LoraStore | None = None,
         exact_content: bool = False,
+        may_restore_upload: Callable[[], Awaitable[bool]] | None = None,
     ):
         """``registry`` may be omitted by callers that only ``validate``. ``store`` keeps a managed copy on every prepare;
         ``state`` additionally lets ``ensure`` restore a file DT+ positively reports missing (generation and queues)."""
@@ -197,6 +198,7 @@ class AssetService:
         self.state = Path(state) if state is not None else None
         self.store = store if store is not None else (LoraStore(self.state) if self.state is not None else None)
         self.exact_content = exact_content
+        self._may_restore_upload = may_restore_upload
         self._exact_results = {}
         self._exact_restored = set()
         self._exact_rebound = set()
@@ -389,6 +391,7 @@ class AssetService:
         progress: Callable[[PrepareEvent], None] | None = None,
         cancel: threading.Event | None = None,
         restore: PreparedAsset | None = None,
+        may_upload: Callable[[], Awaitable[bool]] | None = None,
     ) -> PreparedAsset:
         backend = self.backend
         self._check_prepare_cancel(cancel)
@@ -469,6 +472,12 @@ class AssetService:
             if progress is not None:
                 progress(PrepareEvent(UPLOADING, 0, content.size))
             self._check_prepare_cancel(cancel)
+            if may_upload is not None and not await may_upload():
+                raise _failure(
+                    ErrorCategory.VALIDATION,
+                    "prepared_asset_restore_held",
+                    "The queue was paused or cancelled before the LoRA restore upload began.",
+                )
             transferred = True
             if progress is None:
                 await backend.upload_asset(path, content, negotiation)
@@ -1481,6 +1490,7 @@ class AssetService:
                 retained.path,
                 AssetContent("lora", prepared.identifier, prepared.sha256, prepared.size, "auto_restore"),
                 restore=prepared,
+                may_upload=self._may_restore_upload,
             )
         finally:
             await settle(registry.aclose())
