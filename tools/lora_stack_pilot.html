@@ -158,6 +158,11 @@
     <button id="refresh-results" type="button">Refresh</button>
   </div>
   <p id="results-status" role="status"></p>
+  <details id="generation-history" hidden>
+    <summary>Refinement batch history</summary>
+    <p id="generation-history-status" role="status"></p>
+    <div id="generation-history-detail"></div>
+  </details>
   <div id="target-results"></div>
   <details id="results-details" hidden>
     <summary>Details</summary>
@@ -267,6 +272,12 @@
   const generationSummary = document.querySelector("#generation-summary");
   const generationDetail = document.querySelector("#generation-detail");
   const generationConfirm = document.querySelector("#generation-confirm");
+  const batchHistory = document.querySelector("#generation-history");
+  const historyStatus = document.querySelector("#generation-history-status");
+  const historyDetail = document.querySelector("#generation-history-detail");
+  const batchActions = new Set();
+  let hasHistory = false, historyLoaded = false, showDismissed = false, historyKey = "";
+  batchHistory.ontoggle = () => generationView();
   const selectedPairs = new Map();
   let batches = [], sendingBatch = false, batchNotice = "", observePair, blindRefinement = false;
   const batchRoute = "/refinement-batches";
@@ -284,7 +295,7 @@
   function generationView() {
     const showSelection = main.hidden && !blindRefinement && selectedPairs.size > 0;
     const running = batches.some(batch => batch.active);
-    generation.hidden = !showSelection && !batches.length && !batchNotice;
+    generation.hidden = !main.hidden || (!showSelection && !running && !batchNotice);
     const slots = [...selectedPairs.values()].flat();
     const selectionKey = JSON.stringify([showSelection, slots, running, sendingBatch]);
     if (generationSelection.dataset.key !== selectionKey) {
@@ -301,23 +312,70 @@
         };
       }
     }
-    const summary = batchNotice || (batches.length ? batches.map(batch => {
+    const activeBatches = batches.filter(batch => batch.active);
+    batchHistory.hidden = !hasHistory;
+    if (batchHistory.open && !batchHistory.hidden) renderBatchHistory();
+    const summary = batchNotice || activeBatches.map(batch => {
       const {queued, running, saved, failed} = batch.counts;
       return "DT+ Cloud · cap " + batch.cap + " · " + queued + " queued, " + running + " running, " +
         saved + " saved, " + failed + " failed" + (batch.ready.length ? " · " + batch.ready.length + " ready to vote" : "");
-    }).join(" | ") : "");
+    }).join(" | ");
     if (generationSummary.textContent !== summary) generationSummary.textContent = summary;
-    const key = JSON.stringify([blindRefinement, batches]);
+    const key = JSON.stringify([blindRefinement, activeBatches, [...batchActions]]);
     if (key === batchDetailKey) return;
     batchDetailKey = key;
-    const expanded = new Set([...generationDetail.querySelectorAll("details[open]")].map(node => node.dataset.batch));
-    generationDetail.replaceChildren();
-    if (blindRefinement) return;
-    for (const batch of batches) {
-      const details = add(generationDetail, "details");
+    renderBatchList(generationDetail, activeBatches, {showImages: !blindRefinement});
+  }
+
+  function renderBatchHistory() {
+    const settled = batches.filter(batch => !batch.active);
+    const hiddenCount = settled.filter(batch => batch.dismissed).length;
+    const visible = settled.filter(batch => !batch.dismissed || showDismissed);
+    const key = JSON.stringify([historyLoaded, showDismissed, settled, [...batchActions]]);
+    if (historyKey === key) return;
+    historyKey = key;
+    historyDetail.querySelector(".history-controls")?.remove();
+    let list = historyDetail.querySelector(".history-batches");
+    if (!list) {
+      list = add(historyDetail, "div");
+      list.className = "history-batches";
+    }
+    const controls = add(historyDetail, "div");
+    controls.className = "history-controls choices";
+    historyDetail.prepend(controls);
+    if (hiddenCount) {
+      add(controls, "button", showDismissed ? "Hide dismissed batches" : "Show dismissed (" + hiddenCount + ")")
+        .onclick = () => { showDismissed = !showDismissed; renderBatchHistory(); };
+    }
+    renderBatchList(list, visible);
+    if (!visible.length) add(list, "p", historyLoaded ? "No visible completed batches." : "Reading batch history…");
+  }
+
+  function renderBatchList(host, visible, {showImages = true} = {}) {
+    const expanded = new Set([...host.querySelectorAll("details[open]")].map(node => node.dataset.batch));
+    host.replaceChildren();
+    for (const batch of visible) {
+      const row = add(host, "section");
+      if (batch.active && batch.can_cancel) {
+        const label = batch.cancel_pending ? "Cancellation requested" : "Cancel batch";
+        const cancel = add(row, "button", label);
+        cancel.disabled = batch.cancel_pending || batchActions.has(batch.id);
+        cancel.onclick = () => {
+          if (window.confirm("Cancel this batch? Saved images are kept. DT+ may still charge for work already sent.")) {
+            manageBatch(batch, "cancel");
+          }
+        };
+      } else if (!batch.active) {
+        const action = add(row, "button", batch.dismissed ? "Show in history" : "Dismiss");
+        action.disabled = batchActions.has(batch.id);
+        action.onclick = () => manageBatch(batch, batch.dismissed ? "restore" : "dismiss");
+      }
+      if (!showImages) continue;
+      const details = add(row, "details");
       details.dataset.batch = batch.id;
       details.open = expanded.has(batch.id);
-      add(details, "summary", "Batch " + batch.id.slice(0, 8) + " · image status");
+      const {saved, failed} = batch.counts;
+      add(details, "summary", "Batch " + batch.id.slice(0, 8) + " · " + saved + " saved · " + failed + " failed");
       if (batch.outcome) add(details, "p", batch.outcome);
       const list = add(details, "ul");
       for (const image of batch.slots) {
@@ -329,6 +387,29 @@
           showRefinementPair(pair);
         };
       }
+    }
+  }
+
+  async function manageBatch(batch, kind) {
+    if (batchActions.has(batch.id)) return;
+    batchActions.add(batch.id);
+    historyStatus.textContent = "";
+    generationView();
+    try {
+      await request(batchRoute, JSON.stringify({kind, batch: batch.id}));
+      if (kind === "cancel") {
+        batch.cancel_pending = true;
+        batchNotice = "Cancellation requested. Saved images are kept.";
+      } else {
+        batch.dismissed = kind === "dismiss";
+        historyStatus.textContent = batch.dismissed ? "Batch dismissed. Its images and records are kept." : "Batch visible in history.";
+      }
+    } catch (error) {
+      if (kind === "cancel") batchNotice = error.message;
+      else historyStatus.textContent = error.message;
+    } finally {
+      batchActions.delete(batch.id);
+      generationView();
     }
   }
 
@@ -381,8 +462,13 @@
 
   async function watchGeneration() {
     try {
-      ({batches} = await request(batchRoute));
-      if (batches.length && batchNotice.startsWith("Batch confirmed.")) batchNotice = "";
+      const includeHistory = batchHistory.open && !resultsPanel.hidden;
+      const data = await request(batchRoute + (includeHistory ? "?history=1" : ""));
+      batches = data.batches;
+      hasHistory = data.has_history;
+      historyLoaded = includeHistory;
+      if (batches.length && (batchNotice.startsWith("Batch confirmed.") ||
+          batchNotice.startsWith("Cancellation requested."))) batchNotice = "";
       if (restorePair && !busy) {
         const pair = batches.flatMap(batch => batch.slots).find(slot => slot.pair === restorePair);
         restorePair = null;

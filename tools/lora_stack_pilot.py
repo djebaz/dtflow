@@ -1571,9 +1571,56 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             outcome = "DTFlow could not finish dispatch. Check the state directory, credentials and DTFlow diagnostics."
         update(outcome=outcome)
 
+    def manage_batch(action):
+        from dtflow.persistence.queues import QueueError, post_control, read_queues
+
+        if set(action) != {"kind", "batch"}:
+            raise ValueError("Expected a refinement batch action.")
+        batch, kind = action["batch"], action["kind"]
+        if not isinstance(batch, str) or not re.fullmatch(r"[a-f0-9]{32}", batch):
+            raise ValueError("Invalid refinement batch.")
+        with closing(review_connection(review_path)) as db, db:
+            batch_table(db)
+            if not db.execute(
+                "SELECT 1 FROM refinement_batches WHERE session=? AND batch=?", (session, batch)
+            ).fetchone():
+                raise ValueError("This batch does not belong to the current review pass.")
+            try:
+                view = read_queues(state, batch)[0]
+            except QueueError:
+                view = {}
+            active = batch in workers and workers[batch].is_alive()
+            queue_active = view.get("status") == "queued" or (
+                active and view.get("status") in {"paused", "running"}
+            )
+            if kind == "cancel":
+                if not queue_active:
+                    raise ValueError("This batch is not running or queued.")
+                if "cancel" not in view.get("pending_controls", []):
+                    try:
+                        post_control(state, batch, "cancel")
+                    except QueueError as exc:
+                        raise ValueError("DTFlow could not cancel this batch. Check its current status.") from exc
+            else:
+                if active or queue_active:
+                    raise ValueError("Only completed or stopped batches can be dismissed.")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS refinement_dismissed_batches ("
+                    "session TEXT NOT NULL, batch TEXT NOT NULL, PRIMARY KEY(session, batch))"
+                )
+                if kind == "dismiss":
+                    db.execute("INSERT OR IGNORE INTO refinement_dismissed_batches VALUES (?, ?)", (session, batch))
+                else:
+                    db.execute(
+                        "DELETE FROM refinement_dismissed_batches WHERE session=? AND batch=?", (session, batch)
+                    )
+        return {"batch": batch}
+
     def batch_action(action):
         from dtflow.persistence.settings import load_dtplus_concurrency
 
+        if isinstance(action, dict) and action.get("kind") in ("cancel", "dismiss", "restore"):
+            return manage_batch(action)
         if not isinstance(action, dict) or set(action) != {"kind", "slots"}:
             raise ValueError("Expected only a refinement action and selected slots.")
         kind, slots = action["kind"], action["slots"]
@@ -1695,7 +1742,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         worker.start()
         return {"batch": batch}
 
-    def batch_progress():
+    def batch_progress(*, include_history=False):
         from dtflow.persistence.queues import QueueError, read_queues
 
         def verified(source, base, index, variant, records):
@@ -1720,7 +1767,17 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         with closing(review_connection(review_path, read_only=True)) as db, closing(attempts_connection()) as source:
             db.execute("BEGIN")
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_batches'").fetchone():
-                return {"batches": []}
+                return {"batches": [], "has_history": False}
+            dismissed = set()
+            if db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='refinement_dismissed_batches'"
+            ).fetchone():
+                dismissed = {
+                    batch for (batch,) in db.execute(
+                        "SELECT batch FROM refinement_dismissed_batches WHERE session=?", (session,)
+                    )
+                }
+            has_history = False
             plans = {
                 pair["pair"]: pair
                 for (raw,) in db.execute("SELECT data FROM refinement_threshold_pending WHERE session=?", (session,))
@@ -1736,12 +1793,22 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 entries = json.loads(data)
                 ready, checked, counts = {}, {}, dict.fromkeys(("queued", "running", "saved", "failed"), 0)
                 active = batch in workers and workers[batch].is_alive()
-                if position and not active and not any(entry["pair"] in plans for entry in entries):
+                has_pending_pair = any(entry["pair"] in plans for entry in entries)
+                if not include_history and position and not active and not has_pending_pair and outcome is not None:
+                    has_history = True
                     continue
                 try:
                     view = read_queues(state, batch)[0]
                 except QueueError:
                     view = {"items": []}
+                can_cancel = view.get("status") == "queued" or (
+                    active and view.get("status") in {"paused", "running"}
+                )
+                active = active or can_cancel
+                if not active:
+                    has_history = True
+                    if not include_history and position and not has_pending_pair:
+                        continue
                 items = {item["request_id"]: item for item in view["items"]}
                 by_item = {item["item_id"]: item for item in view["items"]}
                 stages, asset_failures = {}, {}
@@ -1813,11 +1880,14 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         "cap": cap,
                         "counts": counts,
                         "active": active,
+                        "can_cancel": can_cancel,
+                        "cancel_pending": "cancel" in view.get("pending_controls", []),
+                        "dismissed": batch in dismissed,
                         "ready": list(ready.values()),
                         "outcome": outcome,
                     }
                 )
-        return {"batches": batches}
+        return {"batches": batches, "has_history": has_history}
 
     def open_case(position):
         with closing(review_connection(review_path)) as db, db:
@@ -1950,12 +2020,12 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
                 else:
                     self.reply(200, **summary)
-            elif self.path == "/refinement-batches":
+            elif self.path in ("/refinement-batches", "/refinement-batches?history=1"):
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
                     return
                 try:
-                    self.reply(200, **batch_progress())
+                    self.reply(200, **batch_progress(include_history=self.path.endswith("?history=1")))
                 except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                     self.reply(500, error="Could not read the saved batch. No generation request was sent.")
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
