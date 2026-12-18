@@ -24,7 +24,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 - Discovery explores diverse LoRAs, companion stacks and image contexts before repeating a subject, using informative blind evidence to guide priorities. Ranking refreshes in the background after batches of five completed comparisons, preserving opened cases and the next five prepared slots. Previously opened comparisons retain their original comparison kind, shared stack and answers even if candidate selection changes. Seed, sampler and canvas dimensions no longer split comparable saved images in Discovery or fixed-stack Refine. Startup reuses ranking reasons and reports separate scan, case selection and queue preparation timings (#694).
 
-- In LoRA refinement, edit the first answer from the second question without changing the image order. Returning to Results scrolls to the LoRA card and highlights it in blue for five seconds.
+- Refine reviews up to ten saved images at different positive weights in a blind multi-select set. It asks only for missing grades, retains prior judgments and conflicts, and stops when useful saved evidence is exhausted. Further boundary generation is optional once a usable weight exists; useful missing positive weights can be generated together through the existing confirmed concurrent batch with a saved reference. Existing submitted comparisons and manual confirmations remain intact. Returning to Results highlights the reviewed card.
 
 - The LoRA pilot only proposes new refinement generations for weight gaps of at least 0.08. When eligible, adaptive proposals prefer 0.2 and 0.8 over 0.25 and 0.75. Closer comparisons still work with saved images.
 

@@ -28,6 +28,7 @@
   .answer-history { min-height: 2rem; display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .8rem; }
   .pending-answer { min-height: 1.25em; }
   .images { flex: 1 0 10rem; min-height: 10rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: .5rem; }
+  .images.refine-grid { grid-auto-flow: row; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-template-rows: none; grid-auto-rows: minmax(0, 1fr); overflow: auto; }
   .image { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
   .image.discovery-selected { outline: 2px solid ${color.focus}; outline-offset: -2px; background: ${color.selection}; }
   .image.discovery-selected:focus-visible { box-shadow: inset 0 0 0 4px ${color.selectionBorder}; }
@@ -149,6 +150,10 @@
   #refinement { flex: 1; min-height: 0; }
   #refinement:not(.case) { overflow: auto; display: grid; align-content: start; gap: .55rem; }
   #refinement .voting h3 { min-block-size: 2lh; }
+  #refinement .choices button[aria-pressed="true"] { background: ${color.selection}; border-color: ${color.focus}; }
+  @media (max-width: 48rem) {
+    .images.refine-grid { height: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(10rem, 27dvh); }
+  }
   #refinement-status { min-height: 1.25em; }
   .handoff-slot { background: ${color.surface}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; padding: 8px 12px; min-width: 0; }
   .handoff-slot > header { justify-content: flex-start; }
@@ -305,6 +310,7 @@
   };
   let voteFocus, voteScroll, resultsVersion = 0, followupVersion = 0, completedCases = [], caseLimit = 20;
   const refinementShortcuts = new Map();
+  let refinementKeys;
   let refinementSaving = false;
   function add(parent, tag, text) {
     const node = document.createElement(tag);
@@ -909,6 +915,7 @@
     refinementPanel.hidden = true;
     refinementPanel.replaceChildren();
     refinementShortcuts.clear();
+    refinementKeys = undefined;
     blindRefinement = false;
     observePair = undefined;
     rememberPair(null);
@@ -959,6 +966,7 @@
       refinementPanel.replaceChildren();
       refinementPanel.classList.toggle("case", voting);
       refinementShortcuts.clear();
+      refinementKeys = undefined;
       const header = add(refinementPanel, "header");
       const heading = add(header, "h2", "Refine weight · " + displayTarget(item.target));
       heading.id = "followup-heading";
@@ -991,7 +999,7 @@
           return;
         }
         heading = frame(false);
-        status = add(refinementPanel, "p", "Both judgments saved. Checking the other pairs in this batch…");
+        status = add(refinementPanel, "p", "Judgments saved. Checking the other comparisons in this batch…");
         return;
       }
       if (result.slots) {
@@ -1085,12 +1093,12 @@
             generationView();
           };
         }
-        if (commands.length === 2) {
+        if (commands.length > 1) {
           const details = add(refinementPanel, "details");
-          add(details, "summary", "Both commands");
+          add(details, "summary", "All commands");
           const fallback = add(details, "pre", block);
           fallback.className = "handoff-command";
-          copy(add(actions, "button"), block, "Copy both commands", fallback);
+          copy(add(actions, "button"), block, "Copy all commands", fallback);
         }
         if (commands.length) {
           add(refinementPanel, "p", "Run manually in PowerShell only if you intend to generate. One image per command; credits may be used.").className = "card-context";
@@ -1129,7 +1137,8 @@
         const buttons = [];
         const ready = () => loaded === result.images.length && !failed && !working && !retryPending;
         const sync = () => { for (const button of buttons) button.disabled = !ready(); };
-        addImageStrip(refinementPanel, result.images, () => {
+        let toggleImage;
+        const strip = addImageStrip(refinementPanel, result.images, () => {
           if (!active()) return;
           failed = true;
           status.textContent = "An image could not load. Return to Results and reopen refinement.";
@@ -1137,7 +1146,11 @@
         }, () => {
           loaded++;
           sync();
-        });
+        }, label => toggleImage?.(label));
+        if (result.multi) {
+          strip.classList.add("refine-grid");
+          strip.style.setProperty("--columns", String(Math.min(5, result.images.length)));
+        }
         const footer = add(refinementPanel, "footer");
         footer.className = "voting";
         const question = add(footer, "h3");
@@ -1149,7 +1162,67 @@
         previousPrompt.className = "card-context";
         buttons.push(editPrompt);
         comparison = {pair: result.pair, context, question, sync, editPrompt, previousPrompt, editing: false};
-        for (const [key, choice, label] of [
+        if (result.multi) {
+          const selected = new Set();
+          const imageButtons = [...strip.querySelectorAll("button.image")];
+          const toggles = new Map();
+          const selection = add(footer, "p");
+          selection.className = "card-context";
+          selection.setAttribute("role", "status");
+          function paintSelection() {
+            for (const image of imageButtons) {
+              const on = selected.has(image.dataset.label);
+              image.classList.toggle("discovery-selected", on);
+              image.setAttribute("aria-pressed", String(on));
+              toggles.get(image.dataset.label).setAttribute("aria-pressed", String(on));
+            }
+            selection.textContent = selected.size ? "Selected: " + [...selected].sort().join(", ") : "No images selected";
+          }
+          toggleImage = label => {
+            if (!ready() || comparison?.pair !== result.pair) return;
+            if (selected.has(label)) selected.delete(label); else selected.add(label);
+            paintSelection();
+          };
+          const submit = (choice, labels) => {
+            if (!ready() || comparison?.pair !== result.pair) return;
+            const {editing, criterion, promptRevision} = comparison;
+            act({kind: editing ? "revote_prompt" : "answer", pair: result.pair,
+              criterion: editing ? "prompt" : criterion, choice, selected: labels, prompt_revision: promptRevision}, sync);
+          };
+          for (const [i, image] of result.images.entries()) {
+            const button = add(options, "button", (i === 9 ? "0" : String(i + 1)) + " — " + image.label);
+            button.onclick = () => toggleImage(image.label);
+            toggles.set(image.label, button);
+            buttons.push(button);
+          }
+          const actions = add(footer, "div");
+          actions.className = "choices";
+          const confirm = add(actions, "button", "Save selection · Enter");
+          const none = add(actions, "button", "None pass · N");
+          const uncertain = add(actions, "button", "Cannot tell · U");
+          confirm.onclick = () => { if (selected.size) submit("set", [...selected].sort()); };
+          none.onclick = () => submit("set", []);
+          uncertain.onclick = () => submit("uncertain", []);
+          buttons.push(confirm, none, uncertain);
+          comparison.resetSelection = labels => {
+            selected.clear();
+            for (const label of labels) selected.add(label);
+            paintSelection();
+          };
+          refinementKeys = event => {
+            const digit = /^(?:Digit|Numpad)([0-9])$/.exec(event.code);
+            if (digit) {
+              const image = result.images[digit[1] === "0" ? 9 : Number(digit[1]) - 1];
+              if (image) toggleImage(image.label);
+              return true;
+            }
+            if (event.key === "Enter") { confirm.onclick(); return true; }
+            return false;
+          };
+          refinementShortcuts.set("N", none.onclick);
+          refinementShortcuts.set("U", uncertain.onclick);
+          paintSelection();
+        } else for (const [key, choice, label] of [
           ["A", "a", "A only"], ["B", "b", "B only"], ["T", "both", "Both"],
           ["N", "neither", "Neither"], ["U", "uncertain", "Cannot tell"],
         ]) {
@@ -1172,14 +1245,20 @@
       function paintQuestion() {
         const editing = comparison.editing;
         const prompt = editing || result.criterion === "prompt";
-        editPrompt.hidden = result.criterion !== "effect";
+        editPrompt.hidden = result.criterion !== "effect" || !result.questions?.includes("prompt");
         editPrompt.textContent = editing ? "Keep answer 1" : "Edit answer 1";
         previousPrompt.hidden = !editing;
         const labels = {a: "A only", b: "B only", both: "Both", neither: "Neither", uncertain: "Cannot tell"};
-        previousPrompt.textContent = editing ? "Current answer: " + labels[result.prompt_answer] : "";
-        status.textContent = (prompt ? "Question 1 of 2" : "Question 2 of 2") +
+        const currentAnswer = result.prompt_answer === "set"
+          ? (result.prompt_selected.length ? result.prompt_selected.join(", ") : "None pass")
+          : labels[result.prompt_answer];
+        previousPrompt.textContent = editing ? "Current answer: " + currentAnswer : "";
+        comparison.resetSelection?.(editing ? result.prompt_selected ?? [] : []);
+        const questions = result.questions ?? ["prompt", "effect"];
+        status.textContent = "Question " + (questions.indexOf(prompt ? "prompt" : "effect") + 1) + " of " + questions.length +
           (result.exploratory ? " · Exploratory: recorded controls differ; judgments do not count toward the Sweet spot."
-            : " · Controlled comparison · weights hidden");
+            : " · Controlled comparison · weights hidden") +
+          (result.multi ? " · Ctrl+click or 1–9, 0 to select; Enter saves. Plain click opens zoom. Only missing grades are recorded." : "");
         context.replaceChildren();
         context.scrollLeft = context.scrollTop = 0;
         if (prompt) {
@@ -1220,7 +1299,7 @@
         const result = await request("/refine", JSON.stringify({case_id: item.id, ...fields}));
         if (active()) {
           working = false;
-          if (fields.kind === "answer" && fields.criterion === "effect") savedRefinement = true;
+          if (fields.kind === "answer") savedRefinement = true;
           render(result);
         }
       } catch (error) {
@@ -1242,7 +1321,7 @@
       if (!active() || working || sendingBatch || batchIntent || document.querySelector("dialog[open]")) return;
       const owner = current.find(batch => batch.slots.some(slot => slot.pair === watchedPair));
       if (!owner) {
-        if (advanceBatch) back("Both refinement judgments saved.", savedRefinement);
+        if (advanceBatch) back("Refinement judgments saved.", savedRefinement);
         return;
       }
       rememberPair(watchedPair);
@@ -1262,7 +1341,7 @@
       const resumePair = first?.slot.can_retry && second?.slot.can_retry &&
         first.slot.resume_count === 2 && second.slot.resume_count === 2 && first.batch.id === second.batch.id;
       if (pairRetry) {
-        const regularPair = first?.slot.can_retry && second?.slot.can_retry &&
+        const regularPair = latestSlots.size === 2 && first?.slot.can_retry && second?.slot.can_retry &&
           !first.slot.resume_count && !second.slot.resume_count;
         pairRetry.hidden = !resumePair && !regularPair;
         pairRetry.disabled = running;
@@ -1322,7 +1401,7 @@
     scheduleBatchWatch();
     act(item.observe_pair ? {kind: "observe", pair: item.observe_pair}
       : item.check_pair ? {kind: "refresh", pair: item.check_pair}
-        : {kind: "open", expect_vote: item.action === "Vote on this pair"});
+        : {kind: "open", expect_vote: item.action === "Vote on saved images", explore: item.explore === true});
   }
 
   const thresholdLabels = {effect: "Useful target LoRA effect", prompt: "Good enough prompt match"};
@@ -1447,6 +1526,10 @@
       if (item.analysis_group === "vote") action.className = "primary-action";
       action.setAttribute("aria-label", item.action + ": " + name);
       action.onclick = () => openFollowup(item);
+    }
+    if (item.explore_boundary) {
+      const explore = add(header, "button", "Explore a boundary");
+      explore.onclick = () => openFollowup({...item, explore: true});
     }
     const body = add(card, "div");
     body.className = "card-body";
@@ -2027,7 +2110,7 @@
       return;
     }
     if ((!refining && main.hidden) || focused?.closest("[role='tablist']")) return;
-    if (!refining && discoveryKeys?.(event)) {
+    if ((refining ? refinementKeys : discoveryKeys)?.(event)) {
       event.preventDefault();
       return;
     }

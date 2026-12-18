@@ -1088,9 +1088,8 @@ def serve_gallery(
     choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
     grade_table = "refinement_thresholds"
     blockers = {}
-    no_pair = (
-        "No further comparison ready. Another saved neighboring weight or an accepted/rejected boundary is needed."
-    )
+    no_pair = "No untested positive weights remain in saved images."
+    max_refine_images = 10
 
     refinement_fine_enough = "Refinement is fine enough. New images require a weight difference of at least 0.08."
 
@@ -1102,8 +1101,15 @@ def serve_gallery(
         )
 
     def narrow_plan(plan):
-        left, right = plan["variants"]
-        return below_generation_gap(left["weight"], right["weight"])
+        slots = plan["variants"]
+        if len(slots) == 2:
+            return below_generation_gap(slots[0]["weight"], slots[1]["weight"])
+        return any(
+            below_generation_gap(slot["weight"], other["weight"])
+            for index, slot in enumerate(slots)
+            for other in slots[index + 1 :]
+            if slot["output"] is None or other["output"] is None
+        )
 
     def threshold_records(db):
         records = defaultdict(dict)
@@ -1140,9 +1146,13 @@ def serve_gallery(
         # Legacy single-question records remain evidence for that question only.
         return {record["criterion"]: {"choice": record["choice"], "exploratory": record.get("exploratory", False)}}
 
-    def pending_criterion(records, pair):
+    def pending_criterion(records, pair, plan=None):
         answers = judgments(records[pair]) if pair in records else {}
-        return next((criterion for criterion in criteria if criterion not in answers), None)
+        slots = plan.get("grade_slots") if plan else None
+        return next(
+            (criterion for criterion in criteria if criterion not in answers and (slots is None or slots[criterion])),
+            None,
+        )
 
     def evidence(records):
         grades = {}
@@ -1150,11 +1160,18 @@ def serve_gallery(
             for criterion, answer in judgments(record).items():
                 if answer.get("exploratory"):
                     continue
-                values = choices[answer["choice"]]
-                for i, weight in enumerate(record["weights"]):
-                    marks = grades.setdefault((criterion, weight), set())
-                    if values:
-                        marks.add(values[i])
+                if "graded" in answer:
+                    selected = set(answer.get("selected", []))
+                    for i in answer["graded"]:
+                        marks = grades.setdefault((criterion, record["weights"][i]), set())
+                        if answer["choice"] == "set":
+                            marks.add(chr(65 + i) in selected)
+                else:
+                    values = choices[answer["choice"]]
+                    for i, weight in enumerate(record["weights"]):
+                        marks = grades.setdefault((criterion, weight), set())
+                        if values:
+                            marks.add(values[i])
         return grades
 
     def status(grades, criterion, weight):
@@ -1308,13 +1325,17 @@ def serve_gallery(
 
     def readiness(identity, variants, records, plan):
         _, base, _, _, _, context = contexts[identity]
+        if obsolete_plan(plan, records):
+            plan = None
         if plan:
+            if not useful_plan(plan, records):
+                return {"notice": no_pair}
             if plan.get("ready"):
-                return {"action": "Vote on this pair"}
+                return {"action": "Vote on saved images"}
             if any(variant.get("request_id") for variant in plan["variants"]):
                 return {"action": "View batch progress"}
             if all(variant["weight"] in variants for variant in plan["variants"]):
-                return {"action": "Vote on this pair"}
+                return {"action": "Vote on saved images"}
             if narrow_plan(plan):
                 return {
                     "notice": refinement_fine_enough,
@@ -1332,14 +1353,21 @@ def serve_gallery(
             if any(variant.get("config") for variant in plan["variants"]):
                 return {"action": "View commands"}
             return {"action": "View missing images"}
-        if next_pair(variants, records):
-            return {"action": "Vote on this pair"}
-        weights, reason = missing_pair(variants, records)
+        if next_weights(variants, records):
+            return {"action": "Vote on saved images"}
+        weights, reason = missing_weights(variants, records)
         if weights is not None:
             if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
                 return {"notice": "Generation unavailable. This recorded engine has no verified CLI handoff."}
             return {"action": "View missing images"}
-        return {"notice": reason}
+        state = {"notice": reason}
+        if (
+            refine.ENGINES.get(base.settings["backend"], (None, None))[1] == "cloud"
+            and confirmed_weights(evidence(records), variants)
+            and missing_weights(variants, records, explore=True)[0] is not None
+        ):
+            state["explore_boundary"] = True
+        return state
 
     result_orders = ("priority", "alphabetical")
 
@@ -1365,13 +1393,15 @@ def serve_gallery(
         return {"order": order}
 
     def card_readiness(identity, variants, records, plan, card):
+        if obsolete_plan(plan, records):
+            plan = None
         state = readiness(identity, variants, records, plan)
         action = state.get("action")
-        if action == "Vote on this pair":
-            weights = [slot["weight"] for slot in plan["variants"]] if plan else next_pair(variants, records) or []
+        if action == "Vote on saved images":
+            weights = [slot["weight"] for slot in plan["variants"]] if plan else next_weights(variants, records) or []
             estimates = set(card["estimated_weights"])
             grades = evidence(records)
-            unresolved = {"untested", "uncertain"}
+            unresolved = {"untested"}
             positive = [weight for weight in weights if weight is not None and weight > 0]
             direct = [[status(grades, criterion, weight) for criterion in criteria] for weight in positive]
             if any(
@@ -1381,8 +1411,6 @@ def serve_gallery(
                 score, hint = 3, "Check an estimated Sweet Spot"
             elif any("accepted" in marks and any(mark in unresolved for mark in marks) for marks in direct):
                 score, hint = 2, "Complete a partially judged weight"
-            elif any("uncertain" in marks for marks in direct):
-                score, hint = 1, "Clarify an uncertain result"
             else:
                 score, hint = 0, "Compare saved images"
             return {**state, "analysis_group": "vote", "analysis_priority": score, "analysis_hint": hint}
@@ -1472,26 +1500,56 @@ def serve_gallery(
                 targets.append(card)
         return {**summary, "targets": targets, "order": order, "pass_id": session[:8], "fresh": fresh}
 
-    def next_pair(variants, records):
+    def untested_weight(grades, weight):
+        return (
+            weight is not None
+            and weight > 0
+            and any(status(grades, criterion, weight) == "untested" for criterion in criteria)
+        )
+
+    def confirmed_weights(grades, weights):
+        return sorted(
+            weight
+            for weight in weights
+            if weight is not None
+            and weight > 0
+            and all(status(grades, criterion, weight) == "accepted" for criterion in criteria)
+        )
+
+    def next_weights(variants, records):
+        """Review new positive weight grades, not combinations of output IDs."""
         grades = evidence(records)
-        covered = defaultdict(set)
-        for record in records.values():
-            covered[frozenset(record["outputs"])].update(judgments(record))
-        ordered = sorted(variants, key=lambda value: (value is not None, value))
-        proposals = []
-        for left, right in zip(ordered, ordered[1:], strict=False):
-            outputs = frozenset((variants[left].identity, variants[right].identity))
-            if all(criterion in covered[outputs] for criterion in criteria):
-                continue
-            # Prefer a pair that resolves more unanswered scale points. A new
-            # combination is still useful when both images have prior grades.
-            unresolved = sum(
-                status(grades, criterion, weight) in {"untested", "uncertain"}
-                for criterion in criteria
-                for weight in (left, right)
+        confirmed = confirmed_weights(grades, variants)
+        weights = sorted((weight for weight in variants if untested_weight(grades, weight)), reverse=not confirmed)[
+            :max_refine_images
+        ]
+        if len(weights) == 1:
+            # A settled reference is context only; it receives no new grade.
+            references = confirmed or sorted(
+                (weight for weight in variants if weight is not None and weight > 0 and weight not in weights),
+                reverse=True,
             )
-            proposals.append((unresolved, [left, right]))
-        return max(proposals, key=lambda proposal: proposal[0])[1] if proposals else None
+            if references:
+                weights.append(references[0])
+            elif None in variants:
+                weights.append(None)
+            elif 0 in variants:
+                weights.append(0)
+        return weights or None
+
+    def useful_plan(plan, records):
+        grades = evidence(records)
+        return plan["pair"] in records or any(untested_weight(grades, slot["weight"]) for slot in plan["variants"])
+
+    def obsolete_plan(plan, records):
+        # Never discard a saved answer, dispatched request or prepared manual command.
+        return (
+            plan is not None
+            and "grade_slots" not in plan
+            and plan["pair"] not in records
+            and not any(slot.get("request_id") or slot.get("config") for slot in plan["variants"])
+            and (not plan.get("ready") or not useful_plan(plan, records))
+        )
 
     def comparable_settings(output):
         # Older text-to-image records omit these optional fields. The CLI
@@ -1626,63 +1684,64 @@ def serve_gallery(
                 report.update(state="Waiting", message="No matching CLI attempt yet.")
         return exploratory
 
-    def missing_pair(variants, records):
-        too_close = False
-
-        def wide_enough(left, right):
-            nonlocal too_close
-            if below_generation_gap(left, right):
-                too_close = True
-                return False
-            return True
-
-        def preferred_weight(midpoint, low, high, reference, tested):
-            preferred = PREFERRED_REFINEMENT_MIDPOINTS.get(midpoint)
-            # Favor the ramp weights without leaving the bracket or losing a viable comparison.
-            if (
-                preferred is not None
-                and low < preferred < high
-                and preferred not in tested
-                and preferred not in variants
-                and not below_generation_gap(reference, preferred)
-            ):
-                return preferred
-            return midpoint
-
+    def missing_weights(variants, records, *, explore=False):
+        """Plan useful missing positive weights together, with a saved reference."""
         grades = evidence(records)
-        attempted = {
-            (criterion, weight)
-            for record in records.values()
-            for criterion in judgments(record)
-            for weight in record["weights"]
-        }
         positive = sorted(weight for weight in variants if weight is not None and weight > 0)
-        for criterion in criteria:
-            numeric = positive if criterion == "effect" else sorted(weight for weight in variants if weight is not None)
-            for left, right in zip(numeric, numeric[1:], strict=False):
-                if {status(grades, criterion, left), status(grades, criterion, right)} != {"accepted", "rejected"}:
-                    continue
-                tested = {weight for key, weight in attempted if key == criterion}
-                candidate = refine.intermediate(left, right, {}, tested)
-                if candidate:
-                    weight = preferred_weight(candidate[0], left, right, left, tested)
-                    if wide_enough(left, weight):
-                        return [left, weight], "Test the gap between an accepted and a rejected weight."
-        if len(positive) == 1 and None in variants:
-            high = positive[0]
-            tested = {weight for _, weight in attempted}
-            candidate = refine.intermediate(0, high, {}, tested)
+        confirmed = confirmed_weights(grades, positive)
+        rejected = {
+            weight
+            for weight in positive
+            if any(status(grades, criterion, weight) == "rejected" for criterion in criteria)
+        }
+        if confirmed and not explore:
+            return None, no_pair
+        brackets = []
+        if confirmed:
+            for left, right in zip(positive, positive[1:], strict=False):
+                if left in rejected and right in confirmed:
+                    brackets.append((left, right, right))
+                elif left in confirmed and right in rejected:
+                    brackets.append((left, right, left))
+        elif len(positive) == 1 and positive[0] in rejected:
+            brackets.append((0, positive[0], positive[0]))
+        if not brackets:
+            return None, no_pair
+
+        tested = set(variants) | {weight for _, weight in grades}
+        missing = []
+        reference = brackets[0][2]
+        for low, high, anchor in brackets:
+            candidate = refine.intermediate(low, high, {}, tested | set(missing))
+            preferred = [
+                weight
+                for weight in REFINEMENT_GRID
+                if low < weight < high and weight not in tested
+            ]
             if candidate:
-                mid = preferred_weight(candidate[0], 0, high, 0, tested)
-                if ("prompt", 0) not in attempted and 0 not in variants and wide_enough(0, mid):
-                    return (
-                        [0, mid],
-                        "Compare explicit zero with a lighter weight; removal is a separate control.",
-                    )
-                mid = preferred_weight(candidate[0], 0, high, high, tested)
-                if ("effect", mid) not in attempted and wide_enough(high, mid):
-                    return [high, mid], "Compare the saved positive weight with a lighter target effect."
-        return None, refinement_fine_enough if too_close else no_pair
+                weight = candidate[0]
+                preferred.append(PREFERRED_REFINEMENT_MIDPOINTS.get(weight, weight))
+            for weight in preferred:
+                if (
+                    len(missing) >= max_refine_images - 1
+                    or weight <= 0
+                    or not low < weight < high
+                    or weight in tested
+                    or weight in missing
+                    or below_generation_gap(anchor, weight)
+                    or below_generation_gap(reference, weight)
+                    or any(below_generation_gap(other, weight) for other in missing)
+                ):
+                    continue
+                missing.append(weight)
+        if missing:
+            reason = (
+                "Explore the boundaries of usable weights."
+                if confirmed
+                else "Check lighter weights for a usable result."
+            )
+            return [reference, *missing], reason
+        return None, refinement_fine_enough
 
     def threshold_action(action):
         if not isinstance(action, dict):
@@ -1717,6 +1776,12 @@ def serve_gallery(
                     "ON CONFLICT(session, context) DO UPDATE SET data=excluded.data",
                     (session, context, canonical(value)),
                 )
+
+            if kind == "open" and obsolete_plan(plan, records):
+                db.execute(
+                    "DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+                )
+                plan = None
 
             slot_status = []
 
@@ -1771,20 +1836,41 @@ def serve_gallery(
                 criterion, choice = action.get("criterion"), action.get("choice")
                 previous = judgments(records[pair]) if pair in records else {}
                 prompt_revision = records.get(pair, {}).get("prompt_revision", 0)
-                if kind in ("answer", "revote_prompt") and (
-                    criterion not in criteria or not isinstance(choice, str) or choice not in choices
-                ):
-                    raise ValueError("Invalid refinement judgment.")
+                multi = (
+                    plan is not None and plan["pair"] == pair and "grade_slots" in plan
+                ) or any("graded" in answer for answer in previous.values())
+                selected = action.get("selected", [])
+                if kind in ("answer", "revote_prompt"):
+                    if criterion not in criteria or not isinstance(choice, str):
+                        raise ValueError("Invalid refinement judgment.")
+                    if multi:
+                        count = len(records[pair]["weights"]) if pair in records else len(plan["variants"])
+                        labels = {chr(65 + i) for i in range(count)}
+                        if (
+                            choice not in ("set", "uncertain")
+                            or not isinstance(selected, list)
+                            or any(not isinstance(label, str) or label not in labels for label in selected)
+                            or len(selected) != len(set(selected))
+                            or (choice == "uncertain" and selected)
+                        ):
+                            raise ValueError("Invalid refinement selection.")
+                        selected = sorted(selected)
+                    elif choice not in choices:
+                        raise ValueError("Invalid refinement judgment.")
+
+                def same_answer(answer):
+                    return answer["choice"] == choice and (not multi or answer.get("selected", []) == selected)
+
                 if kind == "answer" and criterion in previous:
-                    if previous[criterion]["choice"] != choice:
+                    if not same_answer(previous[criterion]):
                         raise ValueError("This question already has a different judgment.")
                 elif not plan or pair != plan["pair"]:
                     raise ValueError("This comparison changed. Reopen refinement from Results.")
                 elif kind in ("answer", "revote_prompt"):
-                    pending = pending_criterion(records, pair)
+                    pending = pending_criterion(records, pair, plan)
                     editing = kind == "revote_prompt"
                     if editing:
-                        if criterion != "prompt" or pending != "effect":
+                        if criterion != "prompt" or pending != "effect" or "prompt" not in previous:
                             raise ValueError("The prompt answer can only change before the target-effect answer.")
                     elif criterion != pending:
                         raise ValueError("Answer the prompt question before judging the target effect.")
@@ -1794,22 +1880,27 @@ def serve_gallery(
                         if type(expected) is not int:
                             raise ValueError("Invalid prompt revision.")
                         duplicate_edit = (
-                            editing and expected + 1 == prompt_revision and previous["prompt"]["choice"] == choice
+                            editing and expected + 1 == prompt_revision and same_answer(previous["prompt"])
                         )
                         if expected != prompt_revision and not duplicate_edit:
                             raise ValueError("The prompt answer changed. Reopen refinement before voting.")
                         revision_increment = int(editing and not duplicate_edit)
                     located = locate(plan, frozen=True)
                     if not plan.get("ready") or not all(located):
-                        raise ValueError("Both original comparison images must still be available.")
+                        raise ValueError("All original comparison images must still be available.")
                     outputs = [found[0].identity for found in located]
                     if previous and records[pair]["outputs"] != outputs:
-                        raise ValueError("The original A/B images are no longer available.")
+                        raise ValueError("The original comparison images are no longer available.")
+                    answer = {"choice": choice, "exploratory": any(found[1] for found in located)}
+                    answers = {**previous, criterion: answer}
+                    if multi:
+                        answer.update(selected=selected, graded=plan["grade_slots"][criterion])
+                        # Empty criteria need no user vote; keep both keys for legacy completion readers.
+                        for question in criteria:
+                            if not plan["grade_slots"][question]:
+                                answers.setdefault(question, {"choice": "set", "selected": [], "graded": []})
                     record = {
-                        "answers": {
-                            **previous,
-                            criterion: {"choice": choice, "exploratory": any(found[1] for found in located)},
-                        },
+                        "answers": answers,
                         "prompt_revision": prompt_revision + revision_increment,
                         "weights": [variant["weight"] for variant in plan["variants"]],
                         "outputs": outputs,
@@ -1850,20 +1941,32 @@ def serve_gallery(
             )
             if batch_completed:
                 card.update(card_readiness(identity, variants, records, None, card))
-                return {"card": card, "completed": True, "reason": "Both refinement judgments saved."}
+                return {"card": card, "completed": True, "reason": "Refinement judgments saved."}
             if plan is None:
-                weights = next_pair(variants, records)
-                reason = "Compare neighboring saved weights."
+                weights = next_weights(variants, records)
+                reason = "Review untested positive weights from saved images."
                 if weights is None:
-                    weights, reason = missing_pair(variants, records)
+                    weights, reason = missing_weights(
+                        variants, records, explore=kind == "open" and action.get("explore") is True
+                    )
                     if weights is None:
-                        return {"card": {**card, "notice": reason, "analysis_group": "complete"}, "reason": reason}
+                        card.update(card_readiness(identity, variants, records, None, card))
+                        return {"card": card, "reason": reason}
                 pair = uuid.uuid4().hex
                 random.SystemRandom().shuffle(weights)
+                grades = evidence(records)
                 plan = {
                     "pair": pair,
                     "anchor": identity,
                     "reason": reason,
+                    "grade_slots": {
+                        criterion: [
+                            i
+                            for i, weight in enumerate(weights)
+                            if weight is not None and weight > 0 and status(grades, criterion, weight) == "untested"
+                        ]
+                        for criterion in criteria
+                    },
                     "variants": [
                         {"weight": weight, "output": variants[weight].identity if weight in variants else None}
                         for weight in weights
@@ -1976,21 +2079,26 @@ def serve_gallery(
                     "pending": plan["pair"],
                     "slots": slot_status,
                     "start_ready": True,
-                    "reason": "Both saved images are linked to this comparison.",
+                    "reason": "All saved images are linked to this comparison.",
                 }
             previews = []
-            for label, found in zip("AB", located, strict=True):
+            for i, found in enumerate(located):
+                label = chr(65 + i)
                 url = f"/refinement-images/{plan['pair']}/{label}.png"
                 images[url] = found[0].image
                 previews.append({"label": label, "url": url})
+            saved_answers = judgments(records[plan["pair"]]) if plan["pair"] in records else {}
+            prompt_answer = saved_answers.get("prompt", {})
+            questions = [criterion for criterion in criteria if plan.get("grade_slots", {}).get(criterion, True)]
             return {
                 "card": card,
                 "pair": plan["pair"],
-                "criterion": pending_criterion(records, plan["pair"]),
+                "multi": "grade_slots" in plan,
+                "questions": questions,
+                "criterion": pending_criterion(records, plan["pair"], plan),
                 "prompt_revision": records.get(plan["pair"], {}).get("prompt_revision", 0),
-                "prompt_answer": judgments(records[plan["pair"]]).get("prompt", {}).get("choice")
-                if plan["pair"] in records
-                else None,
+                "prompt_answer": prompt_answer.get("choice"),
+                "prompt_selected": prompt_answer.get("selected", []),
                 "images": previews,
                 "exploratory": any(found[1] for found in located),
                 "prompt": base.settings["request"]["prompt"],
@@ -2372,7 +2480,7 @@ def serve_gallery(
                     not isinstance(pair, str)
                     or not re.fullmatch(r"[a-f0-9]{32}", pair)
                     or type(slot) is not int
-                    or slot not in (0, 1)
+                    or not 0 <= slot < max_refine_images
                 ):
                     raise ValueError("Invalid refinement slot.")
             selection = canonical(("retry", retry, pair, slot) if retry_slot else ("retry", retry))
@@ -2409,7 +2517,7 @@ def serve_gallery(
                     or not isinstance(pair, str)
                     or not re.fullmatch(r"[a-f0-9]{32}", pair)
                     or type(slot) is not int
-                    or slot not in (0, 1)
+                    or not 0 <= slot < max_refine_images
                 ):
                     raise ValueError("Invalid refinement slot.")
                 key = (pair, slot)
@@ -2488,7 +2596,13 @@ def serve_gallery(
                     ).fetchone()
                     plans[context] = json.loads(row[0]) if row else None
                 plan = plans[context]
-                if not plan or plan["pair"] != pair or plan["anchor"] != identity or plan.get("ready"):
+                if (
+                    not plan
+                    or plan["pair"] != pair
+                    or plan["anchor"] != identity
+                    or plan.get("ready")
+                    or slot >= len(plan["variants"])
+                ):
                     raise ValueError("A selected comparison changed. Reopen it before confirming.")
                 if not retry_sources and narrow_plan(plan):
                     raise ValueError(refinement_fine_enough)
@@ -2679,7 +2793,7 @@ def serve_gallery(
                         checked[pair] = [
                             verified(source, base, index, variant, records[context]) for variant in plan["variants"]
                         ]
-                        if all(checked[pair]):
+                        if all(checked[pair]) and useful_plan(plan, records[context]):
                             ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     grid = entry.get("grid")
                     grid_saved = (
