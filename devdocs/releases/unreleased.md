@@ -6,7 +6,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- The private [LoRA stack pilot](../../tools/lora-stack-pilot.md#results) shows overlapping prompt-match and target-effect bands. Soft discovery halos suggest weights worth a closer look; blind two-question refinement confirms which tested weights pass both criteria in the same context. When a comparison needs images, eligible requests offer manual generation commands and can link the saved results back to that pair (#687).
+- The private [LoRA stack pilot](../../tools/lora-stack-pilot.md#results) shows overlapping prompt-match and target-effect bands. Soft discovery halos suggest weights worth a closer look; blind two-question refinement confirms which tested weights pass both criteria in the same context (#687). Generate missing images in a confirmed DT+ batch, see which images were saved or failed, and vote as soon as the pair is ready. Copyable commands remain available as a fallback.
 
 - Browse Civitai cards offer read-only LoRA Details before and after download. Example thumbnails sit beside their own prompts and settings, with expandable prompt previews and full settings values on hover, and photos without settings share a compact grid. Details can fill in missing settings from Civitai when you open it or switch versions, without downloading the LoRA or changing your download selection (#677, iteration 2).
 

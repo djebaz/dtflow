@@ -79,12 +79,14 @@ class QueueDispatcher:
         on_event: Callable[[str, BackendEvent], None] | None = None,
         trigger_prefix: Callable[[], bool] | None = None,
         manual: bool = False,
+        retry_failures: bool = True,
         on_result: Callable[[str, ResolvedGenerationRequest, Any, BaseException | None], None] | None = None,
     ):
         self.store, self.service, self.poll, self.on_settle, self.on_event = store, service, poll, on_settle, on_event
         # A single Generate click (#558): outputs keep Generate's own layout, a wait for a slot is announced, and the
         # item's saved result or failure goes to ``on_result(item_id, request, saved, failure)`` for Generate to present.
         self.manual, self.on_result = manual, on_result
+        self.retry_failures = retry_failures
         if service.admission is None:
             # A caller with no shared owner (tests, direct use) gets a private pool sized to its own backend.
             owner = ProviderAdmission()
@@ -589,6 +591,8 @@ class QueueDispatcher:
                         await self._note_lora_outcome(queue_id, request, None)
                         break
                     except BackendError as exc:
+                        if not self.retry_failures:
+                            raise
                         repaired = await self._try_asset_recovery(queue_id, item_id, request, exc.failure)
                         limit = auto_retry_limit(request, exc.failure)
                         # Retry a repaired request only when the provider definitely did not receive it.

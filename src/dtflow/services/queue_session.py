@@ -166,6 +166,7 @@ async def create_script_queue(
 # Generation queues keep no maximum of their own (#492): DT+ queues run as wide as the Connection page DT+ default,
 # local and fake queues as wide as the adapter allows. The stored column is only the widest value.
 STORED_CAP = MAX_QUEUE_CONCURRENCY
+REFINEMENT_ORIGIN = "pilot-refinement"
 
 
 OVERLAP_POLL = 0.5  # seconds between looks for a free slot at a queue boundary
@@ -552,6 +553,7 @@ async def dispatch_queue(
     auto_play: bool = True,
     preview_gate: PreviewGate | None = None,
     owner_auth: OwnerCloudAuth | None = None,
+    on_capacity: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Make this process the dispatch owner and run the queue until it finishes or is cancelled, then auto-play.
 
@@ -599,6 +601,7 @@ async def dispatch_queue(
                 manual_sink=manual,
                 preview_gate=preview_gate,
                 owner_auth=owner_auth,
+                on_capacity=on_capacity,
             )
         )
         if manual is not None:
@@ -756,6 +759,7 @@ async def _dispatch_one(
     manual_sink=None,
     preview_gate=None,
     owner_auth=None,
+    on_capacity=None,
 ) -> dict[str, Any]:
     """One queue on the open owner: its own recorded backend session, closed before the next queue starts."""
     backend = None
@@ -773,10 +777,14 @@ async def _dispatch_one(
         if manual and admission is not None:
             rank = admission.next_rank(PRIORITY_MANUAL)
         recorded = queue["backend"]
+        refinement = queue.get("origin") == REFINEMENT_ORIGIN
+        concurrency = load_dtplus_concurrency(state) if recorded["name"] == "cloud" else 4
+        if refinement:
+            concurrency = min(concurrency, recorded["concurrency"])
         selection = BackendSelection(
             recorded["name"],
             recorded.get("endpoint"),
-            load_dtplus_concurrency(state) if recorded["name"] == "cloud" else 4,
+            concurrency,
             recorded.get("scenario", "success"),
             recorded.get("delay", 0.0),
             recorded.get("previews", False),
@@ -830,6 +838,8 @@ async def _dispatch_one(
         )
         async with asyncio.timeout(policy.connect):
             await backend.open()
+        if on_capacity is not None:
+            on_capacity(min(queue["cap"], backend.capabilities.max_concurrency))
         key = backend_key(recorded)
         recorded_backend_id = backend.capabilities.backend_id
         service = GenerationService(
@@ -837,7 +847,7 @@ async def _dispatch_one(
             store,
             out or state / "outputs",
             timeouts=policy,
-            assets=session.asset_validator(backend, state),
+            assets=session.asset_validator(backend, None if refinement else state),
             input_state=state if permits or has_pose else None,
             preview_images=previews,
             admission=(
@@ -901,7 +911,10 @@ async def _dispatch_one(
             service,
             on_settle=on_settle,
             on_event=on_event,
-            trigger_prefix=lambda: trigger_prefix_enabled(state, "generate" if manual else "queues"),
+            trigger_prefix=None
+            if refinement
+            else lambda: trigger_prefix_enabled(state, "generate" if manual else "queues"),
+            retry_failures=not refinement,
             manual=manual,
             on_result=(
                 (

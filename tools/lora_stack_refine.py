@@ -10,6 +10,7 @@ import sqlite3
 
 
 PREFIX = "dtflow-pilot-refine-"
+QUEUE_SOURCE = "pilot-refinement"
 QUESTIONS = ("prompt_fidelity", "target_effect")
 NON_IMAGE = {"tie", "cannot_tell", "skip"}
 ENGINES = {"drawthings-cloud": ("DT+ Cloud", "cloud"), "drawthings-grpc": ("Draw Things Local", "local")}
@@ -145,7 +146,7 @@ def next_plan(case, catalog, test):
     return [dict(high), dict(low), {"weight": weight, "output": row.identity if row else None}], None
 
 
-def config_command(raw, target, weight, backend, state, path):
+def validated_config(raw, target, weight, backend, state, name):
     """Fail closed if the ordinary CLI config cannot round-trip the saved controls."""
     try:
         from dtflow.core.request_records import request_from_record
@@ -176,7 +177,7 @@ def config_command(raw, target, weight, backend, state, path):
         loras=tuple(replace(item, weight=weight) if item.identifier == target else item for item in original.loras),
     )
     document = export_config(proposed)
-    replay = resolve_request(parse_document(document), {})
+    replay = resolve_request(parse_document(document), {}, config_name=name)
     restored = replace(
         replay,
         request_id=proposed.request_id,
@@ -189,10 +190,20 @@ def config_command(raw, target, weight, backend, state, path):
         ]
         raise ValueError("The CLI configuration cannot preserve: " + ", ".join(changed) + ".")
     check_cloud_bindings(state, original.prepared_assets)
+    request = replace(
+        replay,
+        prepared_assets=proposed.prepared_assets,
+        resolution_evidence=(*replay.resolution_evidence, ("source", QUEUE_SOURCE)),
+    )
+    return (json.dumps(document, indent=2, allow_nan=False) + "\n").encode("utf-8"), request, assets
+
+
+def config_command(raw, target, weight, backend, state, path):
+    content, _, assets = validated_config(raw, target, weight, backend, state, path.name)
 
     def quote(value):
         return "'" + str(value).replace("'", "''") + "'"
 
-    command = f"uv run dtflow generate --backend {selector} --state {quote(state)} --config {quote(path)}"
+    command = f"uv run dtflow generate --backend cloud --state {quote(state)} --config {quote(path)}"
     command += "".join(f" --asset {quote(receipt)}" for receipt in dict.fromkeys(assets.values()))
-    return (json.dumps(document, indent=2, allow_nan=False) + "\n").encode("utf-8"), command
+    return content, command

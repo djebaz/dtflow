@@ -1,9 +1,10 @@
 """Build a local blind-review gallery from committed DTFlow image sidecars."""
 
 import argparse
+import asyncio
 from collections import Counter, defaultdict
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,7 +19,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
-from threading import Thread
+from threading import Lock, Thread
 import time
 import uuid
 import webbrowser
@@ -979,6 +980,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         if plan:
             if plan.get("ready"):
                 return {"action": "Vote on this pair"}
+            if any(variant.get("request_id") for variant in plan["variants"]):
+                return {"action": "View batch progress"}
             if blocker := blockers.get(context):
                 if blocker["recoverable"]:
                     return {
@@ -1089,7 +1092,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 request.pop(field, None)
         return {**output.settings, "request": request}
 
-    def linked_output(attempt, base, index, weight):
+    def linked_output(attempt, base, index, variant):
         paths = json.loads(attempt[3])
         if not isinstance(paths, list) or len(paths) != 2:
             raise ValueError("The attempt did not record one image and one sidecar.")
@@ -1102,8 +1105,12 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         if sidecar.suffix.lower() != ".json" or not sidecar.is_file():
             raise ValueError("The recorded JSON sidecar is missing or is not a regular file.")
         request = json.loads(attempt[2])
-        if dict(request.get("resolution_evidence", [])).get("source") != "cli":
-            raise ValueError("The attempt does not record a CLI submission.")
+        expected_source = refine.QUEUE_SOURCE if variant.get("request_id") else "cli"
+        if dict(request.get("resolution_evidence", [])).get("source") != expected_source:
+            raise ValueError("The attempt does not record the expected refinement submission.")
+        receipt_digest = hashlib.sha256(canonical(request.get("prepared_assets")).encode("utf-8")).hexdigest()
+        if expected_source == refine.QUEUE_SOURCE and receipt_digest != variant["receipt_digest"]:
+            raise ValueError("The saved attempt does not use the original LoRA receipts.")
         with image.open("rb") as stream:
             if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                 raise ValueError("The recorded image is not a PNG.")
@@ -1111,7 +1118,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             row, _ = read_output(attempt[0], attempt[1], request, image, sidecar)
         except (KeyError, OSError, TypeError, ValueError, OverflowError):
             raise ValueError("The sidecar does not validate against the saved attempt and final image.") from None
-        expected = base.stack[:index] + (replace(base.stack[index], weight=weight),) + base.stack[index + 1 :]
+        expected = (
+            base.stack[:index] + (replace(base.stack[index], weight=variant["weight"]),) + base.stack[index + 1 :]
+        )
         wanted = [(item.name, item.digest, item.weight) for item in expected]
         actual = [(item.name, item.digest, item.weight) for item in row.stack]
         if actual != wanted:
@@ -1145,12 +1154,18 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         output = variant.get("output")
         attempts = source.execute(
             """SELECT attempt_id, backend_id, request_json, artifacts_json, state FROM attempts
-            WHERE (? IS NULL OR attempt_id=?) AND EXISTS (
+            WHERE (? IS NULL OR attempt_id=?) AND (? IS NULL OR request_id=?) AND EXISTS (
                 SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
                 WHERE json_extract(evidence.value, '$[0]')='config_file'
                 AND json_extract(evidence.value, '$[1]')=?
             ) ORDER BY attempt_id""",
-            (output and output.rsplit(":", 1)[0], output and output.rsplit(":", 1)[0], name),
+            (
+                output and output.rsplit(":", 1)[0],
+                output and output.rsplit(":", 1)[0],
+                variant.get("request_id"),
+                variant.get("request_id"),
+                name,
+            ),
         )
         exploratory = None
         failed = unfinished = save_failed = unknown = False
@@ -1163,12 +1178,15 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 unfinished |= attempt[4] in {"queued", "running", "pending"}
                 continue
             try:
-                match = linked_output(attempt, base, index, variant["weight"])
+                match = linked_output(attempt, base, index, variant)
             except (KeyError, OSError, TypeError, ValueError) as exc:
                 rejected = str(exc) if type(exc) is ValueError else "The recorded artifacts could not be read."
                 continue
             if not match[1]:
                 return match
+            if variant.get("request_id"):
+                rejected = "Effective settings differ in " + ", ".join(match[2]) + "."
+                continue
             exploratory = exploratory or match
         if report is not None and exploratory is None:
             if rejected:
@@ -1227,7 +1245,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         if (
             not isinstance(identity, str)
             or identity not in contexts
-            or kind not in ("open", "refresh", "prepare", "start", "answer")
+            or kind not in ("open", "refresh", "prepare", "start", "answer", "observe")
         ):
             raise ValueError("Open the refinement from its Results card.")
         target, base, index, _, stack, context = contexts[identity]
@@ -1267,9 +1285,9 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             def locate(plan, *, frozen=False):
                 located = []
                 slot_status.clear()
-                for variant in plan["variants"]:
+                for slot, variant in enumerate(plan["variants"]):
                     output, weight = variant["output"], variant["weight"]
-                    report = {"weight": weight, "state": "Waiting", "message": "Matching image needed."}
+                    report = {"slot": slot, "weight": weight, "state": "Waiting", "message": "Matching image needed."}
                     saved = available.get(output) or by_output.get(output)
                     if variant.get("config"):
                         found = reconcile(source, base, index, variant, variant["config"], report)
@@ -1297,7 +1315,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     located.append(found)
                 return located
 
-            if kind in ("refresh", "prepare", "start", "answer"):
+            batch_completed = False
+            if kind in ("refresh", "prepare", "start", "answer", "observe"):
                 pair = action.get("pair")
                 if not isinstance(pair, str):
                     raise ValueError("Invalid refinement identity.")
@@ -1345,6 +1364,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                             variants[variant["weight"]] = found[0]
                             available[found[0].identity] = found[0]
                     if pending_criterion(records, pair) is None:
+                        batch_completed = any(variant.get("request_id") for variant in plan["variants"])
                         db.execute(
                             "DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
                         )
@@ -1353,6 +1373,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             signals = discovery_signals(db)
             support = estimate_support(signals, all_records)
             card = projection(identity, records, variants, signals.get(context, {}), support.get(target, {}))
+            if batch_completed:
+                return {"card": card, "completed": True, "reason": "Both refinement judgments saved."}
             if plan is None:
                 weights = next_pair(variants, records)
                 reason = "Compare neighboring saved weights."
@@ -1381,12 +1403,15 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     "SELECT request_json FROM attempts WHERE attempt_id=?", (base.identity.rsplit(":", 1)[0],)
                 ).fetchone()
                 pending_configs = []
+                generatable = []
                 for slot, (variant, found) in enumerate(zip(plan["variants"], located, strict=True)):
                     if found:
                         continue
                     weight = variant["weight"]
                     reference = variant["output"] is not None
                     missing.append({"weight": weight, "reference": reference})
+                    if variant.get("request_id"):
+                        continue
                     if reference:
                         blocked = "Restore the original saved reference, then use Check for saved images."
                         continue
@@ -1407,6 +1432,10 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                             commands.append({"weight": weight, "command": command})
                         else:
                             pending_configs.append((variant, path, content, command))
+                        if slot_status[slot]["state"] == "Waiting" and (
+                            not variant.get("config") or slot_status[slot]["message"] == "No matching CLI attempt yet."
+                        ):
+                            generatable.append(slot)
                     except (OSError, ValueError) as exc:
                         blocked = blocked or str(exc)
                 if kind == "prepare" and not blocked and pending_configs:
@@ -1438,6 +1467,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     "commands": commands if not blocked else [],
                     "prepare_count": len(pending_configs) if not blocked else 0,
                     "engine": refine.engine_name(base.settings["backend"]),
+                    "generation_case": plan["anchor"],
+                    "generate_slots": generatable if not blocked else [],
                 }
 
             was_ready = plan.get("ready", False)
@@ -1449,6 +1480,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 kind in ("open", "answer")
                 and not was_ready
                 and any(variant.get("config") for variant in plan["variants"])
+                and not (kind == "open" and any(variant.get("request_id") for variant in plan["variants"]))
             ):
                 return {
                     "card": card,
@@ -1471,6 +1503,266 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 "prompt": base.settings["request"]["prompt"],
                 "companions": [item.name for item in stack if item.weight != 0],
             }
+
+    workers = {}
+    quotes = {}
+    launch_lock = Lock()
+
+    def batch_table(db):
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS refinement_batches (session TEXT NOT NULL, "
+            "batch TEXT PRIMARY KEY, selection TEXT NOT NULL, slots TEXT NOT NULL, "
+            "cap INTEGER NOT NULL, outcome TEXT)"
+        )
+
+    def run_batch(batch, cap, requests):
+        from dtflow.core.models import BackendError
+        from dtflow.persistence.store import StateBusyError
+        from dtflow.services.queue_session import REFINEMENT_ORIGIN, create_queue, dispatch_queue
+
+        def update(*, actual=None, outcome=None):
+            with closing(review_connection(review_path)) as db, db:
+                db.execute(
+                    "UPDATE refinement_batches SET cap=coalesce(?, cap), outcome=? WHERE batch=?",
+                    (actual, outcome, batch),
+                )
+
+        async def run():
+            await create_queue(
+                state,
+                {"name": "cloud", "concurrency": cap},
+                requests,
+                origin=REFINEMENT_ORIGIN,
+                queue_id=batch,
+            )
+            final = await dispatch_queue(
+                state,
+                batch,
+                auto_play=False,
+                on_capacity=lambda actual: update(actual=actual),
+            )
+            return (
+                "Dispatch stopped with images still missing. No automatic retry." if final["summary"]["pending"] else ""
+            )
+
+        try:
+            outcome = asyncio.run(run())
+        except StateBusyError:
+            outcome = "Another DTFlow process owns dispatch. This batch was not started. No automatic retry."
+        except BackendError as exc:
+            outcome = f"DT+ could not finish dispatch ({exc.failure.category.value}). Check DTFlow diagnostics."
+        except Exception:
+            outcome = "DTFlow could not finish dispatch. Check the state directory, credentials and DTFlow diagnostics."
+        update(outcome=outcome)
+
+    def batch_action(action):
+        from dtflow.persistence.settings import load_dtplus_concurrency
+
+        if not isinstance(action, dict) or set(action) != {"kind", "slots"}:
+            raise ValueError("Expected only a refinement action and selected slots.")
+        kind, slots = action["kind"], action["slots"]
+        if kind not in ("quote", "confirm") or not isinstance(slots, list) or not 1 <= len(slots) <= 40:
+            raise ValueError("Select between 1 and 40 missing images.")
+        selected = {}
+        for item in slots:
+            if not isinstance(item, dict) or set(item) != {"case_id", "pair", "slot"}:
+                raise ValueError("Invalid refinement slot.")
+            identity, pair, slot = item["case_id"], item["pair"], item["slot"]
+            if (
+                not isinstance(identity, str)
+                or identity not in contexts
+                or not isinstance(pair, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", pair)
+                or type(slot) is not int
+                or slot not in (0, 1)
+            ):
+                raise ValueError("Invalid refinement slot.")
+            key = (pair, slot)
+            if key in selected:
+                raise ValueError("A refinement slot was selected twice.")
+            selected[key] = identity
+        selection = canonical(sorted((pair, slot, identity) for (pair, slot), identity in selected.items()))
+        entries, requests, plans = [], [], {}
+        with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
+            db.execute("BEGIN IMMEDIATE")
+            batch_table(db)
+            old = db.execute(
+                "SELECT batch, outcome, selection FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
+                (session,),
+            ).fetchall()
+            for batch, outcome, previous in old:
+                if previous == selection:
+                    return {"batch": batch}
+                if outcome is None and batch in workers and workers[batch].is_alive():
+                    raise ValueError("A batch is already running. Wait for it to finish before launching another.")
+            if not config_allowed:
+                raise ValueError("A safe configuration destination is unavailable.")
+            for (pair, slot), identity in selected.items():
+                target, base, index, _, _, context = contexts[identity]
+                if context not in plans:
+                    row = db.execute(
+                        "SELECT data FROM refinement_threshold_pending WHERE session=? AND context=?",
+                        (session, context),
+                    ).fetchone()
+                    plans[context] = json.loads(row[0]) if row else None
+                plan = plans[context]
+                if not plan or plan["pair"] != pair or plan["anchor"] != identity or plan.get("ready"):
+                    raise ValueError("A selected comparison changed. Reopen it before confirming.")
+                variant = plan["variants"][slot]
+                weight = variant["weight"]
+                name = refine.config_name(pair, slot)
+                report = {"state": "Waiting"}
+                if (
+                    variant["output"] is not None
+                    or variant.get("request_id")
+                    or reconcile(source, base, index, variant, name, report)
+                    or report["state"] != "Waiting"
+                    or report.get("message") != "No matching CLI attempt yet."
+                    or (not variant.get("config") and weight in candidates(identity))
+                ):
+                    raise ValueError("A selected slot is no longer missing or already has an attempt. Reopen the pair.")
+                raw = source.execute(
+                    "SELECT request_json FROM attempts WHERE attempt_id=?", (base.identity.rsplit(":", 1)[0],)
+                ).fetchone()
+                path = config_dir / name
+                if not raw or local_path(path) != path:
+                    raise ValueError("The original request or safe configuration is unavailable.")
+                content, request, _ = refine.validated_config(
+                    json.loads(raw[0]), target, weight, base.settings["backend"], state, name
+                )
+                if path.exists() and (not path.is_file() or path.read_bytes() != content):
+                    raise ValueError("A different command config already exists and will not be overwritten.")
+                requests.append(request)
+                entries.append(
+                    {
+                        "case_id": identity,
+                        "pair": pair,
+                        "slot": slot,
+                        "target": target,
+                        "weight": weight,
+                        "request_id": request.request_id,
+                    }
+                )
+                variant.update(
+                    config=name,
+                    request_id=request.request_id,
+                    receipt_digest=hashlib.sha256(
+                        canonical([asdict(asset) for asset in request.prepared_assets]).encode("utf-8")
+                    ).hexdigest(),
+                )
+            cap = min(load_dtplus_concurrency(state), len(entries))
+            if kind == "quote":
+                if len(quotes) >= 24:
+                    quotes.pop(next(iter(quotes)))
+                quotes[selection] = (cap, time.monotonic() + 300)
+                return {
+                    "engine": "DT+ Cloud",
+                    "cap": cap,
+                    "slots": [{key: value for key, value in entry.items() if key != "request_id"} for entry in entries],
+                }
+            quoted_cap, expires = quotes.pop(selection, (0, 0))
+            if cap != quoted_cap or time.monotonic() > expires:
+                raise ValueError("The confirmation expired or the parallelism changed. Open a new confirmation.")
+            batch = uuid.uuid4().hex
+            db.execute(
+                "INSERT INTO refinement_batches VALUES (?, ?, ?, ?, ?, NULL)",
+                (session, batch, selection, canonical(entries), cap),
+            )
+            for context, plan in plans.items():
+                db.execute(
+                    "UPDATE refinement_threshold_pending SET data=? WHERE session=? AND context=?",
+                    (canonical(plan), session, context),
+                )
+        # The reservation and slot bindings are durable before the one dispatch can start.
+        # A crash in this gap can leave an interrupted reservation, never a replay.
+        worker = Thread(target=run_batch, args=(batch, cap, requests), daemon=False)
+        workers[batch] = worker
+        worker.start()
+        return {"batch": batch}
+
+    def batch_progress():
+        from dtflow.persistence.queues import QueueError, read_queues
+
+        def verified(source, base, index, variant):
+            if name := variant.get("config"):
+                return reconcile(source, base, index, variant, name) is not None
+            saved = by_output.get(variant["output"])
+            return saved is not None and local_path(saved.image) == saved.image and saved.image.is_file()
+
+        batches = []
+        with closing(review_connection(review_path, read_only=True)) as db, closing(attempts_connection()) as source:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_batches'").fetchone():
+                return {"batches": []}
+            plans = {
+                pair["pair"]: pair
+                for (raw,) in db.execute("SELECT data FROM refinement_threshold_pending WHERE session=?", (session,))
+                if (pair := json.loads(raw))
+            }
+            records = threshold_records(db)
+            for position, (batch, data, cap, outcome) in enumerate(
+                db.execute(
+                    "SELECT batch, slots, cap, outcome FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
+                    (session,),
+                )
+            ):
+                entries = json.loads(data)
+                ready, checked, counts = {}, {}, dict.fromkeys(("queued", "running", "saved", "failed"), 0)
+                active = batch in workers and workers[batch].is_alive()
+                if position and not active and not any(entry["pair"] in plans for entry in entries):
+                    continue
+                try:
+                    view = read_queues(state, batch)[0]
+                except QueueError:
+                    view = {"items": []}
+                items = {item["request_id"]: item for item in view["items"]}
+                for entry in entries:
+                    identity, pair, slot = entry["case_id"], entry["pair"], entry["slot"]
+                    _, base, index, _, _, context = contexts.get(identity, (None,) * 6)
+                    plan, item = plans.get(pair), items.get(entry["request_id"], {})
+                    current, message = item.get("state"), ""
+                    voted = context is not None and pending_criterion(records[context], pair) is None
+                    if plan and context is not None and pair not in checked:
+                        checked[pair] = [verified(source, base, index, variant) for variant in plan["variants"]]
+                        if all(checked[pair]):
+                            ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
+                    if voted or checked.get(pair, (False, False))[slot]:
+                        status = "saved"
+                    elif current == "running" and active:
+                        status = "running"
+                    elif current in (None, "pending") and active:
+                        status = "queued"
+                    else:
+                        status = "failed"
+                        if current == "succeeded":
+                            message = "Saved output could not be verified for this slot."
+                        elif current == "unknown" or (current == "running" and not active):
+                            message = "Outcome uncertain. Check DTFlow before doing anything else."
+                        elif current in (None, "pending"):
+                            message = outcome or "Dispatch was interrupted or not started. No automatic retry."
+                        else:
+                            failure = item.get("failure") or {}
+                            message = f"DTFlow reported {current.replace('_', ' ')}"
+                            if failure.get("category"):
+                                message += f" ({failure['category']})"
+                            if re.fullmatch(r"[a-z0-9_]{1,60}", failure.get("code") or ""):
+                                message += f": {failure['code']}"
+                            message += ". Check the DTFlow queue for details."
+                    counts[status] += 1
+                    entry.pop("request_id")
+                    entry.update(status=status, message=message)
+                batches.append(
+                    {
+                        "id": batch,
+                        "slots": entries,
+                        "cap": cap,
+                        "counts": counts,
+                        "active": active,
+                        "ready": list(ready.values()),
+                        "outcome": outcome,
+                    }
+                )
+        return {"batches": batches}
 
     def open_case(position):
         with closing(review_connection(review_path)) as db, db:
@@ -1603,6 +1895,14 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
                 else:
                     self.reply(200, **summary)
+            elif self.path == "/refinement-batches":
+                if not self.valid_token():
+                    self.reply(403, error="Reopen the current gallery URL.")
+                    return
+                try:
+                    self.reply(200, **batch_progress())
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    self.reply(500, error="Could not read the saved batch. No generation request was sent.")
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
@@ -1637,7 +1937,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             if not self.allowed_request(post=True):
                 self.reply(403, error="Save requests must come from this gallery.")
                 return
-            if self.path not in ("/save-votes", "/refine"):
+            if self.path not in ("/save-votes", "/refine", "/refinement-batches"):
                 self.reply(404, error="Not found.")
                 return
             if not self.valid_token():
@@ -1665,7 +1965,11 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 self.reply(400, error="Votes do not match this gallery or the answers are invalid.")
                 return
             try:
-                saved = threshold_action(action) if self.path == "/refine" else save_action(action)
+                if self.path == "/refinement-batches":
+                    with launch_lock:
+                        saved = batch_action(action)
+                else:
+                    saved = threshold_action(action) if self.path == "/refine" else save_action(action)
             except ValueError as exc:
                 self.reply(409, error=str(exc))
                 return

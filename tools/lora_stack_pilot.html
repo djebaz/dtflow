@@ -137,6 +137,20 @@
   <button id="results-tab" type="button" role="tab" aria-selected="false" aria-controls="results" tabindex="-1">Results · F2</button>
 </nav>
 <p id="save-location"></p>
+<section id="generation" aria-label="Refinement generation" hidden>
+  <div id="generation-selection" class="choices"></div>
+  <p id="generation-summary" role="status"></p>
+  <div id="generation-detail"></div>
+</section>
+<dialog id="generation-confirm" aria-labelledby="generation-heading">
+  <h2 id="generation-heading"></h2>
+  <p id="generation-warning"></p>
+  <ul></ul>
+  <form method="dialog" class="choices">
+    <button value="cancel" autofocus>Cancel</button>
+    <button value="confirm">Confirm generation</button>
+  </form>
+</dialog>
 <main id="vote" role="tabpanel" aria-labelledby="vote-tab"></main>
 <section id="results" role="tabpanel" aria-labelledby="results-tab" hidden>
   <div class="results-heading">
@@ -246,6 +260,143 @@
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "The local server could not complete the request.");
     return result;
+  }
+
+  const generation = document.querySelector("#generation");
+  const generationSelection = document.querySelector("#generation-selection");
+  const generationSummary = document.querySelector("#generation-summary");
+  const generationDetail = document.querySelector("#generation-detail");
+  const generationConfirm = document.querySelector("#generation-confirm");
+  const selectedPairs = new Map();
+  let batches = [], sendingBatch = false, batchNotice = "", observePair, blindRefinement = false;
+  const batchRoute = "/refinement-batches";
+  const resumeKey = "dtflow-refinement-batch-pair";
+  let restorePair;
+  try { restorePair = localGallery && sessionStorage.getItem(resumeKey); } catch { /* Optional on reload. */ }
+  function rememberPair(pair) {
+    try {
+      if (pair) sessionStorage.setItem(resumeKey, pair);
+      else sessionStorage.removeItem(resumeKey);
+    } catch { /* The server still retains the batch. */ }
+  }
+  let batchDetailKey = "";
+
+  function generationView() {
+    const showSelection = main.hidden && !blindRefinement && selectedPairs.size > 0;
+    const running = batches.some(batch => batch.active);
+    generation.hidden = !showSelection && !batches.length && !batchNotice;
+    const slots = [...selectedPairs.values()].flat();
+    const selectionKey = JSON.stringify([showSelection, slots, running, sendingBatch]);
+    if (generationSelection.dataset.key !== selectionKey) {
+      generationSelection.dataset.key = selectionKey;
+      generationSelection.replaceChildren();
+      if (showSelection) {
+        const n = slots.length;
+        const launch = add(generationSelection, "button", "Generate " + n + " missing image" + (n === 1 ? "" : "s"));
+        launch.disabled = running || sendingBatch;
+        launch.onclick = () => launchBatch(slots);
+        add(generationSelection, "button", "Clear batch selection").onclick = () => {
+          selectedPairs.clear();
+          generationView();
+        };
+      }
+    }
+    const summary = batchNotice || (batches.length ? batches.map(batch => {
+      const {queued, running, saved, failed} = batch.counts;
+      return "DT+ Cloud · cap " + batch.cap + " · " + queued + " queued, " + running + " running, " +
+        saved + " saved, " + failed + " failed" + (batch.ready.length ? " · " + batch.ready.length + " ready to vote" : "");
+    }).join(" | ") : "");
+    if (generationSummary.textContent !== summary) generationSummary.textContent = summary;
+    const key = JSON.stringify([blindRefinement, batches]);
+    if (key === batchDetailKey) return;
+    batchDetailKey = key;
+    const expanded = new Set([...generationDetail.querySelectorAll("details[open]")].map(node => node.dataset.batch));
+    generationDetail.replaceChildren();
+    if (blindRefinement) return;
+    for (const batch of batches) {
+      const details = add(generationDetail, "details");
+      details.dataset.batch = batch.id;
+      details.open = expanded.has(batch.id);
+      add(details, "summary", "Batch " + batch.id.slice(0, 8) + " · image status");
+      if (batch.outcome) add(details, "p", batch.outcome);
+      const list = add(details, "ul");
+      for (const image of batch.slots) {
+        add(list, "li", displayTarget(image.target) + " · weight " + image.weight + " · " + image.status +
+          (image.message ? " — " + image.message : ""));
+      }
+      for (const pair of batch.ready) {
+        add(details, "button", "Vote on ready refinement · " + displayTarget(pair.target)).onclick = () => {
+          showRefinementPair(pair);
+        };
+      }
+    }
+  }
+
+  function showRefinementPair(pair) {
+    if (!main.hidden) switchTab(resultsTab);
+    if (!main.hidden) return;
+    openFollowup({...pair, observe_pair: pair.pair});
+  }
+
+  async function launchBatch(slots) {
+    if (sendingBatch || batches.some(batch => batch.active)) return;
+    sendingBatch = true;
+    batchNotice = "";
+    generationView();
+    try {
+      const quote = await request(batchRoute, JSON.stringify({kind: "quote", slots}));
+      if (!quote.batch) {
+        const n = quote.slots.length;
+        document.querySelector("#generation-heading").textContent =
+          "Generate " + n + " missing image" + (n === 1 ? "" : "s") + " · " + quote.engine;
+        document.querySelector("#generation-warning").textContent =
+          "This uses DT+ credits. " + n + " image" + (n === 1 ? "" : "s") +
+          ", with rolling parallelism up to " + quote.cap + ". Failed or uncertain images are not retried.";
+        const list = generationConfirm.querySelector("ul");
+        list.replaceChildren();
+        for (const slot of quote.slots) add(list, "li", displayTarget(slot.target) + " · weight " + slot.weight);
+        generationConfirm.returnValue = "";
+        const done = new Promise(resolve => generationConfirm.addEventListener("close", resolve, {once: true}));
+        generationConfirm.showModal();
+        await done;
+        if (generationConfirm.returnValue !== "confirm") return;
+        await request(batchRoute, JSON.stringify({kind: "confirm", slots}));
+        batchNotice = "Batch confirmed. Watching the durable DTFlow queue…";
+      }
+      selectedPairs.clear();
+      const slot = slots[0];
+      if (main.hidden && refinementPanel.hidden) {
+        const entry = quote.slots?.[0];
+        if (entry) showRefinementPair({id: slot.case_id, pair: slot.pair, target: entry.target});
+      }
+    } catch (error) {
+      batchNotice = error.message + " Check the batch status before confirming again.";
+    } finally {
+      sendingBatch = false;
+      generationView();
+    }
+  }
+
+  async function watchGeneration() {
+    try {
+      ({batches} = await request(batchRoute));
+      if (batches.length && batchNotice.startsWith("Batch confirmed.")) batchNotice = "";
+      if (restorePair && !busy) {
+        const pair = batches.flatMap(batch => batch.slots).find(slot => slot.pair === restorePair);
+        restorePair = null;
+        if (pair && refinementPanel.hidden) {
+          showRefinementPair({id: pair.case_id, pair: pair.pair, target: pair.target});
+        }
+      }
+      observePair?.(batches);
+      generationView();
+    } catch {
+      if (batches.length) {
+        generationSummary.textContent = "Could not read the batch status. Still watching; no work was resubmitted.";
+      }
+    } finally {
+      setTimeout(watchGeneration, 1500);
+    }
   }
 
   function table(parent, caption, headings, rows) {
@@ -369,6 +520,10 @@
     refinementPanel.hidden = true;
     refinementPanel.replaceChildren();
     refinementShortcuts.clear();
+    blindRefinement = false;
+    observePair = undefined;
+    rememberPair(null);
+    generationView();
   }
 
   function openFollowup(item) {
@@ -376,7 +531,7 @@
     resultsPanel.hidden = true;
     refinementPanel.hidden = false;
     const active = () => version === followupVersion && !refinementPanel.hidden;
-    let backReason, comparison;
+    let backReason, comparison, watchedPair = item.observe_pair, advanceBatch;
     function back(reason) {
       leaveRefinement();
       resultsPanel.hidden = false;
@@ -391,6 +546,8 @@
     }
     function frame(voting) {
       comparison = undefined;
+      blindRefinement = voting;
+      generationView();
       refinementPanel.replaceChildren();
       refinementPanel.classList.toggle("case", voting);
       refinementShortcuts.clear();
@@ -416,7 +573,18 @@
           card.replaceWith(replacement);
         }
       }
+      if (result.completed) {
+        advanceBatch = batches.find(batch => batch.slots.some(slot => slot.pair === watchedPair))?.id;
+        if (!advanceBatch) {
+          back(result.reason);
+          return;
+        }
+        heading = frame(false);
+        status = add(refinementPanel, "p", "Both judgments saved. Checking the other pairs in this batch…");
+        return;
+      }
       if (result.slots) {
+        watchedPair = result.pending;
         backReason = undefined;
         heading = frame(false);
         add(refinementPanel, "h3", "Saved images");
@@ -467,13 +635,14 @@
         for (const slot of [...result.slots].sort(order)) {
           const card = add(refinementPanel, "section");
           card.className = "handoff-slot";
+          card.dataset.slot = slot.slot;
           const header = add(card, "header");
           const weight = slot.weight === null ? "Removed target (not zero)" : "Weight " + slot.weight;
           add(header, "h4", weight);
           const badge = add(header, "span", slot.state);
           badge.className = "handoff-state";
           badge.dataset.state = slot.state;
-          add(card, "p", slot.message);
+          add(card, "p", slot.message).className = "slot-message";
           const entry = commands.find(entry => entry.weight === slot.weight);
           if (entry) {
             const details = add(card, "details");
@@ -487,6 +656,22 @@
         }
         const actions = add(refinementPanel, "div");
         actions.className = "choices";
+        if (result.generate_slots?.length) {
+          const slots = result.generate_slots.map(slot => ({case_id: result.generation_case, pair: result.pending, slot}));
+          const refreshLabel = button => {
+            button.textContent = selectedPairs.has(result.pending) ? "Remove comparison from batch" : "Add comparison to batch";
+          };
+          add(actions, "button", "Generate " + slots.length + " missing image" + (slots.length === 1 ? "" : "s"))
+            .onclick = () => launchBatch(slots);
+          const select = add(actions, "button");
+          refreshLabel(select);
+          select.onclick = () => {
+            if (selectedPairs.has(result.pending)) selectedPairs.delete(result.pending);
+            else selectedPairs.set(result.pending, slots);
+            refreshLabel(select);
+            generationView();
+          };
+        }
         if (commands.length === 2) {
           const details = add(refinementPanel, "details");
           add(details, "summary", "Both commands");
@@ -518,6 +703,7 @@
         back(result.reason);
         return;
       }
+      watchedPair = result.pair;
       backReason = undefined;
       if (comparison?.pair !== result.pair) {
         heading = frame(true);
@@ -613,8 +799,37 @@
         sync();
       }
     }
+    observePair = current => {
+      if (!active() || working || sendingBatch || document.querySelector("dialog[open]")) return;
+      const owner = current.find(batch => batch.slots.some(slot => slot.pair === watchedPair));
+      if (!owner) {
+        if (advanceBatch) back("Both refinement judgments saved.");
+        return;
+      }
+      rememberPair(watchedPair);
+      for (const slot of owner.slots.filter(slot => slot.pair === watchedPair)) {
+        const row = refinementPanel.querySelector(`[data-slot="${slot.slot}"]`);
+        if (!row) continue;
+        const badge = row.querySelector(".handoff-state");
+        const label = {queued: "Queued", running: "Running", saved: "Image ready", failed: "Failed"}[slot.status];
+        if (badge.textContent !== label) badge.textContent = badge.dataset.state = label;
+        const message = row.querySelector(".slot-message");
+        const text = slot.message || (slot.status === "saved" ? "Verified output linked." : "Watching the DTFlow queue.");
+        if (message.textContent !== text) message.textContent = text;
+      }
+      if (advanceBatch) {
+        const nextPair = owner.ready.find(pair => pair.pair !== watchedPair);
+        if (nextPair) showRefinementPair(nextPair);
+        else if (!owner.active) {
+          back("Batch voting finished for the ready pairs. Check image status for any missing slots.");
+        }
+      } else if (!comparison && owner.ready.some(pair => pair.pair === watchedPair)) {
+        act({kind: "observe", pair: watchedPair});
+      }
+    };
     heading.focus();
-    act(item.check_pair ? {kind: "refresh", pair: item.check_pair} : {kind: "open"});
+    act(item.observe_pair ? {kind: "observe", pair: item.observe_pair}
+      : item.check_pair ? {kind: "refresh", pair: item.check_pair} : {kind: "open"});
   }
 
   const thresholdLabels = {effect: "Useful target LoRA effect", prompt: "Good enough prompt match"};
@@ -905,6 +1120,7 @@
       button.tabIndex = button === tab ? 0 : -1;
     }
     main.hidden = !showVote;
+    generationView();
     for (const node of voteChrome) node.hidden = !showVote;
     resultsPanel.hidden = showVote;
     if (showVote) {
@@ -1134,5 +1350,8 @@
       answer();
     }
   });
-  if (localGallery) loadCase();
+  if (localGallery) {
+    loadCase();
+    watchGeneration();
+  }
 </script>
