@@ -620,7 +620,52 @@ def review_connection(path, *, create=False, read_only=False):
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5)
 
 
-def prepare_review(path, session, cases, reviewed, limit, fresh, discovery_info=None):
+def restore_discovery_cases(db, session, fresh, cases, metadata, rows, keys, target):
+    """Recover prior comparisons from persisted output IDs, not current candidate selection."""
+    by_id = {row.identity: row for row in rows}
+    records = db.execute(
+        "SELECT case_id, data FROM votes WHERE session=? OR (?=0 AND complete=1) ORDER BY session=? DESC",
+        (session, int(fresh), session),
+    )
+    for identity, data in records:
+        if identity in cases:
+            continue
+        saved = json.loads(data)
+        name = saved["target_lora"]
+        if target and name.casefold() != target.casefold():
+            continue
+        images = saved["display_to_output"].values()
+        if any(image["output_id"] not in by_id for image in images):
+            continue
+        variants = [(image["target_weight"], by_id[image["output_id"]]) for image in images]
+        if len(variants) < 2 or len({keys[row.identity] for _, row in variants}) != 1:
+            continue
+        kind = saved.get("comparison_kind", "exact")
+        if kind not in ("exact", "relaxed", "stack"):
+            continue
+        if any(
+            (weight is None and any(entry.name == name for entry in row.stack))
+            or (weight is not None and not any(entry.name == name and entry.weight == weight for entry in row.stack))
+            for weight, row in variants
+        ):
+            continue
+        variants.sort(key=lambda item: (item[0] is None, -(item[0] or 0), item[1].identity))
+        case = name, variants
+        if case_id(case) != identity:
+            continue
+        shared = ()
+        if kind == "stack":
+            common = set.intersection(*(set(row.stack) for _, row in variants))
+            shared = tuple(entry.name for entry in variants[0][1].stack if entry in common and entry.weight > 0)
+            if not shared:
+                continue
+        elif not any(weight is not None and weight > 0 for weight, _ in variants):
+            continue
+        cases[identity] = case
+        metadata[identity] = discovery.case_info(case, keys, kind, shared)
+
+
+def prepare_review(path, session, cases, reviewed, limit, fresh, discovery_info=None, *, rows=(), keys=None, target=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(review_connection(path, create=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -638,6 +683,8 @@ def prepare_review(path, session, cases, reviewed, limit, fresh, discovery_info=
             db.execute("CREATE INDEX votes_completed ON votes (complete, case_id)")
         elif (app, version) != (REVIEW_DB_APP, REVIEW_DB_VERSION):
             raise ValueError("Unrecognized review database; existing state was left untouched.")
+        if discovery_info is not None and keys is not None:
+            restore_discovery_cases(db, session, fresh, cases, discovery_info, rows, keys, target)
         saved = db.execute("SELECT queue FROM sessions WHERE id=?", (session,)).fetchone()
         own = dict(db.execute("SELECT case_id, complete FROM votes WHERE session=?", (session,)))
         if not fresh:
@@ -1326,7 +1373,9 @@ def serve_gallery(
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             order = get_result_order(db)
-            summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
+            with review_lock:
+                position_snapshot = result_positions.copy()
+            summary = summarize_votes(db, session, positions=position_snapshot, companion_count=companion_count)
             signals, signed, answered_sets = discovery_signals(db)
             plans = {}
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
@@ -2691,8 +2740,72 @@ def serve_gallery(
                 )
         return {"batches": batches, "has_history": has_history}
 
+    refresh_lock = Lock()
+    review_lock = Lock()
+    refresh_thread = None
+    votes_since_refresh = 0
+    refresh_interval = 5
+
+    def refresh_discovery():
+        # Read a stable history snapshot, then rank outside any write transaction.
+        try:
+            with closing(review_connection(review_path, read_only=True)) as db:
+                db.execute("BEGIN")
+                opened = {key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))}
+                history = discovery_history(db, session, fresh)
+            last_opened = max((positions[key] for key in opened if key in positions), default=-1)
+            start = last_opened + 1 + refresh_interval
+            candidates = [key for key in queue[start:] if key not in opened]
+            if not candidates:
+                return
+            ranked, reasons = discovery.rank_cases(
+                candidates, discovery_info, history, previous=queue[start - 1] if start else None
+            )
+            # A reviewer may have opened more cases while ranking was running.
+            # Never move an opened case, or the next already-prepared group.
+            with review_lock, closing(review_connection(review_path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                opened = {key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))}
+                last_opened = max((positions[key] for key in opened if key in positions), default=-1)
+                start = max(start, last_opened + 1 + refresh_interval)
+                movable = [i for i in range(start, len(queue)) if queue[i] not in opened]
+                eligible = {queue[i] for i in movable}
+                ordered = [key for key in ranked if key in eligible]
+                updated = list(queue)
+                for i, key in zip(movable, ordered, strict=True):
+                    updated[i] = key
+                db.execute("UPDATE sessions SET queue=? WHERE id=?", (canonical(updated), session))
+                # Publish only after the durable queue update succeeds, while
+                # the review lock still serializes open/save requests.
+                db.commit()
+                queue[:] = updated
+                for i in movable:
+                    key = queue[i]
+                    positions[key] = i
+                    result_positions[key] = i + 1
+                priority_reasons.update(reasons)
+        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+            record_failure("discovery.refresh_failed", exc)
+            print("Could not refresh Discovery priority; continuing with the prepared queue.", flush=True)
+
+    def request_discovery_refresh():
+        nonlocal refresh_thread, votes_since_refresh
+        if not discovery_info:
+            return
+        with refresh_lock:
+            votes_since_refresh += 1
+            if votes_since_refresh < refresh_interval or (refresh_thread and refresh_thread.is_alive()):
+                return
+            refresh_thread = Thread(target=refresh_discovery, name="discovery-priority")
+            try:
+                refresh_thread.start()
+            except RuntimeError:
+                print("Could not start Discovery refresh; continuing with the prepared queue.", flush=True)
+                return
+            votes_since_refresh = 0
+
     def open_case(position):
-        with closing(review_connection(review_path)) as db, db:
+        with review_lock, closing(review_connection(review_path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if position is None:
                 complete = {
@@ -2742,7 +2855,8 @@ def serve_gallery(
             raise ValueError("Review action does not match this queue.")
         identity = action["case_id"]
         encoded = canonical(action)
-        with closing(review_connection(review_path)) as db, db:
+        newly_completed = False
+        with review_lock, closing(review_connection(review_path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             saved = stored_record(db, session, identity)
             if saved is None:
@@ -2783,19 +2897,8 @@ def serve_gallery(
                     "UPDATE votes SET data=?, revision=?, complete=?, last_action=? WHERE session=? AND case_id=?",
                     (canonical(record), revision, int(complete), encoded, session, identity),
                 )
-                if complete and not was_complete and discovery_info:
-                    opened = {key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))}
-                    movable = [i for i in range(positions[identity] + 1, len(queue)) if queue[i] not in opened]
-                    ranked, reasons = discovery.rank_cases(
-                        (queue[i] for i in movable), discovery_info, discovery_history(db, session, fresh)
-                    )
-                    for i, key in zip(movable, ranked, strict=True):
-                        queue[i] = key
-                        positions[key] = i
-                        result_positions[key] = i + 1
-                    priority_reasons.update(reasons)
-                    db.execute("UPDATE sessions SET queue=? WHERE id=?", (canonical(queue), session))
-            return case_view(
+                newly_completed = complete and not was_complete
+            view = case_view(
                 cases[identity],
                 record,
                 revision,
@@ -2805,6 +2908,9 @@ def serve_gallery(
                 discovery_info.get(identity),
                 priority_reasons.get(identity),
             )
+        if newly_completed:
+            request_discovery_refresh()
+        return view
 
     class Server(ThreadingHTTPServer):
         allow_reuse_address = False
@@ -2986,6 +3092,8 @@ def serve_gallery(
             server.serve_forever()
         except KeyboardInterrupt:
             print("\nStopping the local gallery server.", flush=True)
+    if refresh_thread is not None:
+        refresh_thread.join()
 
 
 def main():
@@ -3078,9 +3186,6 @@ def main():
             f"incomplete or unsupported metadata: {counts['incomplete']}; "
             f"outside scope: {counts['out_of_scope']}."
         )
-        if not unique:
-            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
-            return 0
         session = (
             uuid.uuid4().hex
             if args.ignore_history
@@ -3089,9 +3194,17 @@ def main():
             ).hexdigest()
         )
         review_path = destination.with_name(REVIEW_DB_NAME)
+        if not unique and not review_path.exists():
+            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
+            return 0
         queue, excluded, unavailable, unfinished = prepare_review(
-            review_path, session, unique, reviewed, args.limit, args.ignore_history, metadata
+            review_path, session, unique, reviewed, args.limit, args.ignore_history, metadata,
+            rows=rows, keys=comparison_keys, target=args.target,
         )
+        total = len(unique)
+        if not unique:
+            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
+            return 0
         print(f"Excluded {excluded} reviewed cases.", flush=True)
         if unavailable:
             print(f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True)
