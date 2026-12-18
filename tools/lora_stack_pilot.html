@@ -1294,11 +1294,13 @@
           context.removeAttribute("tabindex");
           showPrompt(context, result.prompt);
         } else {
-          context.removeAttribute("tabindex");
-          showCompanions(context, result.companions.map(displayTarget), "No active companion LoRAs.");
+          context.tabIndex = 0;
+          add(context, "strong", "Target LoRA: " + displayTarget(result.card.target)).className = "companion-label";
           if (result.effect_control) {
-            context.tabIndex = 0;
-            labeled(context, "Zero control:", result.effect_control + " (target off, same companion stack).");
+            labeled(context, "Zero control:", result.effect_control + " (target off, companions unchanged).");
+          }
+          if (result.companions.length) {
+            labeled(context, "Fixed companions (not rated):", result.companions.map(displayTarget).join(", "));
           }
         }
         question.textContent = prompt ? "Which images follow the prompt well enough?"
