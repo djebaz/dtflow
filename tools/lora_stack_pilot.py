@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -22,6 +22,13 @@ from threading import Thread
 import time
 import uuid
 import webbrowser
+
+if __package__:
+    from . import lora_stack_refine as refine
+    from .lora_stack_results import QUESTIONS, summarize_votes
+else:
+    import lora_stack_refine as refine
+    from lora_stack_results import QUESTIONS, summarize_votes
 
 
 FIELD_MAP = {
@@ -51,7 +58,9 @@ WIRE_REQUIRED = (
 )
 SCAN_FILTER = "FROM attempts WHERE state='succeeded'"
 SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
-SCAN_CACHE_VERSION = 1
+# Bump only for format changes or changes to cached extraction, normalization, or eligibility.
+# Version 1 entries were validated against script hashes, not a shared compatibility contract.
+SCAN_CACHE_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -226,6 +235,11 @@ def outputs(state, counts, progress, previous_cache, refreshed_cache):
                 request = None
                 if entry is None:
                     request = json.loads(raw_request)
+                    if any(
+                        key == "config_file" and value.startswith(refine.PREFIX)
+                        for key, value in request.get("resolution_evidence", [])
+                    ):
+                        continue
                     if (
                         request["operation"] != "txt2img"
                         or request["image_inputs"] is not None
@@ -483,8 +497,6 @@ def load_scan_cache(path, state):
         signature = {
             "version": SCAN_CACHE_VERSION,
             "state": os.path.normcase(str(state)),
-            # A change in the standalone scanner also invalidates its validation results.
-            "scanner": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         }
     except (OSError, ValueError, subprocess.SubprocessError):
         print("Scan cache unavailable; scanning without cache.", flush=True)
@@ -557,7 +569,7 @@ REVIEW_DB_VERSION = 1
 REVIEW_DB_APP = 0x44544652  # DTFR
 
 
-def review_connection(path, *, create=False):
+def review_connection(path, *, create=False, read_only=False):
     for suffix in ("", "-journal", "-wal", "-shm"):
         candidate = path.with_name(path.name + suffix)
         if candidate.is_symlink() or candidate.resolve() != candidate:
@@ -566,7 +578,7 @@ def review_connection(path, *, create=False):
             raise ValueError("Review state must use regular, unlinked files.")
         if create:
             require_ignored_output(candidate)
-    mode = "rwc" if create else "rw"
+    mode = "ro" if read_only else "rwc" if create else "rw"
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5)
 
 
@@ -618,7 +630,11 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
 def gallery(destination, token):
     data = canonical({"save_token": token, "vote_directory": str(destination.parent)}).replace("<", "\\u003c")
     template = Path(__file__).with_name("lora_stack_pilot.html").read_text(encoding="utf-8")
-    html = template.replace("<!-- CASE_DATA -->", data).encode("utf-8")
+    tokens_path = Path(__file__).resolve().parents[1] / "src/dtflow/resources/styles/tokens.json"
+    tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
+    html = re.sub(r"\$\{((?:color|type|size)\.\w+)\}", lambda match: tokens[match[1]], template)
+    copy_icon = (tokens_path.parents[1] / "images/gallery/copy.svg").read_text(encoding="utf-8").strip()
+    html = html.replace("<!-- COPY_ICON -->", copy_icon).replace("<!-- CASE_DATA -->", data).encode("utf-8")
     destination.write_bytes(html)
     return html
 
@@ -710,9 +726,751 @@ def open_gallery_browser(url):
     print("Could not open the default browser. Open the printed gallery URL manually.", flush=True)
 
 
-def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser):
+def serve_gallery(review_path, session, queue, cases, html, token, *, open_browser, state, fresh=False, rows=()):
     images = {}
     positions = {key: i for i, key in enumerate(queue)}
+    result_positions = {key: i + 1 for key, i in positions.items()}
+    config_dir = review_path.parent / "refinement-configs"
+    try:
+        require_ignored_output(config_dir)
+        config_allowed = True
+    except (ValueError, subprocess.CalledProcessError):
+        config_allowed = False
+
+    def attempts_connection():
+        path = state / "attempts.sqlite3"
+        if local_path(path) != path:
+            raise ValueError("Redirected attempts database is not supported.")
+        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+
+    # Freeze one exact recorded context per target for this gallery. A grade is
+    # scoped to the context identity, not to the LoRA name or discovery verdict.
+    pending_anchors = {}
+    with closing(review_connection(review_path, read_only=True)) as db:
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+            pending_anchors = {
+                context: json.loads(data).get("anchor")
+                for context, data in db.execute(
+                    "SELECT context, data FROM refinement_threshold_pending WHERE session=?", (session,)
+                )
+            }
+
+    def describe_context(row, index):
+        entry = row.stack[index]
+        asset = replace(entry, weight=0)
+        stack = row.stack[:index] + row.stack[index + 1 :]
+        context = hashlib.sha256(
+            canonical([row.key, index, repr(asset), [repr(item) for item in stack]]).encode()
+        ).hexdigest()
+        return entry.name, row, index, asset, stack, context
+
+    selected = {}
+    contexts = {}
+    by_context = {}
+    for identity, (target, original) in cases.items():
+        _, base = original[0]
+        descriptor = describe_context(base, next(i for i, item in enumerate(base.stack) if item.name == target))
+        context = descriptor[-1]
+        contexts[identity] = descriptor
+        by_context.setdefault(context, identity)
+        previous = selected.get(target)
+        prefer = context in pending_anchors and (
+            previous is None or contexts[previous][-1] not in pending_anchors or pending_anchors[context] == identity
+        )
+        if previous is None or prefer:
+            selected[target] = identity
+
+    # A companion can have valid discovery evidence even if it never headed a
+    # discovery case in this exact stack. Give that projection a stable identity.
+    attribution = {}
+    for row in rows:
+        for index, entry in enumerate(row.stack):
+            if entry.weight <= 0:
+                continue
+            descriptor = describe_context(row, index)
+            context = descriptor[-1]
+            if context not in by_context:
+                identity = "d-" + context
+                contexts[identity] = descriptor
+                by_context[context] = identity
+            attribution[row.identity, index] = context
+
+    by_output = {row.identity: row for row in rows}
+    rows_by_settings = defaultdict(list)
+    for row in rows:
+        rows_by_settings[row.key].append(row)
+
+    def companion_count(identity, record):
+        case = cases.get(identity)
+        if case is None or case[0] != record["target_lora"]:
+            return None
+        expected = {(row.identity, weight, weight is None) for weight, row in case[1]}
+        saved = {
+            (image["output_id"], image["target_weight"], image["target_removed"])
+            for image in record["display_to_output"].values()
+        }
+        if saved != expected:
+            return None
+        return sum(not inactive for _, inactive in case_companions(case))
+
+    def discovery_signals(db):
+        signals = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+        for identity, data in db.execute("SELECT case_id, data FROM votes WHERE session=?", (session,)):
+            record = json.loads(data)
+            if companion_count(identity, record) is None:
+                continue
+            target, original = cases[identity]
+            by_label = record["display_to_output"]
+            outputs = {row.identity: row for _, row in original}
+            for question in QUESTIONS:
+                answer = record["answers"][question]
+                picked = by_label.get(answer["choice"])
+                if answer["revealed_before_vote"] is not False or picked is None:
+                    continue
+                row = outputs[picked["output_id"]]
+                for index, entry in enumerate(row.stack):
+                    context = attribution.get((row.identity, index))
+                    if context is None:
+                        continue
+                    signal = (
+                        "prompt" if question == "prompt_fidelity" else ("plum" if entry.name == target else "lavender")
+                    )
+                    signals[context][signal][entry.weight].add((identity, row.identity))
+        return signals
+
+    criteria = ("prompt", "effect")
+    choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
+    grade_table = "refinement_thresholds"
+    blockers = {}
+    no_pair = (
+        "No further comparison ready. Another saved neighboring weight or an accepted/rejected boundary is needed."
+    )
+
+    def threshold_records(db):
+        records = defaultdict(dict)
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
+            for context, pair, data in db.execute(
+                "SELECT context, pair, data FROM refinement_thresholds WHERE session=?", (session,)
+            ):
+                records[context][pair] = json.loads(data)
+        return records
+
+    def candidates(identity):
+        _, base, index, asset, stack, _ = contexts[identity]
+        variants = {}
+        for row in rows_by_settings[base.key]:
+            if local_path(row.image) != row.image or not row.image.is_file():
+                continue
+            if row.stack == stack:
+                weight = None
+            elif (
+                len(row.stack) == len(stack) + 1
+                and row.stack[:index] + row.stack[index + 1 :] == stack
+                and replace(row.stack[index], weight=0) == asset
+            ):
+                weight = row.stack[index].weight
+            else:
+                continue
+            if weight not in variants or row.identity < variants[weight].identity:
+                variants[weight] = row
+        return variants
+
+    def judgments(record):
+        if "answers" in record:
+            return record["answers"]
+        # Legacy single-question records remain evidence for that question only.
+        return {record["criterion"]: {"choice": record["choice"], "exploratory": record.get("exploratory", False)}}
+
+    def pending_criterion(records, pair):
+        answers = judgments(records[pair]) if pair in records else {}
+        return next((criterion for criterion in criteria if criterion not in answers), None)
+
+    def evidence(records):
+        grades = {}
+        for record in records.values():
+            for criterion, answer in judgments(record).items():
+                if answer.get("exploratory"):
+                    continue
+                values = choices[answer["choice"]]
+                for i, weight in enumerate(record["weights"]):
+                    marks = grades.setdefault((criterion, weight), set())
+                    if values:
+                        marks.add(values[i])
+        return grades
+
+    def status(grades, criterion, weight):
+        marks = grades.get((criterion, weight))
+        if criterion == "effect" and (weight is None or weight == 0):
+            return "not applicable"
+        if marks == {True}:
+            return "accepted"
+        if marks == {False}:
+            return "rejected"
+        return "untested" if marks is None else "uncertain"
+
+    def estimate_support(signals, records):
+        support = defaultdict(lambda: defaultdict(dict))
+        for context, lanes in signals.items():
+            prompt, lavender = lanes.get("prompt", {}), lanes.get("lavender", {})
+            target = contexts[by_context[context]][0]
+            grades = evidence(records.get(context, {}))
+            for weight in prompt.keys() & lavender.keys():
+                if any(False in grades.get((criterion, weight), ()) for criterion in criteria):
+                    continue
+                support[target][weight][context] = {
+                    "prompt": sorted(prompt[weight]),
+                    "lavender": sorted(lavender[weight]),
+                    "plum": sorted(lanes.get("plum", {}).get(weight, ())),
+                }
+        return support
+
+    def unique_images(sources):
+        return len({output for _, output in sources})
+
+    def projection(identity, records, variants, signals, support):
+        target, base, _, _, stack, context = contexts[identity]
+        grades = evidence(records)
+        weights = (
+            set(variants)
+            | {weight for _, weight in grades}
+            | {weight for counts in signals.values() for weight in counts}
+        )
+        stops = {
+            lane: sorted(
+                weight
+                for (key, weight), marks in grades.items()
+                if key == criterion and weight is not None and False in marks
+            )
+            for lane, criterion in (("prompt", "prompt"), ("lavender", "effect"))
+        }
+        estimate = [
+            {"weight": weight, "local": context in contexts_at_weight, "contexts": contexts_at_weight}
+            for weight, contexts_at_weight in sorted(support.items())
+        ]
+        estimated = [
+            item["weight"]
+            for item in estimate
+            if item["local"]
+            and not all(status(grades, criterion, item["weight"]) == "accepted" for criterion in criteria)
+        ]
+        points = [
+            {"weight": weight, **{criterion: status(grades, criterion, weight) for criterion in criteria}}
+            for weight in sorted(weights, key=lambda value: (value is None, value))
+        ]
+        return {
+            "id": identity,
+            "target": target,
+            "stack": [[item.name, item.weight] for item in stack],
+            "model": base.settings["request"]["model_id"],
+            "settings": base.settings,
+            "points": points,
+            "discovery_signals": {
+                lane: [(weight, unique_images(sources)) for weight, sources in sorted(counts.items())]
+                for lane, counts in signals.items()
+            },
+            "discovery_stops": stops,
+            "estimated_weights": estimated,
+            "estimate_support": estimate,
+            "judgments": list(records.values()),
+        }
+
+    def readiness(identity, variants, records, plan):
+        _, base, _, _, _, context = contexts[identity]
+        if plan:
+            if plan.get("ready"):
+                return {"action": "Vote on this pair"}
+            if blocker := blockers.get(context):
+                if blocker["recoverable"]:
+                    return {
+                        "notice": blocker["reason"],
+                        "action": "Check for saved images",
+                        "check_pair": plan["pair"],
+                    }
+                return {"notice": "Generation unavailable. " + blocker["reason"]}
+            if any(variant.get("config") for variant in plan["variants"]):
+                return {"action": "View commands"}
+            return {"action": "View missing images"}
+        if next_pair(variants, records):
+            return {"action": "Vote on this pair"}
+        if missing_pair(variants, records):
+            if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
+                return {"notice": "Generation unavailable. This recorded engine has no verified CLI handoff."}
+            return {"action": "View missing images"}
+        if any(record.get("linked") for record in records.values()):
+            return {"action": "Check refinement"}
+        return {"notice": no_pair}
+
+    def results():
+        with closing(review_connection(review_path, read_only=True)) as db:
+            db.execute("BEGIN")
+            summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
+            signals = discovery_signals(db)
+            plans = {}
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
+                plans = {
+                    context: json.loads(data)
+                    for context, data in db.execute(
+                        "SELECT context, data FROM refinement_threshold_pending WHERE session=?", (session,)
+                    )
+                }
+            records = threshold_records(db)
+            support = estimate_support(signals, records)
+
+            # For an unjudged LoRA, show its strongest discovery context.
+            # Pending plans and existing judgments keep their own context.
+            visible = dict(selected)
+            scores = {target: (0, 0, 0) for target in visible}
+            for context, lanes in signals.items():
+                identity = by_context[context]
+                target = contexts[identity][0]
+                matches = [seen for seen in support[target].values() if context in seen]
+                score = (
+                    sum(len(seen) for seen in matches),
+                    sum(bool(seen[context]["plum"]) for seen in matches),
+                    sum(unique_images(sources) for weights in lanes.values() for sources in weights.values()),
+                )
+                if score > scores.get(target, (0, 0, 0)):
+                    scores[target] = score
+                    visible[target] = identity
+            for known in (records, plans):
+                for context in known:
+                    if context not in by_context:
+                        continue
+                    preferred = known[context].get("anchor") if known is plans else None
+                    identity = (
+                        preferred
+                        if preferred in contexts and contexts[preferred][-1] == context
+                        else by_context[context]
+                    )
+                    visible[contexts[identity][0]] = identity
+                for target, identity in selected.items():
+                    if contexts[identity][-1] in known:
+                        visible[target] = identity
+            targets = []
+            for identity in visible.values():
+                context = contexts[identity][-1]
+                target = contexts[identity][0]
+                judgments, variants = records.get(context, {}), candidates(identity)
+                targets.append(
+                    {
+                        **projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {})),
+                        **readiness(identity, variants, judgments, plans.get(context)),
+                    }
+                )
+        return {**summary, "targets": targets, "pass_id": session[:8], "fresh": fresh}
+
+    def next_pair(variants, records):
+        grades = evidence(records)
+        covered = defaultdict(set)
+        for record in records.values():
+            covered[frozenset(record["outputs"])].update(judgments(record))
+        ordered = sorted(variants, key=lambda value: (value is not None, value))
+        proposals = []
+        for left, right in zip(ordered, ordered[1:], strict=False):
+            outputs = frozenset((variants[left].identity, variants[right].identity))
+            if all(criterion in covered[outputs] for criterion in criteria):
+                continue
+            # Prefer a pair that resolves more unanswered scale points. A new
+            # combination is still useful when both images have prior grades.
+            unresolved = sum(
+                status(grades, criterion, weight) in {"untested", "uncertain"}
+                for criterion in criteria
+                for weight in (left, right)
+            )
+            proposals.append((unresolved, [left, right]))
+        return max(proposals, key=lambda proposal: proposal[0])[1] if proposals else None
+
+    def comparable_settings(output):
+        # Older text-to-image records omit these optional fields. The CLI
+        # materializes their None defaults; non-null values still must match.
+        request = dict(output.settings["request"])
+        for field in ("advanced", "num_frames", "pose_control", "start_image", "start_image_sha256"):
+            if request.get(field) is None:
+                request.pop(field, None)
+        return {**output.settings, "request": request}
+
+    def linked_output(attempt, base, index, weight):
+        paths = json.loads(attempt[3])
+        if not isinstance(paths, list) or len(paths) != 2:
+            raise ValueError("The attempt did not record one image and one sidecar.")
+        image, sidecar = (local_path(Path(path)) for path in paths)
+        root = state / "outputs"
+        if local_path(root) != root or not all(path.is_relative_to(root) for path in (image, sidecar)):
+            raise ValueError("The recorded artifacts are outside the original outputs folder.")
+        if image.suffix.lower() != ".png" or not image.is_file():
+            raise ValueError("The recorded PNG is missing or is not a regular file.")
+        if sidecar.suffix.lower() != ".json" or not sidecar.is_file():
+            raise ValueError("The recorded JSON sidecar is missing or is not a regular file.")
+        request = json.loads(attempt[2])
+        if dict(request.get("resolution_evidence", [])).get("source") != "cli":
+            raise ValueError("The attempt does not record a CLI submission.")
+        with image.open("rb") as stream:
+            if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                raise ValueError("The recorded image is not a PNG.")
+        try:
+            row, _ = read_output(attempt[0], attempt[1], request, image, sidecar)
+        except (KeyError, OSError, TypeError, ValueError, OverflowError):
+            raise ValueError("The sidecar does not validate against the saved attempt and final image.") from None
+        expected = base.stack[:index] + (replace(base.stack[index], weight=weight),) + base.stack[index + 1 :]
+        wanted = [(item.name, item.digest, item.weight) for item in expected]
+        actual = [(item.name, item.digest, item.weight) for item in row.stack]
+        if actual != wanted:
+            raise ValueError("The saved LoRA versions, order or weights do not match the pending pair.")
+        observed, original = comparable_settings(row), comparable_settings(base)
+        if observed["backend"] != original["backend"]:
+            raise ValueError("The saved attempt used a different generation engine.")
+        if observed["request"] != original["request"]:
+            fields = sorted(
+                key
+                for key in observed["request"].keys() | original["request"].keys()
+                if (key in observed["request"]) != (key in original["request"])
+                or observed["request"].get(key) != original["request"].get(key)
+            )
+            raise ValueError("The saved request differs from the original in: " + ", ".join(fields) + ".")
+        # Build is technical provenance, not a comparison control.
+        differences = [
+            label
+            for key, label in (
+                ("server", "server identity"),
+                ("metadata_schema", "metadata schema"),
+                ("effective", "effective controls"),
+            )
+            if observed[key] != original[key]
+        ]
+        if row.stack != expected:
+            differences.append("wire LoRA identifiers")
+        return row, bool(differences), differences
+
+    def reconcile(source, base, index, variant, name, report=None):
+        output = variant.get("output")
+        attempts = source.execute(
+            """SELECT attempt_id, backend_id, request_json, artifacts_json, state FROM attempts
+            WHERE (? IS NULL OR attempt_id=?) AND EXISTS (
+                SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
+                WHERE json_extract(evidence.value, '$[0]')='config_file'
+                AND json_extract(evidence.value, '$[1]')=?
+            ) ORDER BY attempt_id""",
+            (output and output.rsplit(":", 1)[0], output and output.rsplit(":", 1)[0], name),
+        )
+        exploratory = None
+        failed = unfinished = save_failed = unknown = False
+        rejected = None
+        for attempt in attempts:
+            if attempt[4] != "succeeded":
+                failed |= attempt[4] in {"failed", "cancelled", "stopped", "interrupted"}
+                save_failed |= attempt[4] == "save_failed"
+                unknown |= attempt[4] == "unknown"
+                unfinished |= attempt[4] in {"queued", "running", "pending"}
+                continue
+            try:
+                match = linked_output(attempt, base, index, variant["weight"])
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                rejected = str(exc) if type(exc) is ValueError else "The recorded artifacts could not be read."
+                continue
+            if not match[1]:
+                return match
+            exploratory = exploratory or match
+        if report is not None and exploratory is None:
+            if rejected:
+                report.update(state="Not linked", message="Output found but not linked: " + rejected)
+            elif unfinished:
+                report.update(state="Waiting", message="Matching attempt has not reported success yet.")
+            elif save_failed:
+                report.update(state="Not linked", message="Matching attempt could not save its final image.")
+            elif unknown:
+                report.update(state="Not linked", message="Matching attempt's outcome is unknown.")
+            elif failed:
+                report.update(
+                    state="Not linked", message="Matching attempt failed or stopped; no valid output was linked."
+                )
+            else:
+                report.update(state="Waiting", message="No matching CLI attempt yet.")
+        return exploratory
+
+    def missing_pair(variants, records):
+        grades = evidence(records)
+        attempted = {
+            (criterion, weight)
+            for record in records.values()
+            for criterion in judgments(record)
+            for weight in record["weights"]
+        }
+        positive = sorted(weight for weight in variants if weight is not None and weight > 0)
+        for criterion in criteria:
+            numeric = positive if criterion == "effect" else sorted(weight for weight in variants if weight is not None)
+            for left, right in zip(numeric, numeric[1:], strict=False):
+                if {status(grades, criterion, left), status(grades, criterion, right)} != {"accepted", "rejected"}:
+                    continue
+                candidate = refine.intermediate(
+                    left, right, {}, {weight for key, weight in attempted if key == criterion}
+                )
+                if candidate:
+                    return [left, candidate[0]], "Test the gap between an accepted and a rejected weight."
+        if len(positive) == 1 and None in variants:
+            high = positive[0]
+            candidate = refine.intermediate(0, high, {}, {weight for _, weight in attempted})
+            if candidate:
+                mid = candidate[0]
+                if ("prompt", 0) not in attempted and 0 not in variants:
+                    return (
+                        [0, mid],
+                        "Compare explicit zero with a lighter weight; removal is a separate control.",
+                    )
+                if ("effect", mid) not in attempted:
+                    return [high, mid], "Compare the saved positive weight with a lighter target effect."
+        return None
+
+    def threshold_action(action):
+        if not isinstance(action, dict):
+            raise ValueError("Invalid refinement action.")
+        identity, kind = action.get("case_id"), action.get("kind")
+        if (
+            not isinstance(identity, str)
+            or identity not in contexts
+            or kind not in ("open", "refresh", "prepare", "start", "answer")
+        ):
+            raise ValueError("Open the refinement from its Results card.")
+        target, base, index, _, stack, context = contexts[identity]
+        with closing(review_connection(review_path)) as db, db, closing(attempts_connection()) as source:
+            db.execute("BEGIN IMMEDIATE")
+            all_records = threshold_records(db)
+            records = all_records[context]
+            variants = candidates(identity)
+            # Handoff outputs are deliberately excluded from the discovery scan.
+            # Reuse controlled ones only within their originating threshold context.
+            for record in records.values():
+                for variant in record.get("linked", []):
+                    weight = variant["weight"]
+                    if weight not in variants:
+                        match = reconcile(source, base, index, variant, variant["config"])
+                        if match and not match[1]:
+                            variants[weight] = match[0]
+            available = {row.identity: row for row in variants.values()}
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS refinement_threshold_pending (session TEXT NOT NULL, "
+                "context TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session, context))"
+            )
+            row = db.execute(
+                "SELECT data FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+            ).fetchone()
+            plan = json.loads(row[0]) if row else None
+
+            def store(value):
+                db.execute(
+                    "INSERT INTO refinement_threshold_pending VALUES (?, ?, ?) "
+                    "ON CONFLICT(session, context) DO UPDATE SET data=excluded.data",
+                    (session, context, canonical(value)),
+                )
+
+            slot_status = []
+
+            def locate(plan, *, frozen=False):
+                located = []
+                slot_status.clear()
+                for variant in plan["variants"]:
+                    output, weight = variant["output"], variant["weight"]
+                    report = {"weight": weight, "state": "Waiting", "message": "Matching image needed."}
+                    saved = available.get(output) or by_output.get(output)
+                    if variant.get("config"):
+                        found = reconcile(source, base, index, variant, variant["config"], report)
+                    elif saved and local_path(saved.image) == saved.image and saved.image.is_file():
+                        found = (saved, False, [])
+                    elif not frozen and output is None and (saved := variants.get(weight)):
+                        found = (saved, False, [])
+                    else:
+                        found = None
+                    if found:
+                        variant["output"] = found[0].identity
+                        report.update(
+                            state="Image ready",
+                            message=(
+                                "Exploratory only; differs in " + ", ".join(found[2]) + "."
+                                if found[1]
+                                else "Image linked."
+                            ),
+                        )
+                    elif output and not variant.get("config"):
+                        report.update(
+                            state="Not linked", message="The original saved reference is no longer available."
+                        )
+                    slot_status.append(report)
+                    located.append(found)
+                return located
+
+            if kind in ("refresh", "prepare", "start", "answer"):
+                pair = action.get("pair")
+                if not isinstance(pair, str):
+                    raise ValueError("Invalid refinement identity.")
+                criterion, choice = action.get("criterion"), action.get("choice")
+                previous = judgments(records[pair]) if pair in records else {}
+                if kind == "answer" and (
+                    criterion not in criteria or not isinstance(choice, str) or choice not in choices
+                ):
+                    raise ValueError("Invalid refinement judgment.")
+                if kind == "answer" and criterion in previous:
+                    if previous[criterion]["choice"] != choice:
+                        raise ValueError("This question already has a different judgment.")
+                elif not plan or pair != plan["pair"]:
+                    raise ValueError("This comparison changed. Reopen refinement from Results.")
+                elif kind == "answer":
+                    if criterion != pending_criterion(records, pair):
+                        raise ValueError("Answer the prompt question before judging the target effect.")
+                    located = locate(plan, frozen=True)
+                    if not plan.get("ready") or not all(located):
+                        raise ValueError("Both original comparison images must still be available.")
+                    outputs = [found[0].identity for found in located]
+                    if previous and records[pair]["outputs"] != outputs:
+                        raise ValueError("The original A/B images are no longer available.")
+                    record = {
+                        "answers": {
+                            **previous,
+                            criterion: {"choice": choice, "exploratory": any(found[1] for found in located)},
+                        },
+                        "weights": [variant["weight"] for variant in plan["variants"]],
+                        "outputs": outputs,
+                        "linked": [variant for variant in plan["variants"] if variant.get("config")],
+                    }
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS refinement_thresholds (session TEXT NOT NULL, "
+                        "context TEXT NOT NULL, pair TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session, context, pair))"
+                    )
+                    db.execute(
+                        "INSERT INTO refinement_thresholds VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(session, context, pair) DO UPDATE SET data=excluded.data",
+                        (session, context, pair, canonical(record)),
+                    )
+                    records[pair] = record
+                    for variant, found in zip(plan["variants"], located, strict=True):
+                        if not found[1]:
+                            variants[variant["weight"]] = found[0]
+                            available[found[0].identity] = found[0]
+                    if pending_criterion(records, pair) is None:
+                        db.execute(
+                            "DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context)
+                        )
+                        plan = None
+
+            signals = discovery_signals(db)
+            support = estimate_support(signals, all_records)
+            card = projection(identity, records, variants, signals.get(context, {}), support.get(target, {}))
+            if plan is None:
+                weights = next_pair(variants, records)
+                reason = "Compare neighboring saved weights."
+                if weights is None:
+                    proposal = missing_pair(variants, records)
+                    if proposal is None:
+                        return {"card": {**card, "notice": no_pair}, "reason": no_pair}
+                    weights, reason = proposal
+                pair = uuid.uuid4().hex
+                random.SystemRandom().shuffle(weights)
+                plan = {
+                    "pair": pair,
+                    "anchor": identity,
+                    "reason": reason,
+                    "variants": [
+                        {"weight": weight, "output": variants[weight].identity if weight in variants else None}
+                        for weight in weights
+                    ],
+                }
+            located = locate(plan, frozen=plan.get("ready", False))
+            if not all(located):
+                plan["ready"] = False
+                missing, commands = [], []
+                blocked = None
+                raw = source.execute(
+                    "SELECT request_json FROM attempts WHERE attempt_id=?", (base.identity.rsplit(":", 1)[0],)
+                ).fetchone()
+                pending_configs = []
+                for slot, (variant, found) in enumerate(zip(plan["variants"], located, strict=True)):
+                    if found:
+                        continue
+                    weight = variant["weight"]
+                    reference = variant["output"] is not None
+                    missing.append({"weight": weight, "reference": reference})
+                    if reference:
+                        blocked = "Restore the original saved reference, then use Check for saved images."
+                        continue
+                    name = variant.get("config") or refine.config_name(plan["pair"], slot)
+                    path = config_dir / name
+                    try:
+                        if not raw or not config_allowed or local_path(path) != path:
+                            raise ValueError("The original request or a safe config destination is unavailable.")
+                        content, command = refine.config_command(
+                            json.loads(raw[0]), target, weight, base.settings["backend"], state, path
+                        )
+                        if path.exists():
+                            if not path.is_file() or path.read_bytes() != content:
+                                raise ValueError(
+                                    "A different command config already exists and will not be overwritten."
+                                )
+                            variant["config"] = name
+                            commands.append({"weight": weight, "command": command})
+                        else:
+                            pending_configs.append((variant, path, content, command))
+                    except (OSError, ValueError) as exc:
+                        blocked = blocked or str(exc)
+                if kind == "prepare" and not blocked and pending_configs:
+                    config_dir.mkdir(exist_ok=True)
+                    for variant, path, content, command in pending_configs:
+                        try:
+                            with path.open("xb") as stream:
+                                stream.write(content)
+                        except FileExistsError:
+                            if local_path(path) != path or not path.is_file() or path.read_bytes() != content:
+                                raise ValueError("A different command config exists; it was not overwritten.") from None
+                        variant["config"] = path.name
+                        commands.append({"weight": variant["weight"], "command": command})
+                    pending_configs.clear()
+                recoverable = any(variant["reference"] for variant in missing)
+                if blocked:
+                    blockers[context] = {"reason": blocked, "recoverable": recoverable}
+                else:
+                    blockers.pop(context, None)
+                store(plan)
+                return {
+                    "card": {**card, **readiness(identity, variants, records, plan)},
+                    "pending": plan["pair"],
+                    "reason": plan["reason"],
+                    "missing": missing,
+                    "slots": slot_status,
+                    "blocked": blocked,
+                    "can_check": not blocked or recoverable,
+                    "commands": commands if not blocked else [],
+                    "prepare_count": len(pending_configs) if not blocked else 0,
+                    "engine": refine.engine_name(base.settings["backend"]),
+                }
+
+            was_ready = plan.get("ready", False)
+            plan["ready"] = True
+            blockers.pop(context, None)
+            card.update(readiness(identity, variants, records, plan))
+            store(plan)
+            if kind in ("refresh", "prepare") or (
+                kind in ("open", "answer")
+                and not was_ready
+                and any(variant.get("config") for variant in plan["variants"])
+            ):
+                return {
+                    "card": card,
+                    "pending": plan["pair"],
+                    "slots": slot_status,
+                    "start_ready": True,
+                    "reason": "Both saved images are linked to this comparison.",
+                }
+            previews = []
+            for label, found in zip("AB", located, strict=True):
+                url = f"/refinement-images/{plan['pair']}/{label}.png"
+                images[url] = found[0].image
+                previews.append({"label": label, "url": url})
+            return {
+                "card": card,
+                "pair": plan["pair"],
+                "criterion": pending_criterion(records, plan["pair"]),
+                "images": previews,
+                "exploratory": any(found[1] for found in located),
+                "prompt": base.settings["request"]["prompt"],
+                "companions": [item.name for item in stack if item.weight != 0],
+            }
 
     def open_case(position):
         with closing(review_connection(review_path)) as db, db:
@@ -835,6 +1593,16 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             elif self.path in ("/", "/index.html"):
                 self.start_response(200, "text/html; charset=utf-8", len(html))
                 self.wfile.write(html)
+            elif self.path == "/results":
+                if not self.valid_token():
+                    self.reply(403, error="Reopen the current gallery URL.")
+                    return
+                try:
+                    summary = results()
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
+                else:
+                    self.reply(200, **summary)
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
@@ -869,7 +1637,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
             if not self.allowed_request(post=True):
                 self.reply(403, error="Save requests must come from this gallery.")
                 return
-            if self.path != "/save-votes":
+            if self.path not in ("/save-votes", "/refine"):
                 self.reply(404, error="Not found.")
                 return
             if not self.valid_token():
@@ -897,7 +1665,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 self.reply(400, error="Votes do not match this gallery or the answers are invalid.")
                 return
             try:
-                saved = save_action(action)
+                saved = threshold_action(action) if self.path == "/refine" else save_action(action)
             except ValueError as exc:
                 self.reply(409, error=str(exc))
                 return
@@ -1003,8 +1771,7 @@ def main():
         if unavailable:
             print(f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True)
         if not unfinished:
-            print("No unfinished cases in this review queue; no gallery written.")
-            return 0
+            print("No unfinished cases in this review queue; opening the gallery for Results.")
         targets = len({unique[key][0] for key in queue})
         print("Writing gallery…", flush=True)
         token = secrets.token_urlsafe(32)
@@ -1013,7 +1780,18 @@ def main():
             f"Queued {len(queue)} of {total} cases across {targets} distinct targets.\nGallery file: {destination}",
             flush=True,
         )
-        serve_gallery(review_path, session, queue, unique, html, token, open_browser=not args.no_open)
+        serve_gallery(
+            review_path,
+            session,
+            queue,
+            unique,
+            html,
+            token,
+            open_browser=not args.no_open,
+            state=state,
+            fresh=args.ignore_history,
+            rows=rows,
+        )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
         return 1
