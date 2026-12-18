@@ -22,7 +22,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
-- Discovery prioritizes unreviewed saved comparisons by the evidence they can add, including LoRA stack additions, removals and swaps. Seed and sampler no longer split comparable images in Discovery or fixed-stack Refine.
+- Discovery explores diverse LoRAs, companion stacks and image contexts before repeating a subject, using informative blind evidence to guide priorities. Ranking refreshes in the background after batches of five completed comparisons, preserving opened cases and the next five prepared slots. Previously opened comparisons can resume from their saved output IDs even if candidate selection changes. Seed and sampler no longer split comparable images in Discovery or fixed-stack Refine (#694).
 
 - In LoRA refinement, edit the first answer from the second question without changing the image order. Returning to Results scrolls to the LoRA card and highlights it in blue for five seconds.
 
