@@ -49,6 +49,7 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
     coverage = dict.fromkeys(("blind", "other_completed", "partial", "opened_only", "inconsistent"), 0)
     agreement = dict.fromkeys(("same_image", "different_image", "without_two_images"), 0)
     groups, completed = {}, []
+    set_stats = {question: Counter() for question in QUESTIONS}
     for identity, raw, complete in db.execute(
         "SELECT case_id, data, complete FROM votes WHERE session=?", (session_id,)
     ):
@@ -74,12 +75,28 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
         roles = {label: _role(image, highest) for label, image in images.items()}
         options = tuple(role for role in ROLES if role in roles.values())
         picks = {question: roles.get(choice, choice) for question, choice in choices.items()}
+        set_answers = {}
+        for question, answer in answers.items():
+            if answer["choice"] != "set":
+                continue
+            accepted = set(answer["selected"])
+            set_answers[question] = [
+                {
+                    "label": label,
+                    "weight": image["target_weight"],
+                    "output": image["output_id"],
+                    "passed": image["output_id"] in accepted,
+                }
+                for label, image in sorted(images.items())
+            ]
         winners = [images[choice]["output_id"] for choice in choices.values() if choice in images]
         comparison = (
             ("same_image" if winners[0] == winners[1] else "different_image")
             if len(winners) == len(QUESTIONS)
             else "without_two_images"
         )
+        if set_answers:
+            comparison = "set_answer"
         companions = companion_count(identity, record) if companion_count is not None else None
         completed.append(
             {
@@ -89,6 +106,7 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
                 "companions": companions,
                 "weights": {roles[label]: image["target_weight"] for label, image in images.items()},
                 "answers": picks,
+                "set_answers": set_answers,
                 "blind": blind,
                 "comparison": comparison,
             }
@@ -96,7 +114,16 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
         if not blind:
             continue
 
-        agreement[comparison] += 1
+        if not set_answers:
+            agreement[comparison] += 1
+        for question, outcomes in set_answers.items():
+            stats = set_stats[question]
+            stats["answers"] += 1
+            stats["offered"] += len(outcomes)
+            stats["passed"] += sum(choice["passed"] for choice in outcomes)
+            stats["failed"] += sum(not choice["passed"] for choice in outcomes)
+        if len(set_answers) == len(QUESTIONS):
+            continue
         group = groups.setdefault(
             (len(images), options),
             {
@@ -104,11 +131,14 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
                 "options": options,
                 "cases": 0,
                 "answers": {question: Counter() for question in QUESTIONS},
+                "legacy_denominators": Counter(),
             },
         )
         group["cases"] += 1
         for question, pick in picks.items():
-            group["answers"][question][pick] += 1
+            if question not in set_answers:
+                group["answers"][question][pick] += 1
+                group["legacy_denominators"][question] += 1
 
     completed.sort(
         key=lambda case: (
@@ -123,5 +153,6 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
         "coverage": coverage,
         "option_groups": [group for _, group in sorted(groups.items())],
         "agreement": agreement,
+        "set_stats": set_stats,
         "completed": completed,
     }

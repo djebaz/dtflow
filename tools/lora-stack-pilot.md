@@ -47,6 +47,8 @@ Use `-r` or `--ignore-history` to start a fresh pass without applying prior vote
 
 ## Voting
 
+In Discovery, plain-click an image to inspect it. Ctrl+click or the physical number keys **1–4** (top row without Shift on AZERTY, or numeric keypad) toggle the offered images left to right with a blue outline. **Enter**, including numpad Enter, saves a non-empty set for the current question. Every selected image passes that question; unselected offered images fail it. A letter button still casts its existing preference answer. Use the explicit None/Cannot tell/Skip controls when appropriate. The two questions are saved separately.
+
 Review one case at a time. The fixed-height context strip sits immediately above the uncropped images; smaller windows and higher zoom can scroll. Click an image to inspect it at native size. The shared prompt and active companion names do not reveal settings. Target weights, which image has the target disabled or removed, and per-image settings stay hidden until explicit reveal. There are exactly two questions:
 
 1. **Which image best follows the prompt?** The strip shows the shared effective prompt. Use **Full prompt** to read it in a separate scrollable panel. Judge how well the image follows the prompt, not whether you would keep it.
@@ -68,6 +70,8 @@ Vote export schema **2** records the target LoRA identifier and maps each displa
 The gallery and review database are private review material. The database holds case and output IDs, target weights (including zero versus removal), shuffled labels, notes, and answer-time reveal flags. It doesn't copy prompts or output paths into vote records. Notes are saved as entered, so don't paste private prompts or paths into them. Selected images are served in place, not copied. Use the printed loopback URL, not a hosted preview.
 
 ## Results
+
+Results separates Discovery set-answer counts from legacy preference counts. **Details** exposes image-level pass/fail evidence, its context and blocked estimates. An estimated overlap based on a set answer must be supported by the same output, without conflicting prompt evidence or a rejection of the companion group on that output. Prompt and companion-preservation halos fade to zero at a rejected or conflicting weight in the same context. These visual boundaries are not judgments on intervening weights. Companion group failure does not identify a failed individual LoRA or cut its lavender halo. Confirmed Sweet Spots still require controlled refinement.
 
 Results defaults to **Analysis priority**. **Ready to vote** is first, followed by batch follow-up, missing images, blockers and finished comparisons. The groups start expanded. Within ready votes, the pilot puts checks of estimated Sweet Spots and partially judged weights ahead of routine comparisons. Choose **Alphabetical (A–Z)** for a single list with a small, non-interactive group badge on each card. The last choice is saved in the gallery's local review database and survives a server restart, including a change of port.
 

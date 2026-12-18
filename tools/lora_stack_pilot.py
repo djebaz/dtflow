@@ -368,11 +368,35 @@ def case_id(case):
     return stable_case_id(target, (row.identity for _, row in variants))
 
 
+def valid_selection(values, offered):
+    return (
+        isinstance(values, list)
+        and 0 < len(values) <= len(offered)
+        and all(isinstance(value, str) and value in offered for value in values)
+        and len(set(values)) == len(values)
+    )
+
+
 def validate_answers(answers, labels):
     if not isinstance(answers, dict) or answers.keys() != VOTE_CHOICES.keys():
         raise ValueError("invalid question set")
     for key, answer in answers.items():
-        if not isinstance(answer, dict) or answer.keys() != {"choice", "revealed_before_vote"}:
+        if not isinstance(answer, dict):
+            raise ValueError("invalid answer fields")
+        fields = {"choice", "revealed_before_vote"}
+        if answer.get("choice") == "set":
+            if answer.keys() != fields | {"offered", "selected"}:
+                raise ValueError("invalid selection answer fields")
+            offered = {entry["output_id"] for entry in labels.values()}
+            if (
+                not valid_selection(answer["offered"], offered)
+                or len(answer["offered"]) != len(offered)
+                or not valid_selection(answer["selected"], offered)
+                or type(answer["revealed_before_vote"]) is not bool
+            ):
+                raise ValueError("invalid recorded image selection")
+            continue
+        if answer.keys() != fields:
             raise ValueError("invalid answer fields")
         choice, revealed = answer["choice"], answer["revealed_before_vote"]
         if choice is None:
@@ -398,7 +422,7 @@ def read_votes(path):
             if not isinstance(target, str) or not target or identity in seen:
                 raise ValueError("missing target or duplicate case ID")
             labels = item["display_to_output"]
-            if not isinstance(labels, dict) or set(labels) not in ({"A", "B"}, {"A", "B", "C"}):
+            if not isinstance(labels, dict) or set(labels) not in ({"A", "B"}, {"A", "B", "C"}, {"A", "B", "C", "D"}):
                 raise ValueError("invalid display labels")
             output_ids = set()
             for entry in labels.values():
@@ -707,7 +731,18 @@ def case_view(case, record, revision, index, total, images):
             "images": previews,
         },
         "state": {
-            "answers": record["answers"],
+            "answers": {
+                question: answer
+                if answer["choice"] != "set"
+                else {
+                    "choice": "set",
+                    "revealed_before_vote": answer["revealed_before_vote"],
+                    "selected": [
+                        label for label, saved in sorted(labels.items()) if saved["output_id"] in answer["selected"]
+                    ],
+                }
+                for question, answer in record["answers"].items()
+            },
             "note": record["note"],
             "revealed": record["revealed"],
             "revision": revision,
@@ -849,28 +884,57 @@ def serve_gallery(
 
     def discovery_signals(db):
         signals = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+        signed = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
+        answered_sets = defaultdict(list)
         for identity, data in db.execute("SELECT case_id, data FROM votes WHERE session=?", (session,)):
             record = json.loads(data)
-            if companion_count(identity, record) is None:
+            companion_total = companion_count(identity, record)
+            if companion_total is None:
                 continue
             target, original = cases[identity]
             by_label = record["display_to_output"]
             outputs = {row.identity: row for _, row in original}
             for question in QUESTIONS:
                 answer = record["answers"][question]
-                picked = by_label.get(answer["choice"])
-                if answer["revealed_before_vote"] is not False or picked is None:
+                if answer["revealed_before_vote"] is not False:
                     continue
-                row = outputs[picked["output_id"]]
-                for index, entry in enumerate(row.stack):
-                    context = attribution.get((row.identity, index))
-                    if context is None:
-                        continue
-                    signal = (
-                        "prompt" if question == "prompt_fidelity" else ("plum" if entry.name == target else "lavender")
+                is_set = answer["choice"] == "set"
+                if is_set:
+                    selected = set(answer["selected"])
+                    picks = [(output, output in selected) for output in answer["offered"] if output in outputs]
+                    weights = {row.identity: weight for weight, row in original}
+                    answered_sets[contexts[identity][-1]].append(
+                        {
+                            "case": identity,
+                            "question": question,
+                            "outputs": [
+                                {"output": output, "weight": weights[output], "passed": passed}
+                                for output, passed in picks
+                            ],
+                        }
                     )
-                    signals[context][signal][entry.weight].add((identity, row.identity))
-        return signals
+                else:
+                    picked = by_label.get(answer["choice"])
+                    picks = ((picked["output_id"], True),) if picked else ()
+                for output, passed in picks:
+                    row = outputs[output]
+                    for index, entry in enumerate(row.stack):
+                        context = attribution.get((row.identity, index))
+                        if context is None:
+                            continue
+                        if question == "prompt_fidelity":
+                            lane = "prompt"
+                        elif entry.name == target:
+                            lane = "plum"
+                        else:
+                            # A group failure cannot identify the failing companion or the target's own effect.
+                            lane = "lavender" if passed else "companion_group"
+                        key = (identity, row.identity)
+                        if passed and (not is_set or question == "prompt_fidelity" or companion_total):
+                            signals[context][lane][entry.weight].add(key)
+                        if is_set and (question == "prompt_fidelity" or companion_total):
+                            signed[context][lane][entry.weight][key] = passed
+        return signals, signed, answered_sets
 
     criteria = ("prompt", "effect")
     choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
@@ -942,32 +1006,58 @@ def serve_gallery(
             return "rejected"
         return "untested" if marks is None else "uncertain"
 
-    def estimate_support(signals, records):
+    def estimate_support(signals, signed, records):
         support = defaultdict(lambda: defaultdict(dict))
+        blocked = defaultdict(dict)
         for context, lanes in signals.items():
             prompt, lavender = lanes.get("prompt", {}), lanes.get("lavender", {})
             target = contexts[by_context[context]][0]
             grades = evidence(records.get(context, {}))
-            for weight in prompt.keys() & lavender.keys():
-                if any(False in grades.get((criterion, weight), ()) for criterion in criteria):
+            marks = signed.get(context, {})
+            for weight in (prompt.keys() | marks.get("prompt", {}).keys()) & lavender.keys():
+                prompt_marks = marks.get("prompt", {}).get(weight, {})
+                group_marks = marks.get("companion_group", {}).get(weight, {})
+                lavender_marks = marks.get("lavender", {}).get(weight, {})
+                if False in prompt_marks.values():
+                    blocked[context][weight] = (
+                        "Conflicting Discovery prompt judgments" if prompt.get(weight) else "Discovery prompt rejected"
+                    )
                     continue
+                if any(False in grades.get((criterion, weight), ()) for criterion in criteria):
+                    blocked[context][weight] = "Direct refinement rejected at least one criterion"
+                    continue
+                allowed_prompt, allowed_effect = prompt.get(weight, set()), lavender[weight]
+                if prompt_marks or lavender_marks or group_marks:
+                    rejected = {output for (_, output), passed in group_marks.items() if not passed}
+                    joint = {output for _, output in allowed_prompt} & {output for _, output in allowed_effect}
+                    if not (joint - rejected):
+                        blocked[context][weight] = (
+                            "Companion effects rejected on the matching output"
+                            if joint
+                            else "No saved output passed both Discovery questions"
+                        )
+                        continue
+                    joint -= rejected
+                    allowed_prompt = {key for key in allowed_prompt if key[1] in joint}
+                    allowed_effect = {key for key in allowed_effect if key[1] in joint}
                 support[target][weight][context] = {
-                    "prompt": sorted(prompt[weight]),
-                    "lavender": sorted(lavender[weight]),
+                    "prompt": sorted(allowed_prompt),
+                    "lavender": sorted(allowed_effect),
                     "plum": sorted(lanes.get("plum", {}).get(weight, ())),
                 }
-        return support
+        return support, blocked
 
     def unique_images(sources):
         return len({output for _, output in sources})
 
-    def projection(identity, records, variants, signals, support):
+    def projection(identity, records, variants, signals, support, signed, blocked, answered_sets):
         target, base, _, _, stack, context = contexts[identity]
         grades = evidence(records)
         weights = (
             set(variants)
             | {weight for _, weight in grades}
             | {weight for counts in signals.values() for weight in counts}
+            | {weight for counts in signed.values() for weight in counts}
         )
         stops = {
             lane: sorted(
@@ -977,6 +1067,9 @@ def serve_gallery(
             )
             for lane, criterion in (("prompt", "prompt"), ("lavender", "effect"))
         }
+        for lane in ("prompt", "plum"):
+            rejected = {weight for weight, marks in signed.get(lane, {}).items() if False in marks.values()}
+            stops[lane] = sorted(set(stops.get(lane, [])) | rejected)
         estimate = [
             {"weight": weight, "local": context in contexts_at_weight, "contexts": contexts_at_weight}
             for weight, contexts_at_weight in sorted(support.items())
@@ -1003,6 +1096,15 @@ def serve_gallery(
                 for lane, counts in signals.items()
             },
             "discovery_stops": stops,
+            "discovery_context": context[:12],
+            "discovery_answered_sets": answered_sets,
+            "discovery_set_details": [
+                {"lane": lane, "weight": weight, "case": case, "output": output, "passed": passed}
+                for lane, counts in sorted(signed.items())
+                for weight, marks in sorted(counts.items())
+                for (case, output), passed in sorted(marks.items())
+            ],
+            "discovery_estimate_blocks": sorted(blocked.items()),
             "estimated_weights": estimated,
             "estimate_support": estimate,
             "judgments": list(records.values()),
@@ -1107,7 +1209,7 @@ def serve_gallery(
             db.execute("BEGIN")
             order = get_result_order(db)
             summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
-            signals = discovery_signals(db)
+            signals, signed, answered_sets = discovery_signals(db)
             plans = {}
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
                 plans = {
@@ -1117,7 +1219,7 @@ def serve_gallery(
                     )
                 }
             records = threshold_records(db)
-        support = estimate_support(signals, records)
+        support, blocked = estimate_support(signals, signed, records)
 
         # For an unjudged LoRA, show its strongest discovery context.
         # Pending plans and existing judgments keep their own context.
@@ -1155,7 +1257,16 @@ def serve_gallery(
                 target = contexts[identity][0]
                 judgments = records.get(context, {})
                 variants = refinement_candidates(identity, judgments, source)
-                card = projection(identity, judgments, variants, signals.get(context, {}), support.get(target, {}))
+                card = projection(
+                    identity,
+                    judgments,
+                    variants,
+                    signals.get(context, {}),
+                    support.get(target, {}),
+                    signed.get(context, {}),
+                    blocked.get(context, {}),
+                    answered_sets.get(context, []),
+                )
                 card.update(card_readiness(identity, variants, judgments, plans.get(context), card))
                 targets.append(card)
         return {**summary, "targets": targets, "order": order, "pass_id": session[:8], "fresh": fresh}
@@ -1470,9 +1581,18 @@ def serve_gallery(
                         )
                         plan = None
 
-            signals = discovery_signals(db)
-            support = estimate_support(signals, all_records)
-            card = projection(identity, records, variants, signals.get(context, {}), support.get(target, {}))
+            signals, signed, answered_sets = discovery_signals(db)
+            support, estimate_blocks = estimate_support(signals, signed, all_records)
+            card = projection(
+                identity,
+                records,
+                variants,
+                signals.get(context, {}),
+                support.get(target, {}),
+                signed.get(context, {}),
+                estimate_blocks.get(context, {}),
+                answered_sets.get(context, []),
+            )
             if batch_completed:
                 card.update(card_readiness(identity, variants, records, None, card))
                 return {"card": card, "completed": True, "reason": "Both refinement judgments saved."}
@@ -2265,6 +2385,8 @@ def serve_gallery(
             raise ValueError("Invalid review action.")
         if action["kind"] == "answer":
             keys |= {"question", "choice"}
+            if action.get("choice") == "set":
+                keys.add("selected")
         if (
             action.keys() != keys
             or not isinstance(action["case_id"], str)
@@ -2293,14 +2415,21 @@ def serve_gallery(
                         not isinstance(question, str)
                         or question not in VOTE_CHOICES
                         or not isinstance(choice, str)
-                        or choice not in (record["display_to_output"].keys() | VOTE_CHOICES[question])
+                        or choice not in (record["display_to_output"].keys() | VOTE_CHOICES[question] | {"set"})
                     ):
                         raise ValueError("Invalid answer for this question.")
                     if choice == "none_visible" and not any(
                         not inactive for _, inactive in case_companions(cases[identity])
                     ):
                         raise ValueError("None visible requires an active companion LoRA.")
-                    record["answers"][question] = {"choice": choice, "revealed_before_vote": record["revealed"]}
+                    answer = {"choice": choice, "revealed_before_vote": record["revealed"]}
+                    if choice == "set":
+                        labels = record["display_to_output"]
+                        if not valid_selection(action["selected"], labels):
+                            raise ValueError("Select one or more images from this case.")
+                        answer["offered"] = [image["output_id"] for _, image in sorted(labels.items())]
+                        answer["selected"] = [labels[label]["output_id"] for label in sorted(action["selected"])]
+                    record["answers"][question] = answer
                 elif action["kind"] == "reveal":
                     record["revealed"] = True
                 record["note"] = action["note"]
