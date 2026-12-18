@@ -654,6 +654,7 @@ def prepare_review(path, session, cases, reviewed, limit, fresh, discovery_info=
                 if key in discovery_info
             }
             unique_pending = {}
+
             def preference(key):
                 return key not in own, discovery_info[key]["kind"] != "exact", key
 
@@ -2712,8 +2713,14 @@ def serve_gallery(
             else:
                 record, revision, _, _ = saved
             return case_view(
-                cases[identity], record, revision, position, len(queue), images,
-                discovery_info.get(identity), priority_reasons.get(identity),
+                cases[identity],
+                record,
+                revision,
+                position,
+                len(queue),
+                images,
+                discovery_info.get(identity),
+                priority_reasons.get(identity),
             )
 
     def save_action(action):
@@ -2777,9 +2784,7 @@ def serve_gallery(
                     (canonical(record), revision, int(complete), encoded, session, identity),
                 )
                 if complete and not was_complete and discovery_info:
-                    opened = {
-                        key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))
-                    }
+                    opened = {key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))}
                     movable = [i for i in range(positions[identity] + 1, len(queue)) if queue[i] not in opened]
                     ranked, reasons = discovery.rank_cases(
                         (queue[i] for i in movable), discovery_info, discovery_history(db, session, fresh)
@@ -2791,8 +2796,14 @@ def serve_gallery(
                     priority_reasons.update(reasons)
                     db.execute("UPDATE sessions SET queue=? WHERE id=?", (canonical(queue), session))
             return case_view(
-                cases[identity], record, revision, positions[identity], len(queue), images,
-                discovery_info.get(identity), priority_reasons.get(identity),
+                cases[identity],
+                record,
+                revision,
+                positions[identity],
+                len(queue),
+                images,
+                discovery_info.get(identity),
+                priority_reasons.get(identity),
             )
 
     class Server(ThreadingHTTPServer):

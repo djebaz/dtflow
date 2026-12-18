@@ -114,7 +114,9 @@ def summarize_votes(db, session_id, *, positions=None, companion_count=None):
                 "companions": companions,
                 "stack_comparison": stack_comparison,
                 "weights": (
-                    {} if stack_comparison else {roles[label]: image["target_weight"] for label, image in images.items()}
+                    {}
+                    if stack_comparison
+                    else {roles[label]: image["target_weight"] for label, image in images.items()}
                 ),
                 "answers": picks,
                 "set_answers": set_answers,

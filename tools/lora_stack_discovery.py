@@ -7,7 +7,9 @@ from itertools import combinations
 
 
 def fingerprint(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
 
 
 def comparison_key(row):
@@ -92,9 +94,13 @@ def extra_cases(rows, keys, target):
             continue
         seen.add(signature)
         yield (
-            primary,
-            [(next((entry.weight for entry in row.stack if entry.name == primary), None), row) for row in choices],
-        ), "stack", tuple(entry[0] for entry in anchor if entry[3] > 0)
+            (
+                primary,
+                [(next((entry.weight for entry in row.stack if entry.name == primary), None), row) for row in choices],
+            ),
+            "stack",
+            tuple(entry[0] for entry in anchor if entry[3] > 0),
+        )
 
 
 def rank_cases(ids, metadata, history):
@@ -114,8 +120,10 @@ def rank_cases(ids, metadata, history):
         for question, answer in answers.items():
             ids_by_label = {key: value["output_id"] for key, value in images.items()}
             selected = (
-                answer["selected"] if answer["choice"] == "set"
-                else [ids_by_label[answer["choice"]]] if answer["choice"] in ids_by_label
+                answer["selected"]
+                if answer["choice"] == "set"
+                else [ids_by_label[answer["choice"]]]
+                if answer["choice"] in ids_by_label
                 else []
             )
             if selected:
