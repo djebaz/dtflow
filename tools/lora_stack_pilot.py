@@ -732,10 +732,14 @@ def case_view(case, record, revision, index, total, images):
         },
         "state": {
             "answers": {
-                question: answer if answer["choice"] != "set" else {
+                question: answer
+                if answer["choice"] != "set"
+                else {
                     "choice": "set",
                     "revealed_before_vote": answer["revealed_before_vote"],
-                    "selected": [label for label, saved in sorted(labels.items()) if saved["output_id"] in answer["selected"]],
+                    "selected": [
+                        label for label, saved in sorted(labels.items()) if saved["output_id"] in answer["selected"]
+                    ],
                 }
                 for question, answer in record["answers"].items()
             },
@@ -899,13 +903,16 @@ def serve_gallery(
                     selected = set(answer["selected"])
                     picks = [(output, output in selected) for output in answer["offered"] if output in outputs]
                     weights = {row.identity: weight for weight, row in original}
-                    answered_sets[contexts[identity][-1]].append({
-                        "case": identity, "question": question,
-                        "outputs": [
-                            {"output": output, "weight": weights[output], "passed": passed}
-                            for output, passed in picks
-                        ],
-                    })
+                    answered_sets[contexts[identity][-1]].append(
+                        {
+                            "case": identity,
+                            "question": question,
+                            "outputs": [
+                                {"output": output, "weight": weights[output], "passed": passed}
+                                for output, passed in picks
+                            ],
+                        }
+                    )
                 else:
                     picked = by_label.get(answer["choice"])
                     picks = ((picked["output_id"], True),) if picked else ()
@@ -1025,8 +1032,9 @@ def serve_gallery(
                     joint = {output for _, output in allowed_prompt} & {output for _, output in allowed_effect}
                     if not (joint - rejected):
                         blocked[context][weight] = (
-                            "Companion effects rejected on the matching output" if joint else
-                            "No saved output passed both Discovery questions"
+                            "Companion effects rejected on the matching output"
+                            if joint
+                            else "No saved output passed both Discovery questions"
                         )
                         continue
                     joint -= rejected
@@ -1250,8 +1258,14 @@ def serve_gallery(
                 judgments = records.get(context, {})
                 variants = refinement_candidates(identity, judgments, source)
                 card = projection(
-                    identity, judgments, variants, signals.get(context, {}), support.get(target, {}),
-                    signed.get(context, {}), blocked.get(context, {}), answered_sets.get(context, []),
+                    identity,
+                    judgments,
+                    variants,
+                    signals.get(context, {}),
+                    support.get(target, {}),
+                    signed.get(context, {}),
+                    blocked.get(context, {}),
+                    answered_sets.get(context, []),
                 )
                 card.update(card_readiness(identity, variants, judgments, plans.get(context), card))
                 targets.append(card)
@@ -1570,8 +1584,14 @@ def serve_gallery(
             signals, signed, answered_sets = discovery_signals(db)
             support, estimate_blocks = estimate_support(signals, signed, all_records)
             card = projection(
-                identity, records, variants, signals.get(context, {}), support.get(target, {}),
-                signed.get(context, {}), estimate_blocks.get(context, {}), answered_sets.get(context, []),
+                identity,
+                records,
+                variants,
+                signals.get(context, {}),
+                support.get(target, {}),
+                signed.get(context, {}),
+                estimate_blocks.get(context, {}),
+                answered_sets.get(context, []),
             )
             if batch_completed:
                 card.update(card_readiness(identity, variants, records, None, card))
