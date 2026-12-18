@@ -6,7 +6,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- The private LoRA stack pilot shows separate target-effect and prompt-match weight scales for a recorded stack. Blind refinement uses saved image pairs and can prepare manual commands for missing variants when the original engine and assets can be preserved. Highlighted Sweet spot points passed both criteria in that context. Expand Details for discovery counts, agreement and completed cases.
+- The private [LoRA stack pilot](../../tools/lora-stack-pilot.md#results) shows overlapping prompt-match and target-effect bands. Soft discovery halos suggest weights worth a closer look; blind two-question refinement confirms which tested weights pass both criteria in the same context. When a comparison needs images, eligible requests offer manual generation commands and can link the saved results back to that pair (#687).
 
 - Browse Civitai cards offer read-only LoRA Details before and after download. Example thumbnails sit beside their own prompts and settings, with expandable prompt previews and full settings values on hover, and photos without settings share a compact grid. Details can fill in missing settings from Civitai when you open it or switch versions, without downloading the LoRA or changing your download selection (#677, iteration 2).
 
@@ -42,5 +42,5 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Release audit
 
-- PRs: #664, #666, #671, #673, #674, #675.
-- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, and centralized descriptive LoRA metadata with legacy migration.
+- PRs: #664, #666, #671, #673, #674, #675, #687.
+- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, centralized descriptive LoRA metadata with legacy migration, and discovery estimates and blind refinement in the private LoRA stack pilot.
