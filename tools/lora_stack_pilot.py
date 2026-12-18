@@ -66,6 +66,7 @@ SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
 SCAN_CACHE_VERSION = 2
 MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
 REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
+PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
 CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
 
@@ -1502,6 +1503,19 @@ def serve_gallery(
                 return False
             return True
 
+        def preferred_weight(midpoint, low, high, reference, tested):
+            preferred = PREFERRED_REFINEMENT_MIDPOINTS.get(midpoint)
+            # Favor the ramp weights without leaving the bracket or losing a viable comparison.
+            if (
+                preferred is not None
+                and low < preferred < high
+                and preferred not in tested
+                and preferred not in variants
+                and not below_generation_gap(reference, preferred)
+            ):
+                return preferred
+            return midpoint
+
         grades = evidence(records)
         attempted = {
             (criterion, weight)
@@ -1515,21 +1529,24 @@ def serve_gallery(
             for left, right in zip(numeric, numeric[1:], strict=False):
                 if {status(grades, criterion, left), status(grades, criterion, right)} != {"accepted", "rejected"}:
                     continue
-                candidate = refine.intermediate(
-                    left, right, {}, {weight for key, weight in attempted if key == criterion}
-                )
-                if candidate and wide_enough(left, candidate[0]):
-                    return [left, candidate[0]], "Test the gap between an accepted and a rejected weight."
+                tested = {weight for key, weight in attempted if key == criterion}
+                candidate = refine.intermediate(left, right, {}, tested)
+                if candidate:
+                    weight = preferred_weight(candidate[0], left, right, left, tested)
+                    if wide_enough(left, weight):
+                        return [left, weight], "Test the gap between an accepted and a rejected weight."
         if len(positive) == 1 and None in variants:
             high = positive[0]
-            candidate = refine.intermediate(0, high, {}, {weight for _, weight in attempted})
+            tested = {weight for _, weight in attempted}
+            candidate = refine.intermediate(0, high, {}, tested)
             if candidate:
-                mid = candidate[0]
+                mid = preferred_weight(candidate[0], 0, high, 0, tested)
                 if ("prompt", 0) not in attempted and 0 not in variants and wide_enough(0, mid):
                     return (
                         [0, mid],
                         "Compare explicit zero with a lighter weight; removal is a separate control.",
                     )
+                mid = preferred_weight(candidate[0], 0, high, high, tested)
                 if ("effect", mid) not in attempted and wide_enough(high, mid):
                     return [high, mid], "Compare the saved positive weight with a lighter target effect."
         return None, refinement_fine_enough if too_close else no_pair
