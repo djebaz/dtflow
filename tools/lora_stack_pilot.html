@@ -823,7 +823,8 @@
   }
 
   function awaitBatch(id, button) {
-    invalidateResults();
+    // The generation area tracks the running batch; keep the rendered cards
+    // usable as the baseline for the targeted refresh when it settles.
     awaitingBatch = id;
     paintBatchButton(button, "Starting…", true);
     batchNotice = "Batch confirmed. Waiting for the DTFlow queue…";
