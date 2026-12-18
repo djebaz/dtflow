@@ -1528,7 +1528,7 @@ def serve_gallery(
         if (
             not isinstance(identity, str)
             or identity not in contexts
-            or kind not in ("open", "refresh", "prepare", "start", "answer", "observe")
+            or kind not in ("open", "refresh", "prepare", "start", "answer", "revote_prompt", "observe")
         ):
             raise ValueError("Open the refinement from its Results card.")
         target, base, index, _, stack, context = contexts[identity]
@@ -1601,13 +1601,14 @@ def serve_gallery(
                 return located
 
             batch_completed = False
-            if kind in ("refresh", "prepare", "start", "answer", "observe"):
+            if kind in ("refresh", "prepare", "start", "answer", "revote_prompt", "observe"):
                 pair = action.get("pair")
                 if not isinstance(pair, str):
                     raise ValueError("Invalid refinement identity.")
                 criterion, choice = action.get("criterion"), action.get("choice")
                 previous = judgments(records[pair]) if pair in records else {}
-                if kind == "answer" and (
+                prompt_revision = records.get(pair, {}).get("prompt_revision", 0)
+                if kind in ("answer", "revote_prompt") and (
                     criterion not in criteria or not isinstance(choice, str) or choice not in choices
                 ):
                     raise ValueError("Invalid refinement judgment.")
@@ -1616,9 +1617,25 @@ def serve_gallery(
                         raise ValueError("This question already has a different judgment.")
                 elif not plan or pair != plan["pair"]:
                     raise ValueError("This comparison changed. Reopen refinement from Results.")
-                elif kind == "answer":
-                    if criterion != pending_criterion(records, pair):
+                elif kind in ("answer", "revote_prompt"):
+                    pending = pending_criterion(records, pair)
+                    editing = kind == "revote_prompt"
+                    if editing:
+                        if criterion != "prompt" or pending != "effect":
+                            raise ValueError("The prompt answer can only change before the target-effect answer.")
+                    elif criterion != pending:
                         raise ValueError("Answer the prompt question before judging the target effect.")
+                    revision_increment = 0
+                    if editing or criterion == "effect":
+                        expected = action.get("prompt_revision", None if editing else 0)
+                        if type(expected) is not int:
+                            raise ValueError("Invalid prompt revision.")
+                        duplicate_edit = (
+                            editing and expected + 1 == prompt_revision and previous["prompt"]["choice"] == choice
+                        )
+                        if expected != prompt_revision and not duplicate_edit:
+                            raise ValueError("The prompt answer changed. Reopen refinement before voting.")
+                        revision_increment = int(editing and not duplicate_edit)
                     located = locate(plan, frozen=True)
                     if not plan.get("ready") or not all(located):
                         raise ValueError("Both original comparison images must still be available.")
@@ -1630,6 +1647,7 @@ def serve_gallery(
                             **previous,
                             criterion: {"choice": choice, "exploratory": any(found[1] for found in located)},
                         },
+                        "prompt_revision": prompt_revision + revision_increment,
                         "weights": [variant["weight"] for variant in plan["variants"]],
                         "outputs": outputs,
                         "linked": [variant for variant in plan["variants"] if variant.get("config")],
@@ -1806,6 +1824,10 @@ def serve_gallery(
                 "card": card,
                 "pair": plan["pair"],
                 "criterion": pending_criterion(records, plan["pair"]),
+                "prompt_revision": records.get(plan["pair"], {}).get("prompt_revision", 0),
+                "prompt_answer": judgments(records[plan["pair"]]).get("prompt", {}).get("choice")
+                if plan["pair"] in records
+                else None,
                 "images": previews,
                 "exploratory": any(found[1] for found in located),
                 "prompt": base.settings["request"]["prompt"],

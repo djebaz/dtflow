@@ -1113,14 +1113,20 @@
         question.tabIndex = -1;
         const options = add(footer, "div");
         options.className = "choices";
-        comparison = {pair: result.pair, context, question, sync, criterion: result.criterion};
+        const editPrompt = add(footer, "button", "Edit answer 1");
+        const previousPrompt = add(footer, "p");
+        previousPrompt.className = "card-context";
+        buttons.push(editPrompt);
+        comparison = {pair: result.pair, context, question, sync, editPrompt, previousPrompt, editing: false};
         for (const [key, choice, label] of [
           ["A", "a", "A only"], ["B", "b", "B only"], ["T", "both", "Both"],
           ["N", "neither", "Neither"], ["U", "uncertain", "Cannot tell"],
         ]) {
           const answer = () => {
             if (!ready() || comparison?.pair !== result.pair) return;
-            act({kind: "answer", pair: result.pair, criterion: comparison.criterion, choice}, sync);
+            const {editing, criterion, promptRevision} = comparison;
+            act({kind: editing ? "revote_prompt" : "answer", pair: result.pair,
+              criterion: editing ? "prompt" : criterion, choice, prompt_revision: promptRevision}, sync);
           };
           const button = add(options, "button", key + " — " + label);
           button.onclick = answer;
@@ -1129,38 +1135,55 @@
         }
       }
       comparison.criterion = result.criterion;
-      const {context, question, sync} = comparison;
-      const prompt = result.criterion === "prompt";
-      status.textContent = (prompt ? "Question 1 of 2" : "Question 2 of 2") +
-        (result.exploratory ? " · Exploratory: recorded controls differ; judgments do not count toward the Sweet spot."
-          : " · Controlled comparison · weights hidden");
-      context.replaceChildren();
-      context.scrollLeft = context.scrollTop = 0;
-      if (prompt) {
-        context.removeAttribute("tabindex");
-        showPrompt(context, result.prompt);
-      } else {
-        context.tabIndex = 0;
-        add(context, "strong", "Target: " + displayTarget(item.target));
-        add(context, "span", result.companions.length ? "Active companions:" : "No active companions");
-        for (const name of result.companions) add(context, "span", displayTarget(name)).className = "companion-label";
+      comparison.promptRevision = result.prompt_revision;
+      comparison.editing = false;
+      const {context, question, sync, editPrompt, previousPrompt} = comparison;
+      function paintQuestion() {
+        const editing = comparison.editing;
+        const prompt = editing || result.criterion === "prompt";
+        editPrompt.hidden = result.criterion !== "effect";
+        editPrompt.textContent = editing ? "Keep answer 1" : "Edit answer 1";
+        previousPrompt.hidden = !editing;
+        const labels = {a: "A only", b: "B only", both: "Both", neither: "Neither", uncertain: "Cannot tell"};
+        previousPrompt.textContent = editing ? "Current answer: " + labels[result.prompt_answer] : "";
+        status.textContent = (prompt ? "Question 1 of 2" : "Question 2 of 2") +
+          (result.exploratory ? " · Exploratory: recorded controls differ; judgments do not count toward the Sweet spot."
+            : " · Controlled comparison · weights hidden");
+        context.replaceChildren();
+        context.scrollLeft = context.scrollTop = 0;
+        if (prompt) {
+          context.removeAttribute("tabindex");
+          showPrompt(context, result.prompt);
+        } else {
+          context.tabIndex = 0;
+          add(context, "strong", "Target: " + displayTarget(item.target));
+          add(context, "span", result.companions.length ? "Active companions:" : "No active companions");
+          for (const name of result.companions) add(context, "span", displayTarget(name)).className = "companion-label";
+        }
+        question.textContent = prompt ? "Which images follow the prompt well enough?"
+          : "Which images show enough of the intended target LoRA effect?";
+        sync();
+        question.focus({preventScroll: true});
       }
-      question.textContent = prompt ? "Which images follow the prompt well enough?"
-        : "Which images show enough of the intended target LoRA effect?";
-      sync();
-      question.focus({preventScroll: true});
+      editPrompt.onclick = () => {
+        if (working || retryPending || !active()) return;
+        comparison.editing = !comparison.editing;
+        paintQuestion();
+      };
+      paintQuestion();
     }
     async function act(fields, sync = () => {}) {
       if (working || !active()) return;
       working = true;
-      refinementSaving = fields.kind === "answer" || fields.kind === "prepare";
+      const savingJudgment = fields.kind === "answer" || fields.kind === "revote_prompt";
+      refinementSaving = savingJudgment || fields.kind === "prepare";
       retryPending = false;
       sync();
       const checking = fields.kind === "refresh"
         ? [...refinementPanel.querySelectorAll(".handoff-state:not([data-state='Image ready'])")]
         : [];
       for (const badge of checking) badge.textContent = "Checking";
-      status.textContent = fields.kind === "answer" ? "Saving judgment…"
+      status.textContent = savingJudgment ? "Saving judgment…"
         : fields.kind === "prepare" ? "Preparing local commands…" : "Checking saved comparisons…";
       try {
         const result = await request("/refine", JSON.stringify({case_id: item.id, ...fields}));
@@ -1171,8 +1194,8 @@
       } catch (error) {
         if (active()) {
           retryPending = true;
-          status.textContent = (fields.kind === "answer" ? "Save not confirmed. " : "") + error.message + " ";
-          const retry = add(status, "button", fields.kind === "answer" ? "Retry save" : "Retry");
+          status.textContent = (savingJudgment ? "Save not confirmed. " : "") + error.message + " ";
+          const retry = add(status, "button", savingJudgment ? "Retry save" : "Retry");
           retry.onclick = () => act(fields, sync);
           retry.focus();
         }
