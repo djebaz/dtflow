@@ -1391,9 +1391,7 @@ def serve_gallery(
             for variant in record.get("linked", []):
                 weight = variant["weight"]
                 if weight not in variants:
-                    match = reconcile(
-                        source, base, index, variant, variant["config"], saved_attempts=saved_attempts
-                    )
+                    match = reconcile(source, base, index, variant, variant["config"], saved_attempts=saved_attempts)
                     if match and not match[1]:
                         variants[weight] = match[0]
         for weight, entry in grid.items():
@@ -1598,7 +1596,12 @@ def serve_gallery(
                 context = contexts[identity][-1]
                 judgments = records.get(context, {})
                 variants = refinement_candidates(
-                    identity, judgments, source, grids[context], scanned=scanned[identity], saved_attempts=saved_attempts
+                    identity,
+                    judgments,
+                    source,
+                    grids[context],
+                    scanned=scanned[identity],
+                    saved_attempts=saved_attempts,
                 )
                 card = projection(
                     identity,
