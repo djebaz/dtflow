@@ -1183,7 +1183,7 @@
             selection.textContent = selected.size ? "Selected: " + [...selected].sort().join(", ") : "No images selected";
           }
           const isControl = label => (
-            result.criterion === "effect" && !comparison?.editing && label === result.effect_control
+            comparison?.criterion === "effect" && !comparison.editing && label === result.effect_control
           );
           syncControl = () => {
             const button = toggles.get(result.effect_control);

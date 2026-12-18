@@ -2815,7 +2815,9 @@ def serve_gallery(
                     grid_saved = (
                         grid and current == "succeeded" and base is not None and grid_output(source, base, index, entry)
                     )
-                    if grid_saved or (not grid and (voted or checked.get(pair, (False, False))[slot])):
+                    verified_slots = checked.get(pair, ())
+                    slot_saved = 0 <= slot < len(verified_slots) and verified_slots[slot]
+                    if grid_saved or (not grid and (voted or slot_saved)):
                         status = "saved"
                     elif current == "running" and active:
                         status = "running"
