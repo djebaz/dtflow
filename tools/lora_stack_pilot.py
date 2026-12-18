@@ -1080,8 +1080,10 @@ def serve_gallery(
             unresolved = {"untested", "uncertain"}
             positive = [weight for weight in weights if weight is not None and weight > 0]
             direct = [[status(grades, criterion, weight) for criterion in criteria] for weight in positive]
-            if any(weight in estimates and any(mark in unresolved for mark in marks)
-                   for weight, marks in zip(positive, direct, strict=True)):
+            if any(
+                weight in estimates and any(mark in unresolved for mark in marks)
+                for weight, marks in zip(positive, direct, strict=True)
+            ):
                 score, hint = 3, "Check an estimated Sweet Spot"
             elif any("accepted" in marks and any(mark in unresolved for mark in marks) for marks in direct):
                 score, hint = 2, "Complete a partially judged weight"
@@ -2463,8 +2465,11 @@ def serve_gallery(
                 return
             except (OSError, sqlite3.Error) as exc:
                 record_failure("http.failed", exc, method="POST", route=self.path, status=500)
-                message = ("Could not save Results order." if self.path == "/results-order"
-                           else "Could not write votes. Check the output directory and its permissions.")
+                message = (
+                    "Could not save Results order."
+                    if self.path == "/results-order"
+                    else "Could not write votes. Check the output directory and its permissions."
+                )
                 self.reply(500, error=message)
                 return
             if expect_vote and not saved.get("pair"):
