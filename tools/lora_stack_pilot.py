@@ -85,6 +85,11 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def asset_identity_digest(assets):
+    fields = ("backend_id", "origin", "identifier", "sha256", "size", "family")
+    return hashlib.sha256(canonical([[asset[key] for key in fields] for asset in assets]).encode("utf-8")).hexdigest()
+
+
 def local_path(path):
     if path.drive.startswith(("\\\\", "//")):
         raise ValueError("Network and device paths are not supported.")
@@ -1108,9 +1113,15 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         expected_source = refine.QUEUE_SOURCE if variant.get("request_id") else "cli"
         if dict(request.get("resolution_evidence", [])).get("source") != expected_source:
             raise ValueError("The attempt does not record the expected refinement submission.")
-        receipt_digest = hashlib.sha256(canonical(request.get("prepared_assets")).encode("utf-8")).hexdigest()
-        if expected_source == refine.QUEUE_SOURCE and receipt_digest != variant["receipt_digest"]:
-            raise ValueError("The saved attempt does not use the original LoRA receipts.")
+        if expected_source == refine.QUEUE_SOURCE:
+            assets = request["prepared_assets"]
+            if "asset_identity_digest" in variant:
+                matches = asset_identity_digest(assets) == variant["asset_identity_digest"]
+            else:
+                # The earlier pilot did not allow receipt changes.
+                matches = hashlib.sha256(canonical(assets).encode("utf-8")).hexdigest() == variant["receipt_digest"]
+            if not matches:
+                raise ValueError("The saved attempt does not use the recorded exact LoRA content.")
         with image.open("rb") as stream:
             if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                 raise ValueError("The recorded image is not a PNG.")
@@ -1154,7 +1165,11 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
         output = variant.get("output")
         attempts = source.execute(
             """SELECT attempt_id, backend_id, request_json, artifacts_json, state FROM attempts
-            WHERE (? IS NULL OR attempt_id=?) AND (? IS NULL OR request_id=?) AND EXISTS (
+            WHERE (? IS NULL OR attempt_id=?) AND (? IS NULL OR request_id=? OR EXISTS (
+                SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS retry
+                WHERE json_extract(retry.value, '$[0]')='retry.automatic_of_request'
+                AND json_extract(retry.value, '$[1]')=?
+            )) AND EXISTS (
                 SELECT 1 FROM json_each(request_json, '$.resolution_evidence') AS evidence
                 WHERE json_extract(evidence.value, '$[0]')='config_file'
                 AND json_extract(evidence.value, '$[1]')=?
@@ -1164,6 +1179,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 output and output.rsplit(":", 1)[0],
                 variant.get("request_id"),
                 variant.get("request_id"),
+                variant.get("request_id") if "asset_identity_digest" in variant else None,
                 name,
             ),
         )
@@ -1421,7 +1437,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         if not raw or not config_allowed or local_path(path) != path:
                             raise ValueError("The original request or a safe config destination is unavailable.")
                         content, command = refine.config_command(
-                            json.loads(raw[0]), target, weight, base.settings["backend"], state, path
+                            json.loads(raw[0]), target, weight, base.settings["backend"], state, path, exact_queue=True
                         )
                         if path.exists():
                             if not path.is_file() or path.read_bytes() != content:
@@ -1628,7 +1644,7 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 if not raw or local_path(path) != path:
                     raise ValueError("The original request or safe configuration is unavailable.")
                 content, request, _ = refine.validated_config(
-                    json.loads(raw[0]), target, weight, base.settings["backend"], state, name
+                    json.loads(raw[0]), target, weight, base.settings["backend"], state, name, exact_queue=True
                 )
                 if path.exists() and (not path.is_file() or path.read_bytes() != content):
                     raise ValueError("A different command config already exists and will not be overwritten.")
@@ -1641,14 +1657,13 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         "target": target,
                         "weight": weight,
                         "request_id": request.request_id,
+                        "loras": [asset.identifier for asset in request.prepared_assets],
                     }
                 )
                 variant.update(
                     config=name,
                     request_id=request.request_id,
-                    receipt_digest=hashlib.sha256(
-                        canonical([asdict(asset) for asset in request.prepared_assets]).encode("utf-8")
-                    ).hexdigest(),
+                    asset_identity_digest=asset_identity_digest([asdict(asset) for asset in request.prepared_assets]),
                 )
             cap = min(load_dtplus_concurrency(state), len(entries))
             if kind == "quote":
@@ -1728,6 +1743,16 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                 except QueueError:
                     view = {"items": []}
                 items = {item["request_id"]: item for item in view["items"]}
+                by_item = {item["item_id"]: item for item in view["items"]}
+                stages, asset_failures = {}, {}
+                for event in view.get("events", []):
+                    detail = event["detail"]
+                    if event["kind"] == "item_retried" and detail.get("previous_request_id"):
+                        items[detail["previous_request_id"]] = by_item.get(detail["item_id"], {})
+                    if event["kind"] == "backend_preparing":
+                        stages[detail["item_id"]] = detail.get("stage")
+                    if event["kind"] == "refinement_asset_failed":
+                        asset_failures[detail["item_id"]] = detail
                 for entry in entries:
                     identity, pair, slot = entry["case_id"], entry["pair"], entry["slot"]
                     _, base, index, _, _, context = contexts.get(identity, (None,) * 6)
@@ -1744,6 +1769,8 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                         status = "saved"
                     elif current == "running" and active:
                         status = "running"
+                        if stages.get(item.get("item_id")) == "restoring_assets":
+                            message = "Restoring LoRA on DT+"
                     elif current in (None, "pending") and active:
                         status = "queued"
                     else:
@@ -1756,12 +1783,26 @@ def serve_gallery(review_path, session, queue, cases, html, token, *, open_brows
                             message = outcome or "Dispatch was interrupted or not started. No automatic retry."
                         else:
                             failure = item.get("failure") or {}
-                            message = f"DTFlow reported {current.replace('_', ' ')}"
-                            if failure.get("category"):
-                                message += f" ({failure['category']})"
-                            if re.fullmatch(r"[a-z0-9_]{1,60}", failure.get("code") or ""):
-                                message += f": {failure['code']}"
-                            message += ". Check the DTFlow queue for details."
+                            asset_failure = asset_failures.get(item.get("item_id"), {})
+                            code = asset_failure.get("code") or failure.get("code") or ""
+                            loras = entry.get("loras", [])
+                            if asset_failure or (code.startswith(("prepared_asset_", "asset_")) and loras):
+                                names = asset_failure.get("identifier") or ", ".join(loras)
+                                if code in ("prepared_asset_no_local_copy", "prepared_asset_local_copy_invalid"):
+                                    message = (
+                                        f"Could not restore a required LoRA ({names}). Find the exact original "
+                                        "file and prepare it in DTFlow. Do not substitute another version."
+                                    )
+                                else:
+                                    message = f"Could not verify or restore the required LoRA(s): {names}. "
+                                    message += "Check DT+ and the LoRA status in DTFlow before taking further action."
+                            else:
+                                message = f"DTFlow reported {current.replace('_', ' ')}"
+                                if failure.get("category"):
+                                    message += f" ({failure['category']})"
+                                if re.fullmatch(r"[a-z0-9_]{1,60}", code):
+                                    message += f": {code}"
+                                message += ". Check the DTFlow queue for details."
                     counts[status] += 1
                     entry.pop("request_id")
                     entry.update(status=status, message=message)

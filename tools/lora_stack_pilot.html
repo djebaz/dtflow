@@ -351,7 +351,9 @@
           "Generate " + n + " missing image" + (n === 1 ? "" : "s") + " · " + quote.engine;
         document.querySelector("#generation-warning").textContent =
           "This uses DT+ credits. " + n + " image" + (n === 1 ? "" : "s") +
-          ", with rolling parallelism up to " + quote.cap + ". Failed or uncertain images are not retried.";
+          ", with rolling parallelism up to " + quote.cap + ". DTFlow reuses exact LoRAs already on this DT+ account. " +
+          "If DT+ confirms a LoRA is missing, DTFlow can upload its verified exact local copy. " +
+          "Only an image proven not to have started can resume once after restoration.";
         const list = generationConfirm.querySelector("ul");
         list.replaceChildren();
         for (const slot of quote.slots) add(list, "li", displayTarget(slot.target) + " · weight " + slot.weight);

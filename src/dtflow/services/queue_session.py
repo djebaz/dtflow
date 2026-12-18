@@ -847,7 +847,9 @@ async def _dispatch_one(
             store,
             out or state / "outputs",
             timeouts=policy,
-            assets=session.asset_validator(backend, None if refinement else state),
+            assets=AssetService(backend, state=state, exact_content=True)
+            if refinement
+            else session.asset_validator(backend, state),
             input_state=state if permits or has_pose else None,
             preview_images=previews,
             admission=(
@@ -916,6 +918,7 @@ async def _dispatch_one(
             else lambda: trigger_prefix_enabled(state, "generate" if manual else "queues"),
             retry_failures=not refinement,
             stop_on_pause=refinement,
+            restore_exact_assets=refinement,
             manual=manual,
             on_result=(
                 (

@@ -95,12 +95,12 @@ _ASSET_REJECTION_CODES = {
 }
 
 
-def possible_missing_asset(failure: BackendFailure) -> bool:
+def possible_missing_asset(failure: BackendFailure, *, include_generic: bool = True) -> bool:
     """Only a plausible missing-LoRA rejection may start a bounded metadata probe.
 
     DT+ also ends a request with its generic "unknown error processing request" when it cannot load a custom LoRA it was
     just told about (#361). Callers only ask this for requests that carry prepared LoRAs."""
-    return failure.code in _ASSET_REJECTION_CODES or server_ended_without_result(failure)
+    return failure.code in _ASSET_REJECTION_CODES or (include_generic and server_ended_without_result(failure))
 
 
 def _observe(
@@ -189,12 +189,17 @@ class AssetService:
         *,
         state: Path | None = None,
         store: LoraStore | None = None,
+        exact_content: bool = False,
     ):
         """``registry`` may be omitted by callers that only ``validate``. ``store`` keeps a managed copy on every prepare;
         ``state`` additionally lets ``ensure`` restore a file DT+ positively reports missing (generation and queues)."""
         self.backend, self._registry = backend, registry
         self.state = Path(state) if state is not None else None
         self.store = store if store is not None else (LoraStore(self.state) if self.state is not None else None)
+        self.exact_content = exact_content
+        self._exact_results = {}
+        self._exact_restored = set()
+        self._exact_rebound = set()
         self._failure_recovery: asyncio.Task | None = None
         self._recovery_waiters: dict[asyncio.Task, int] = {}
         self._recovery_checked: set[tuple[str, str, int]] = set()
@@ -731,6 +736,95 @@ class AssetService:
         restored_out: list[tuple[str, str, int]] | None = None,
         on_resolution: Callable[[dict], None] | None = None,
     ) -> tuple[PreparedAsset, ...]:
+        if self.exact_content:
+            return tuple(
+                [
+                    await self._ensure_exact(item, on_stage, force=force, restored_out=restored_out)
+                    for item in prepared_assets
+                ]
+            )
+        return await self._ensure_many(
+            prepared_assets, on_stage, force=force, restored_out=restored_out, on_resolution=on_resolution
+        )
+
+    async def _ensure_exact(self, item, on_stage, *, force, restored_out):
+        credential = await self._credential_id()
+        if self.state is None or credential is None:
+            raise _failure(ErrorCategory.CREDENTIALS, "prepared_asset_scope", "DT+ account is unavailable.")
+        if (item.backend_id, item.origin) != (self.backend.backend_id, self.backend.origin):
+            raise _failure(ErrorCategory.VALIDATION, "prepared_asset_scope", "LoRA backend mismatch.")
+        identity = self._identity(self._content(item))
+        key = (credential, identity, force)
+
+        async def resolve():
+            restored = []
+            previous = self._exact_results.get((credential, identity, False))
+            try:
+                (confirmed,) = await self._ensure_many(
+                    (item,),
+                    on_stage,
+                    force=True,
+                    restored_out=restored,
+                    allow_restore=(credential, identity) not in self._exact_restored,
+                )
+                if self._identity(self._content(confirmed)) != identity or (
+                    confirmed.backend_id,
+                    confirmed.origin,
+                    confirmed.family,
+                ) != (item.backend_id, item.origin, item.family):
+                    raise _failure(
+                        ErrorCategory.VALIDATION,
+                        "prepared_asset_identity",
+                        "The verified LoRA does not match the recorded content and architecture.",
+                    )
+            except BackendError as exc:
+                # Do not let a later sibling retry an unresolved or uncertain upload.
+                failure = replace(
+                    exc.failure,
+                    diagnostics=(*exc.failure.diagnostics, ("exact_lora", item.identifier)),
+                )
+                self._exact_results[key] = (failure, False)
+                raise BackendError(failure) from exc
+            if restored:
+                self._exact_restored.add((credential, identity))
+            if force and previous is not None and isinstance(previous[0], PreparedAsset):
+                if previous[0].remote_id != confirmed.remote_id:
+                    self._exact_rebound.add((credential, identity))
+            self._exact_results[key] = (confirmed, bool(restored))
+            self._exact_results[(credential, identity, False)] = (confirmed, bool(restored))
+            return confirmed
+
+        cached = self._exact_results.get(key)
+        if cached is not None and isinstance(cached[0], BackendFailure):
+            raise BackendError(cached[0])
+        confirmed = (
+            cached[0]
+            if cached is not None
+            else await self._shared(f"exact:{id(self)}:{force}", item, resolve, scope_id=credential)
+        )
+        if restored_out is not None and self._exact_results[key][1]:
+            restored_out.append(identity)
+        return confirmed
+
+    async def recover_exact_assets(self, assets, on_stage) -> tuple[PreparedAsset, ...] | None:
+        """Only report an actual restore or rebind, including one shared with a sibling."""
+        restored = []
+        confirmed = await self.ensure_many(assets, on_stage, force=True, restored_out=restored)
+        credential = await self._credential_id()
+        if restored or any((credential, self._identity(self._content(item))) in self._exact_rebound for item in assets):
+            return confirmed
+        return None
+
+    async def _ensure_many(
+        self,
+        prepared_assets: tuple[PreparedAsset, ...],
+        on_stage: Callable[[str], None] | None = None,
+        *,
+        force: bool = False,
+        restored_out: list[tuple[str, str, int]] | None = None,
+        on_resolution: Callable[[dict], None] | None = None,
+        allow_restore: bool = True,
+    ) -> tuple[PreparedAsset, ...]:
         """Resolve one logical set of LoRAs and report one aggregate outcome, never one success log per LoRA."""
         if not prepared_assets:
             return ()
@@ -753,7 +847,8 @@ class AssetService:
         outcome = "inconclusive"
         error_message = ""
         try:
-            prepared_assets = await self._current(prepared_assets, on_stage, credential=credential_id)
+            if not self.exact_content:
+                prepared_assets = await self._current(prepared_assets, on_stage, credential=credential_id)
             identities = {self._identity(self._content(item)): item for item in prepared_assets}
             names = {key: PureWindowsPath(item.identifier).name for key, item in identities.items()}
             registry = AssetRegistry(self.state)
@@ -821,6 +916,12 @@ class AssetService:
                         )
                         outcomes[current] = "relinked"
                 elif negotiation.status == "upload_required":
+                    if not allow_restore:
+                        raise _failure(
+                            ErrorCategory.VALIDATION,
+                            "prepared_asset_restore_unavailable",
+                            "DT+ still reports the LoRA missing after restoration. Check it in LoRA Prepare.",
+                        )
                     results[index] = await self._shared(
                         "key-restore",
                         item,
