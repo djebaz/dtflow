@@ -202,13 +202,13 @@ def rank_cases(ids, metadata, history, previous=None):
         while subjects:
             # Bounded lookahead avoids consecutive contexts where alternatives
             # exist without repeatedly sorting the entire remaining library.
-            def diversity(subject):
+            def diversity(subject, previous_info=last):
                 info = metadata[groups[subject][0][0]]
                 return (
-                    bool(last and info["evidence_subject"] == last["evidence_subject"]),
-                    bool(last and info["focus"] & last["focus"]),
-                    bool(last and info["context"] == last["context"]),
-                    bool(last and info["companions"] == last["companions"]),
+                    bool(previous_info and info["evidence_subject"] == previous_info["evidence_subject"]),
+                    bool(previous_info and info["focus"] & previous_info["focus"]),
+                    bool(previous_info and info["context"] == previous_info["context"]),
+                    bool(previous_info and info["companions"] == previous_info["companions"]),
                     priorities[groups[subject][0][0]][0],
                 )
 
