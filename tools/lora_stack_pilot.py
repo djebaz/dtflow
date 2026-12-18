@@ -66,6 +66,7 @@ SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
 SCAN_CACHE_VERSION = 2
 MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
 REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
+CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
 
 @dataclass(frozen=True)
@@ -772,7 +773,19 @@ def open_gallery_browser(url):
 
 
 def serve_gallery(
-    review_path, session, queue, cases, html, token, *, open_browser, state, fresh=False, rows=(), log_enabled=False
+    review_path,
+    session,
+    queue,
+    cases,
+    html,
+    token,
+    *,
+    open_browser,
+    state,
+    fresh=False,
+    rows=(),
+    log_enabled=False,
+    diagnostic_dev=False,
 ):
     images = {}
 
@@ -1869,6 +1882,7 @@ def serve_gallery(
         )
 
     def run_batch(batch, cap, requests, resume_entries=None):
+        from dtflow.composition import MissingCloudCredentialError
         from dtflow.core.models import BackendError
         from dtflow.persistence.store import StateBusyError
         from dtflow.services.queue_session import REFINEMENT_ORIGIN, create_queue, dispatch_queue
@@ -1916,6 +1930,7 @@ def serve_gallery(
                 on_event=remember_progress,
                 on_capacity=lambda actual: update(actual=actual),
                 before_start=recheck_pending if resume_entries is not None else None,
+                diagnostic_dev=diagnostic_dev,
             )
             summary = final["summary"]
             counts = {
@@ -1931,6 +1946,9 @@ def serve_gallery(
         except StateBusyError as exc:
             record_failure("batch.dispatch_failed", exc, batch_id=batch, reason="state_busy")
             outcome = "Another DTFlow process owns dispatch. This batch was not started. No automatic retry."
+        except MissingCloudCredentialError as exc:
+            record_failure("batch.dispatch_failed", exc, batch_id=batch, reason="cloud_key_missing")
+            outcome = CLOUD_KEY_DISPATCH_NOTICE
         except BackendError as exc:
             record_failure("batch.dispatch_failed", exc, batch_id=batch, category=exc.failure.category.value)
             outcome = f"DT+ could not finish dispatch ({exc.failure.category.value}). Check DTFlow diagnostics."
@@ -2534,7 +2552,7 @@ def serve_gallery(
                         elif current in (None, "pending"):
                             message = (
                                 "This image was not sent to DT+. You can retry the batch."
-                                if resumable
+                                if resumable and outcome != CLOUD_KEY_DISPATCH_NOTICE
                                 else outcome or "Dispatch was interrupted or not started. No automatic retry."
                             )
                         else:
@@ -2984,6 +3002,7 @@ def main():
             fresh=args.ignore_history,
             rows=rows,
             log_enabled=log_session is not None,
+            diagnostic_dev=args.dev and log_session is not None,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)

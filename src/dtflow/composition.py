@@ -54,6 +54,10 @@ class _CloudCredentials:
 MAX_PINNED_CLIENTS = 4
 
 
+class MissingCloudCredentialError(ValidationError):
+    """No Draw Things cloud credential was configured for this owner."""
+
+
 class OwnerCloudAuth:
     """Reuse short tokens, inventory and HTTP connections within the desktop runner or CLI dispatch lifetime."""
 
@@ -65,7 +69,7 @@ class OwnerCloudAuth:
 
         saved = saved or _NoSavedCredentials()
         if KEY not in os.environ and isinstance(saved, _NoSavedCredentials):
-            raise ValidationError(f"The cloud backend requires {KEY} in the environment.")  # as create_backend says
+            raise MissingCloudCredentialError(f"The cloud backend requires {KEY} in the environment.")
         credential = await _CloudCredentials(os.environ, saved).get()
         key = (credential.source, hashlib.sha256(credential.secret.encode()).digest(), credential.alias)
         client = self._clients.get(key)
