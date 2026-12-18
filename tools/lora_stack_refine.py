@@ -10,6 +10,8 @@ import sqlite3
 
 
 PREFIX = "dtflow-pilot-refine-"
+MAX_STACK_WEIGHT = 1.0
+STACK_WEIGHT_NOTICE = "The pilot requires every LoRA weight to be 1.0 or below."
 QUEUE_SOURCE = "pilot-refinement"
 QUESTIONS = ("prompt_fidelity", "target_effect")
 NON_IMAGE = {"tie", "cannot_tell", "skip"}
@@ -183,8 +185,8 @@ def validated_config(raw, target, weight, backend, state, name, *, exact_queue=F
         )
     if selector != "cloud":
         raise ValueError("The pilot has no verified CLI handoff for this recorded engine.")
-    if not 0 <= weight <= 3:
-        raise ValueError("The proposed weight is outside the pilot's supported range.")
+    if not 0 <= weight <= MAX_STACK_WEIGHT or any(item.weight > MAX_STACK_WEIGHT for item in original.loras):
+        raise ValueError(STACK_WEIGHT_NOTICE)
     assets = {item.identifier: item.receipt_id for item in original.prepared_assets}
     if set(assets) != {item.identifier for item in original.loras} or not all(
         re.fullmatch(r"[a-zA-Z0-9_-]+", receipt) for receipt in assets.values()

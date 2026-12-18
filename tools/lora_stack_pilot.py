@@ -27,9 +27,11 @@ import uuid
 import webbrowser
 
 if __package__:
+    from . import lora_stack_discovery as discovery
     from . import lora_stack_refine as refine
     from .lora_stack_results import QUESTIONS, summarize_votes
 else:
+    import lora_stack_discovery as discovery
     import lora_stack_refine as refine
     from lora_stack_results import QUESTIONS, summarize_votes
 
@@ -67,6 +69,8 @@ SCAN_CACHE_VERSION = 2
 MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
 REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
 PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
+REFINEMENT_ANCHORS = (0.5, 1)
+REFINEMENT_COVERAGE = ((0.2, 0.3, 0.2), (0.7, 0.8, 0.8))
 CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
 
@@ -329,6 +333,14 @@ def scan_progress(counts):
         last, previous = now, line
 
     return update
+
+
+def eligible_weights(weights):
+    return all(weight is None or 0 <= weight <= refine.MAX_STACK_WEIGHT for weight in weights)
+
+
+def eligible_plan(plan):
+    return eligible_weights(slot["weight"] for slot in plan["variants"])
 
 
 def comparisons(rows, target):
@@ -618,7 +630,69 @@ def review_connection(path, *, create=False, read_only=False):
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=5)
 
 
-def prepare_review(path, session, cases, reviewed, limit, fresh):
+def restore_discovery_cases(db, session, fresh, cases, metadata, rows, keys, target):
+    """Restore opened comparison identity and scope, even when a candidate ID still exists."""
+    by_id = {row.identity: row for row in rows}
+    restored = set()
+    records = db.execute(
+        "SELECT case_id, data FROM votes WHERE session=? OR (?=0 AND complete=1) "
+        "ORDER BY session=? DESC, session, case_id",
+        (session, int(fresh), session),
+    )
+    for identity, data in records:
+        if identity in restored:
+            continue
+        saved = json.loads(data)
+        name = saved["target_lora"]
+        if target and name.casefold() != target.casefold():
+            continue
+        images = saved["display_to_output"].values()
+        if any(image["output_id"] not in by_id for image in images):
+            continue
+        variants = [(image["target_weight"], by_id[image["output_id"]]) for image in images]
+        if len(variants) < 2 or len({keys[row.identity] for _, row in variants}) != 1:
+            continue
+        kind = saved.get("comparison_kind", "exact")
+        if kind not in ("exact", "relaxed", "stack"):
+            continue
+        if any(
+            (weight is None and any(entry.name == name for entry in row.stack))
+            or (weight is not None and not any(entry.name == name and entry.weight == weight for entry in row.stack))
+            for weight, row in variants
+        ):
+            continue
+        variants.sort(key=lambda item: (item[0] is None, -(item[0] or 0), item[1].identity))
+        case = name, variants
+        if case_id(case) != identity:
+            continue
+        shared = ()
+        if kind == "stack":
+            common = set.intersection(*(set(row.stack) for _, row in variants))
+            available = tuple(entry.name for entry in variants[0][1].stack if entry in common and entry.weight > 0)
+            shared = tuple(saved.get("comparison_shared", available))
+            if not shared or not set(shared).issubset(available):
+                continue
+        elif not any(weight is not None and weight > 0 for weight, _ in variants):
+            continue
+        cases[identity] = case
+        metadata[identity] = discovery.case_info(case, keys, kind, shared)
+        restored.add(identity)
+
+
+def prepare_review(
+    path,
+    session,
+    cases,
+    reviewed,
+    limit,
+    fresh,
+    discovery_info=None,
+    *,
+    rows=(),
+    keys=None,
+    target=None,
+    priority_reasons=None,
+):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(review_connection(path, create=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -636,6 +710,8 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
             db.execute("CREATE INDEX votes_completed ON votes (complete, case_id)")
         elif (app, version) != (REVIEW_DB_APP, REVIEW_DB_VERSION):
             raise ValueError("Unrecognized review database; existing state was left untouched.")
+        if discovery_info is not None and keys is not None:
+            restore_discovery_cases(db, session, fresh, cases, discovery_info, rows, keys, target)
         saved = db.execute("SELECT queue FROM sessions WHERE id=?", (session,)).fetchone()
         own = dict(db.execute("SELECT case_id, complete FROM votes WHERE session=?", (session,)))
         if not fresh:
@@ -645,6 +721,23 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
             )
         pending = {key: case for key, case in cases.items() if key not in reviewed and not own.get(key)}
         prior = json.loads(saved[0]) if saved else []
+        if discovery_info is not None:
+            seen = {
+                discovery_info[key]["query"]
+                for key in reviewed | {key for key, complete in own.items() if complete}
+                if key in discovery_info
+            }
+            unique_pending = {}
+
+            def preference(key):
+                return key not in own, discovery_info[key]["kind"] != "exact", key
+
+            for key in sorted(pending, key=preference):
+                query = discovery_info[key]["query"]
+                if key in own or query not in seen:
+                    unique_pending[key] = pending[key]
+                    seen.add(query)
+            pending = unique_pending
         unavailable = sum(key not in cases for key in prior)
         # A partial row never overrides completed history. Completed rows in
         # the current batch can still be revisited while that batch is active.
@@ -653,7 +746,22 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
             # Start the next capped batch without charging old completions to its limit.
             queue.clear()
         prior_ids = set(queue)
-        queue.extend(key for key in order_cases(pending) if key not in prior_ids)
+        if discovery_info is None:
+            queue.extend(key for key in order_cases(pending) if key not in prior_ids)
+        else:
+            ranked, reasons = discovery.rank_cases(
+                pending, discovery_info, discovery_history(db, session, fresh), explain=queue
+            )
+            if priority_reasons is not None:
+                priority_reasons.update(reasons)
+            # Restore every opened slot at its saved position among the retained cases.
+            pinned = {index: key for index, key in enumerate(queue) if key in own}
+            fixed = set(pinned.values())
+            remaining = [key for key in ranked if key not in fixed]
+            unseen = iter(remaining)
+            queue = [
+                pinned[index] if index in pinned else next(unseen) for index in range(len(pinned) + len(remaining))
+            ]
         queue = queue[:limit]
         db.execute(
             "INSERT INTO sessions VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET queue=excluded.queue",
@@ -661,6 +769,14 @@ def prepare_review(path, session, cases, reviewed, limit, fresh):
         )
     excluded = sum(key not in pending and key not in prior_ids for key in cases)
     return queue, excluded, unavailable, any(key in pending for key in queue)
+
+
+def discovery_history(db, session, fresh):
+    rows = db.execute(
+        "SELECT case_id, data FROM votes WHERE complete=1 AND (?=0 OR session=?) ORDER BY session, case_id",
+        (int(fresh), session),
+    )
+    return [(identity, json.loads(data)) for identity, data in rows]
 
 
 def gallery(destination, token):
@@ -692,12 +808,14 @@ def new_record(identity, case):
     }
 
 
-def case_companions(case):
+def case_companions(case, info=None):
+    if info and info["kind"] == "stack":
+        return [[name, False] for name in info["shared"]]
     target, variants = case
     return [[item.name, item.weight == 0] for item in variants[0][1].stack if item.name != target]
 
 
-def case_view(case, record, revision, index, total, images):
+def case_view(case, record, revision, index, total, images, info=None, priority_reason=None):
     target, variants = case
     baseline = variants[0][1]
     by_id = {row.identity: (weight, row) for weight, row in variants}
@@ -719,6 +837,10 @@ def case_view(case, record, revision, index, total, images):
                     "file": row.image.name,
                     "target_weight": weight if weight is not None else "removed",
                     "stack": [[item.name, item.weight, item.digest] for item in row.stack],
+                    "controls": {
+                        key: row.settings["request"].get(key)
+                        for key in ("seed", "sampler_id", "width_px", "height_px", "guidance", "steps")
+                    },
                 }
             )
     settings = None
@@ -732,7 +854,9 @@ def case_view(case, record, revision, index, total, images):
             "id": record["case_id"],
             "target": target,
             "prompt": baseline.settings["request"]["prompt"],
-            "companions": case_companions(case),
+            "companions": case_companions(case, info),
+            "discovery_kind": info["kind"] if info else "exact",
+            "priority_reason": priority_reason,
             "images": previews,
         },
         "state": {
@@ -787,6 +911,9 @@ def serve_gallery(
     rows=(),
     log_enabled=False,
     diagnostic_dev=False,
+    discovery_info=None,
+    comparison_keys=None,
+    priority_reasons=None,
 ):
     images = {}
 
@@ -813,6 +940,17 @@ def serve_gallery(
         elif isinstance(exc, OSError):
             data.update(errno=exc.errno, winerror=getattr(exc, "winerror", None))
         record(event_name, level=logging.ERROR, error_type=type(exc).__name__, **data)
+
+    discovery_info = discovery_info or {}
+    comparison_keys = comparison_keys or {row.identity: discovery.comparison_key(row) for row in rows}
+    if priority_reasons is None:
+        with closing(review_connection(review_path, read_only=True)) as db:
+            _, priority_reasons = discovery.rank_cases(
+                (),
+                discovery_info,
+                discovery_history(db, session, fresh),
+                explain=(key for key in queue if key in discovery_info),
+            )
 
     positions = {key: i for i, key in enumerate(queue)}
     result_positions = {key: i + 1 for key, i in positions.items()}
@@ -854,6 +992,8 @@ def serve_gallery(
     contexts = {}
     by_context = {}
     for identity, (target, original) in cases.items():
+        if discovery_info.get(identity, {}).get("kind") == "stack":
+            continue
         _, base = original[0]
         descriptor = describe_context(base, next(i for i, item in enumerate(base.stack) if item.name == target))
         context = descriptor[-1]
@@ -884,7 +1024,7 @@ def serve_gallery(
     by_output = {row.identity: row for row in rows}
     rows_by_settings = defaultdict(list)
     for row in rows:
-        rows_by_settings[row.key].append(row)
+        rows_by_settings[comparison_keys[row.identity]].append(row)
 
     def companion_count(identity, record):
         case = cases.get(identity)
@@ -897,7 +1037,7 @@ def serve_gallery(
         }
         if saved != expected:
             return None
-        return sum(not inactive for _, inactive in case_companions(case))
+        return sum(not inactive for _, inactive in case_companions(case, discovery_info.get(identity)))
 
     def discovery_signals(db):
         signals = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
@@ -906,7 +1046,8 @@ def serve_gallery(
         for identity, data in db.execute("SELECT case_id, data FROM votes WHERE session=?", (session,)):
             record = json.loads(data)
             companion_total = companion_count(identity, record)
-            if companion_total is None:
+            if companion_total is None or discovery_info.get(identity, {}).get("kind", "exact") != "exact":
+                # These votes rank Discovery comparisons but cannot attribute an effect to one LoRA.
                 continue
             target, original = cases[identity]
             by_label = record["display_to_output"]
@@ -957,9 +1098,9 @@ def serve_gallery(
     choices = {"a": (True, False), "b": (False, True), "both": (True, True), "neither": (False, False), "uncertain": ()}
     grade_table = "refinement_thresholds"
     blockers = {}
-    no_pair = (
-        "No further comparison ready. Another saved neighboring weight or an accepted/rejected boundary is needed."
-    )
+    no_pair = "No untested positive weights remain in saved images."
+    no_valid_weight = "No weight passed both criteria in this context. No further generation is suggested."
+    max_refine_images = 10
 
     refinement_fine_enough = "Refinement is fine enough. New images require a weight difference of at least 0.08."
 
@@ -971,22 +1112,31 @@ def serve_gallery(
         )
 
     def narrow_plan(plan):
-        left, right = plan["variants"]
-        return below_generation_gap(left["weight"], right["weight"])
+        slots = plan["variants"]
+        if len(slots) == 2:
+            return below_generation_gap(slots[0]["weight"], slots[1]["weight"])
+        return any(
+            below_generation_gap(slot["weight"], other["weight"])
+            for index, slot in enumerate(slots)
+            for other in slots[index + 1 :]
+            if slot["output"] is None or other["output"] is None
+        )
 
-    def threshold_records(db):
+    def threshold_records(db, *, include_history=False):
         records = defaultdict(dict)
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (grade_table,)).fetchone():
             for context, pair, data in db.execute(
                 "SELECT context, pair, data FROM refinement_thresholds WHERE session=?", (session,)
             ):
-                records[context][pair] = json.loads(data)
+                record = json.loads(data)
+                if include_history or eligible_weights(record["weights"]):
+                    records[context][pair] = record
         return records
 
     def candidates(identity):
         _, base, index, asset, stack, _ = contexts[identity]
         variants = {}
-        for row in rows_by_settings[base.key]:
+        for row in rows_by_settings[comparison_keys[base.identity]]:
             if local_path(row.image) != row.image or not row.image.is_file():
                 continue
             if row.stack == stack:
@@ -1009,9 +1159,13 @@ def serve_gallery(
         # Legacy single-question records remain evidence for that question only.
         return {record["criterion"]: {"choice": record["choice"], "exploratory": record.get("exploratory", False)}}
 
-    def pending_criterion(records, pair):
+    def pending_criterion(records, pair, plan=None):
         answers = judgments(records[pair]) if pair in records else {}
-        return next((criterion for criterion in criteria if criterion not in answers), None)
+        slots = plan.get("grade_slots") if plan else None
+        return next(
+            (criterion for criterion in criteria if criterion not in answers and (slots is None or slots[criterion])),
+            None,
+        )
 
     def evidence(records):
         grades = {}
@@ -1019,11 +1173,18 @@ def serve_gallery(
             for criterion, answer in judgments(record).items():
                 if answer.get("exploratory"):
                     continue
-                values = choices[answer["choice"]]
-                for i, weight in enumerate(record["weights"]):
-                    marks = grades.setdefault((criterion, weight), set())
-                    if values:
-                        marks.add(values[i])
+                if "graded" in answer:
+                    selected = set(answer.get("selected", []))
+                    for i in answer["graded"]:
+                        marks = grades.setdefault((criterion, record["weights"][i]), set())
+                        if answer["choice"] == "set":
+                            marks.add(chr(65 + i) in selected)
+                else:
+                    values = choices[answer["choice"]]
+                    for i, weight in enumerate(record["weights"]):
+                        marks = grades.setdefault((criterion, weight), set())
+                        if values:
+                            marks.add(values[i])
         return grades
 
     def status(grades, criterion, weight):
@@ -1171,19 +1332,29 @@ def serve_gallery(
                     if match and not match[1]:
                         variants[weight] = match[0]
         for weight, entry in grid.items():
-            if weight not in variants and (saved := grid_output(source, base, index, entry)):
+            if (
+                eligible_weights((weight,))
+                and weight not in variants
+                and (saved := grid_output(source, base, index, entry))
+            ):
                 variants[weight] = saved
         return variants
 
     def readiness(identity, variants, records, plan):
         _, base, _, _, _, context = contexts[identity]
+        if obsolete_plan(plan, records):
+            plan = None
         if plan:
+            if not eligible_plan(plan):
+                return {"notice": refine.STACK_WEIGHT_NOTICE}
+            if not useful_plan(plan, records):
+                return {"notice": no_pair}
             if plan.get("ready"):
-                return {"action": "Vote on this pair"}
+                return {"action": "Vote on saved images"}
             if any(variant.get("request_id") for variant in plan["variants"]):
                 return {"action": "View batch progress"}
             if all(variant["weight"] in variants for variant in plan["variants"]):
-                return {"action": "Vote on this pair"}
+                return {"action": "Vote on saved images"}
             if narrow_plan(plan):
                 return {
                     "notice": refinement_fine_enough,
@@ -1201,14 +1372,21 @@ def serve_gallery(
             if any(variant.get("config") for variant in plan["variants"]):
                 return {"action": "View commands"}
             return {"action": "View missing images"}
-        if next_pair(variants, records):
-            return {"action": "Vote on this pair"}
-        weights, reason = missing_pair(variants, records)
+        weights, reason = refinement_offer(variants, records)
         if weights is not None:
+            if all(weight in variants for weight in weights):
+                return {"action": "Vote on saved images"}
             if refine.ENGINES.get(base.settings["backend"], (None, None))[1] != "cloud":
                 return {"notice": "Generation unavailable. This recorded engine has no verified CLI handoff."}
             return {"action": "View missing images"}
-        return {"notice": reason}
+        state = {"notice": reason}
+        if (
+            refine.ENGINES.get(base.settings["backend"], (None, None))[1] == "cloud"
+            and confirmed_weights(evidence(records), variants)
+            and boundary_weights(variants, records)[0] is not None
+        ):
+            state["explore_boundary"] = True
+        return state
 
     result_orders = ("priority", "alphabetical")
 
@@ -1234,13 +1412,17 @@ def serve_gallery(
         return {"order": order}
 
     def card_readiness(identity, variants, records, plan, card):
+        if obsolete_plan(plan, records):
+            plan = None
         state = readiness(identity, variants, records, plan)
         action = state.get("action")
-        if action == "Vote on this pair":
-            weights = [slot["weight"] for slot in plan["variants"]] if plan else next_pair(variants, records) or []
+        if action == "Vote on saved images":
+            weights = (
+                [slot["weight"] for slot in plan["variants"]] if plan else refinement_offer(variants, records)[0] or []
+            )
             estimates = set(card["estimated_weights"])
             grades = evidence(records)
-            unresolved = {"untested", "uncertain"}
+            unresolved = {"untested"}
             positive = [weight for weight in weights if weight is not None and weight > 0]
             direct = [[status(grades, criterion, weight) for criterion in criteria] for weight in positive]
             if any(
@@ -1250,8 +1432,6 @@ def serve_gallery(
                 score, hint = 3, "Check an estimated Sweet Spot"
             elif any("accepted" in marks and any(mark in unresolved for mark in marks) for marks in direct):
                 score, hint = 2, "Complete a partially judged weight"
-            elif any("uncertain" in marks for marks in direct):
-                score, hint = 1, "Clarify an uncertain result"
             else:
                 score, hint = 0, "Compare saved images"
             return {**state, "analysis_group": "vote", "analysis_priority": score, "analysis_hint": hint}
@@ -1259,17 +1439,19 @@ def serve_gallery(
             group = "batch"
         elif action in ("View missing images", "View commands"):
             group = "missing"
-        elif state.get("notice") in (no_pair, refinement_fine_enough):
+        elif state.get("notice") in (no_pair, no_valid_weight, refinement_fine_enough):
             group = "complete"
         else:
             group = "blocked"
         return {**state, "analysis_group": group}
 
     def results():
+        with review_lock:
+            position_snapshot = result_positions.copy()
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             order = get_result_order(db)
-            summary = summarize_votes(db, session, positions=result_positions, companion_count=companion_count)
+            summary = summarize_votes(db, session, positions=position_snapshot, companion_count=companion_count)
             signals, signed, answered_sets = discovery_signals(db)
             plans = {}
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
@@ -1339,26 +1521,80 @@ def serve_gallery(
                 targets.append(card)
         return {**summary, "targets": targets, "order": order, "pass_id": session[:8], "fresh": fresh}
 
-    def next_pair(variants, records):
+    def untested_weight(grades, weight):
+        return (
+            weight is not None
+            and weight > 0
+            and any(status(grades, criterion, weight) == "untested" for criterion in criteria)
+        )
+
+    def confirmed_weights(grades, weights):
+        return sorted(
+            weight
+            for weight in weights
+            if weight is not None
+            and weight > 0
+            and all(status(grades, criterion, weight) == "accepted" for criterion in criteria)
+        )
+
+    def with_control(weights):
+        return [0, *(weight for weight in weights if weight is not None and weight > 0)][:max_refine_images]
+
+    def control_label(plan):
+        if plan and plan.get("zero_control"):
+            return next((chr(65 + i) for i, slot in enumerate(plan["variants"]) if slot["weight"] == 0), None)
+        return None
+
+    def refinement_offer(variants, records, *, explore=False):
+        """Require explicit zero, fixed anchors and a low/high sample before stopping."""
         grades = evidence(records)
-        covered = defaultdict(set)
-        for record in records.values():
-            covered[frozenset(record["outputs"])].update(judgments(record))
-        ordered = sorted(variants, key=lambda value: (value is not None, value))
-        proposals = []
-        for left, right in zip(ordered, ordered[1:], strict=False):
-            outputs = frozenset((variants[left].identity, variants[right].identity))
-            if all(criterion in covered[outputs] for criterion in criteria):
-                continue
-            # Prefer a pair that resolves more unanswered scale points. A new
-            # combination is still useful when both images have prior grades.
-            unresolved = sum(
-                status(grades, criterion, weight) in {"untested", "uncertain"}
-                for criterion in criteria
-                for weight in (left, right)
+        known = set(variants) | {weight for _, weight in grades}
+        tested = {weight for weight in known if weight and not untested_weight(grades, weight)}
+        coverage = [weight for weight in REFINEMENT_ANCHORS if weight in variants or weight not in tested]
+        complete = status(grades, "prompt", 0) != "untested" and set(REFINEMENT_ANCHORS) <= tested
+        for lower, upper, default in REFINEMENT_COVERAGE:
+            saved = {weight for weight in variants if weight is not None and lower <= weight <= upper}
+            reviewed = {weight for weight in tested if lower <= weight <= upper}
+            complete = complete and bool(reviewed)
+            options = (reviewed & saved) or saved
+            if options:
+                coverage.append(min(options, key=lambda weight: (abs(weight - default), weight)))
+            elif not reviewed:
+                coverage.append(default)
+        if not complete:
+            return with_control(coverage), "Review zero, 0.5, 1 and at least one low and one high weight."
+
+        if not confirmed_weights(grades, known):
+            return None, no_valid_weight
+
+        weights = sorted(weight for weight in variants if untested_weight(grades, weight))
+        if weights:
+            return with_control(weights), "Review untested positive weights from saved images."
+        if explore:
+            return boundary_weights(variants, records)
+        return None, no_pair
+
+    def useful_plan(plan, records):
+        if plan["pair"] in records:
+            return True
+        grades = evidence(records)
+        if plan.get("zero_control"):
+            return any(plan["grade_slots"].values())
+        return any(untested_weight(grades, slot["weight"]) for slot in plan["variants"])
+
+    def obsolete_plan(plan, records):
+        if plan is not None and not eligible_plan(plan):
+            return not any(slot.get("request_id") for slot in plan["variants"])
+        # Never discard a saved answer, dispatched request or prepared manual command.
+        return (
+            plan is not None
+            and plan["pair"] not in records
+            and not any(slot.get("request_id") or slot.get("config") for slot in plan["variants"])
+            and (
+                ("grade_slots" not in plan and (not plan.get("ready") or not useful_plan(plan, records)))
+                or (plan.get("zero_control") and not plan.get("fixed_anchors") and not plan.get("ready"))
             )
-            proposals.append((unresolved, [left, right]))
-        return max(proposals, key=lambda proposal: proposal[0])[1] if proposals else None
+        )
 
     def comparable_settings(output):
         # Older text-to-image records omit these optional fields. The CLI
@@ -1493,63 +1729,51 @@ def serve_gallery(
                 report.update(state="Waiting", message="No matching CLI attempt yet.")
         return exploratory
 
-    def missing_pair(variants, records):
-        too_close = False
-
-        def wide_enough(left, right):
-            nonlocal too_close
-            if below_generation_gap(left, right):
-                too_close = True
-                return False
-            return True
-
-        def preferred_weight(midpoint, low, high, reference, tested):
-            preferred = PREFERRED_REFINEMENT_MIDPOINTS.get(midpoint)
-            # Favor the ramp weights without leaving the bracket or losing a viable comparison.
-            if (
-                preferred is not None
-                and low < preferred < high
-                and preferred not in tested
-                and preferred not in variants
-                and not below_generation_gap(reference, preferred)
-            ):
-                return preferred
-            return midpoint
-
+    def boundary_weights(variants, records):
+        """Optionally explore accepted/rejected boundaries after initial coverage."""
         grades = evidence(records)
-        attempted = {
-            (criterion, weight)
-            for record in records.values()
-            for criterion in judgments(record)
-            for weight in record["weights"]
-        }
         positive = sorted(weight for weight in variants if weight is not None and weight > 0)
-        for criterion in criteria:
-            numeric = positive if criterion == "effect" else sorted(weight for weight in variants if weight is not None)
-            for left, right in zip(numeric, numeric[1:], strict=False):
-                if {status(grades, criterion, left), status(grades, criterion, right)} != {"accepted", "rejected"}:
-                    continue
-                tested = {weight for key, weight in attempted if key == criterion}
-                candidate = refine.intermediate(left, right, {}, tested)
-                if candidate:
-                    weight = preferred_weight(candidate[0], left, right, left, tested)
-                    if wide_enough(left, weight):
-                        return [left, weight], "Test the gap between an accepted and a rejected weight."
-        if len(positive) == 1 and None in variants:
-            high = positive[0]
-            tested = {weight for _, weight in attempted}
-            candidate = refine.intermediate(0, high, {}, tested)
+        confirmed = confirmed_weights(grades, positive)
+        rejected = {
+            weight
+            for weight in positive
+            if any(status(grades, criterion, weight) == "rejected" for criterion in criteria)
+        }
+        brackets = []
+        for left, right in zip(positive, positive[1:], strict=False):
+            if left in rejected and right in confirmed:
+                brackets.append((left, right, right))
+            elif left in confirmed and right in rejected:
+                brackets.append((left, right, left))
+        if not brackets:
+            return None, no_pair
+
+        tested = set(variants) | {weight for _, weight in grades}
+        missing = []
+        reference = brackets[0][2]
+        for low, high, anchor in brackets:
+            candidate = refine.intermediate(low, high, {}, tested | set(missing))
+            preferred = [weight for weight in REFINEMENT_GRID if low < weight < high and weight not in tested]
             if candidate:
-                mid = preferred_weight(candidate[0], 0, high, 0, tested)
-                if ("prompt", 0) not in attempted and 0 not in variants and wide_enough(0, mid):
-                    return (
-                        [0, mid],
-                        "Compare explicit zero with a lighter weight; removal is a separate control.",
-                    )
-                mid = preferred_weight(candidate[0], 0, high, high, tested)
-                if ("effect", mid) not in attempted and wide_enough(high, mid):
-                    return [high, mid], "Compare the saved positive weight with a lighter target effect."
-        return None, refinement_fine_enough if too_close else no_pair
+                weight = candidate[0]
+                preferred.append(PREFERRED_REFINEMENT_MIDPOINTS.get(weight, weight))
+            for weight in preferred:
+                if (
+                    len(missing) >= max_refine_images - 2
+                    or weight <= 0
+                    or not low < weight < high
+                    or weight in tested
+                    or weight in missing
+                    or below_generation_gap(0, weight)
+                    or below_generation_gap(anchor, weight)
+                    or below_generation_gap(reference, weight)
+                    or any(below_generation_gap(other, weight) for other in missing)
+                ):
+                    continue
+                missing.append(weight)
+        if missing:
+            return with_control([reference, *missing]), "Explore the boundaries of usable weights."
+        return None, refinement_fine_enough
 
     def threshold_action(action):
         if not isinstance(action, dict):
@@ -1584,6 +1808,12 @@ def serve_gallery(
                     "ON CONFLICT(session, context) DO UPDATE SET data=excluded.data",
                     (session, context, canonical(value)),
                 )
+
+            if kind == "open" and obsolete_plan(plan, records):
+                db.execute("DELETE FROM refinement_threshold_pending WHERE session=? AND context=?", (session, context))
+                plan = None
+            if plan is not None and not eligible_plan(plan):
+                raise ValueError(refine.STACK_WEIGHT_NOTICE)
 
             slot_status = []
 
@@ -1638,20 +1868,42 @@ def serve_gallery(
                 criterion, choice = action.get("criterion"), action.get("choice")
                 previous = judgments(records[pair]) if pair in records else {}
                 prompt_revision = records.get(pair, {}).get("prompt_revision", 0)
-                if kind in ("answer", "revote_prompt") and (
-                    criterion not in criteria or not isinstance(choice, str) or choice not in choices
-                ):
-                    raise ValueError("Invalid refinement judgment.")
+                multi = (plan is not None and plan["pair"] == pair and "grade_slots" in plan) or any(
+                    "graded" in answer for answer in previous.values()
+                )
+                selected = action.get("selected", [])
+                if kind in ("answer", "revote_prompt"):
+                    if criterion not in criteria or not isinstance(choice, str):
+                        raise ValueError("Invalid refinement judgment.")
+                    if multi:
+                        count = len(records[pair]["weights"]) if pair in records else len(plan["variants"])
+                        labels = {chr(65 + i) for i in range(count)}
+                        if (
+                            choice not in ("set", "uncertain")
+                            or not isinstance(selected, list)
+                            or any(not isinstance(label, str) or label not in labels for label in selected)
+                            or len(selected) != len(set(selected))
+                            or (choice == "uncertain" and selected)
+                            or (criterion == "effect" and control_label(plan) in selected)
+                        ):
+                            raise ValueError("Invalid refinement selection.")
+                        selected = sorted(selected)
+                    elif choice not in choices:
+                        raise ValueError("Invalid refinement judgment.")
+
+                def same_answer(answer):
+                    return answer["choice"] == choice and (not multi or answer.get("selected", []) == selected)
+
                 if kind == "answer" and criterion in previous:
-                    if previous[criterion]["choice"] != choice:
+                    if not same_answer(previous[criterion]):
                         raise ValueError("This question already has a different judgment.")
                 elif not plan or pair != plan["pair"]:
                     raise ValueError("This comparison changed. Reopen refinement from Results.")
                 elif kind in ("answer", "revote_prompt"):
-                    pending = pending_criterion(records, pair)
+                    pending = pending_criterion(records, pair, plan)
                     editing = kind == "revote_prompt"
                     if editing:
-                        if criterion != "prompt" or pending != "effect":
+                        if criterion != "prompt" or pending != "effect" or "prompt" not in previous:
                             raise ValueError("The prompt answer can only change before the target-effect answer.")
                     elif criterion != pending:
                         raise ValueError("Answer the prompt question before judging the target effect.")
@@ -1660,23 +1912,26 @@ def serve_gallery(
                         expected = action.get("prompt_revision", None if editing else 0)
                         if type(expected) is not int:
                             raise ValueError("Invalid prompt revision.")
-                        duplicate_edit = (
-                            editing and expected + 1 == prompt_revision and previous["prompt"]["choice"] == choice
-                        )
+                        duplicate_edit = editing and expected + 1 == prompt_revision and same_answer(previous["prompt"])
                         if expected != prompt_revision and not duplicate_edit:
                             raise ValueError("The prompt answer changed. Reopen refinement before voting.")
                         revision_increment = int(editing and not duplicate_edit)
                     located = locate(plan, frozen=True)
                     if not plan.get("ready") or not all(located):
-                        raise ValueError("Both original comparison images must still be available.")
+                        raise ValueError("All original comparison images must still be available.")
                     outputs = [found[0].identity for found in located]
                     if previous and records[pair]["outputs"] != outputs:
-                        raise ValueError("The original A/B images are no longer available.")
+                        raise ValueError("The original comparison images are no longer available.")
+                    answer = {"choice": choice, "exploratory": any(found[1] for found in located)}
+                    answers = {**previous, criterion: answer}
+                    if multi:
+                        answer.update(selected=selected, graded=plan["grade_slots"][criterion])
+                        # Empty criteria need no user vote; keep both keys for legacy completion readers.
+                        for question in criteria:
+                            if not plan["grade_slots"][question]:
+                                answers.setdefault(question, {"choice": "set", "selected": [], "graded": []})
                     record = {
-                        "answers": {
-                            **previous,
-                            criterion: {"choice": choice, "exploratory": any(found[1] for found in located)},
-                        },
+                        "answers": answers,
                         "prompt_revision": prompt_revision + revision_increment,
                         "weights": [variant["weight"] for variant in plan["variants"]],
                         "outputs": outputs,
@@ -1717,20 +1972,31 @@ def serve_gallery(
             )
             if batch_completed:
                 card.update(card_readiness(identity, variants, records, None, card))
-                return {"card": card, "completed": True, "reason": "Both refinement judgments saved."}
+                return {"card": card, "completed": True, "reason": "Refinement judgments saved."}
             if plan is None:
-                weights = next_pair(variants, records)
-                reason = "Compare neighboring saved weights."
+                weights, reason = refinement_offer(
+                    variants, records, explore=kind == "open" and action.get("explore") is True
+                )
                 if weights is None:
-                    weights, reason = missing_pair(variants, records)
-                    if weights is None:
-                        return {"card": {**card, "notice": reason, "analysis_group": "complete"}, "reason": reason}
+                    card.update(card_readiness(identity, variants, records, None, card))
+                    return {"card": card, "reason": reason}
                 pair = uuid.uuid4().hex
                 random.SystemRandom().shuffle(weights)
+                grades = evidence(records)
                 plan = {
                     "pair": pair,
                     "anchor": identity,
                     "reason": reason,
+                    "zero_control": True,
+                    "fixed_anchors": True,
+                    "grade_slots": {
+                        criterion: [
+                            i
+                            for i, weight in enumerate(weights)
+                            if (weight > 0 or criterion == "prompt") and status(grades, criterion, weight) == "untested"
+                        ]
+                        for criterion in criteria
+                    },
                     "variants": [
                         {"weight": weight, "output": variants[weight].identity if weight in variants else None}
                         for weight in weights
@@ -1843,21 +2109,27 @@ def serve_gallery(
                     "pending": plan["pair"],
                     "slots": slot_status,
                     "start_ready": True,
-                    "reason": "Both saved images are linked to this comparison.",
+                    "reason": "All saved images are linked to this comparison.",
                 }
             previews = []
-            for label, found in zip("AB", located, strict=True):
+            for i, found in enumerate(located):
+                label = chr(65 + i)
                 url = f"/refinement-images/{plan['pair']}/{label}.png"
                 images[url] = found[0].image
                 previews.append({"label": label, "url": url})
+            saved_answers = judgments(records[plan["pair"]]) if plan["pair"] in records else {}
+            prompt_answer = saved_answers.get("prompt", {})
+            questions = [criterion for criterion in criteria if plan.get("grade_slots", {}).get(criterion, True)]
             return {
                 "card": card,
                 "pair": plan["pair"],
-                "criterion": pending_criterion(records, plan["pair"]),
+                "multi": "grade_slots" in plan,
+                "effect_control": control_label(plan),
+                "questions": questions,
+                "criterion": pending_criterion(records, plan["pair"], plan),
                 "prompt_revision": records.get(plan["pair"], {}).get("prompt_revision", 0),
-                "prompt_answer": judgments(records[plan["pair"]]).get("prompt", {}).get("choice")
-                if plan["pair"] in records
-                else None,
+                "prompt_answer": prompt_answer.get("choice"),
+                "prompt_selected": prompt_answer.get("selected", []),
                 "images": previews,
                 "exploratory": any(found[1] for found in located),
                 "prompt": base.settings["request"]["prompt"],
@@ -2045,7 +2317,13 @@ def serve_gallery(
             if item["state"] != "pending" or item.get("attempt_id") or item.get("failure"):
                 return False
             plan = plans.get(entry["pair"])
-            if not plan or plan["anchor"] != entry["case_id"] or plan.get("ready"):
+            if (
+                entry["case_id"] not in contexts
+                or not plan
+                or not eligible_plan(plan)
+                or plan["anchor"] != entry["case_id"]
+                or plan.get("ready")
+            ):
                 return False
             variant = plan["variants"][entry["slot"]]
             if variant.get("request_id") != request or variant["output"] is not None:
@@ -2075,6 +2353,7 @@ def serve_gallery(
             if (
                 identity not in contexts
                 or not plan
+                or not eligible_plan(plan)
                 or plan["anchor"] != identity
                 or plan.get("ready")
                 or item.get("state") not in ("failed", "cancelled")
@@ -2239,7 +2518,7 @@ def serve_gallery(
                     not isinstance(pair, str)
                     or not re.fullmatch(r"[a-f0-9]{32}", pair)
                     or type(slot) is not int
-                    or slot not in (0, 1)
+                    or not 0 <= slot < max_refine_images
                 ):
                     raise ValueError("Invalid refinement slot.")
             selection = canonical(("retry", retry, pair, slot) if retry_slot else ("retry", retry))
@@ -2276,7 +2555,7 @@ def serve_gallery(
                     or not isinstance(pair, str)
                     or not re.fullmatch(r"[a-f0-9]{32}", pair)
                     or type(slot) is not int
-                    or slot not in (0, 1)
+                    or not 0 <= slot < max_refine_images
                 ):
                     raise ValueError("Invalid refinement slot.")
                 key = (pair, slot)
@@ -2355,8 +2634,16 @@ def serve_gallery(
                     ).fetchone()
                     plans[context] = json.loads(row[0]) if row else None
                 plan = plans[context]
-                if not plan or plan["pair"] != pair or plan["anchor"] != identity or plan.get("ready"):
+                if (
+                    not plan
+                    or plan["pair"] != pair
+                    or plan["anchor"] != identity
+                    or plan.get("ready")
+                    or slot >= len(plan["variants"])
+                ):
                     raise ValueError("A selected comparison changed. Reopen it before confirming.")
+                if not eligible_plan(plan):
+                    raise ValueError(refine.STACK_WEIGHT_NOTICE)
                 if not retry_sources and narrow_plan(plan):
                     raise ValueError(refinement_fine_enough)
                 variant = plan["variants"][slot]
@@ -2495,7 +2782,7 @@ def serve_gallery(
                     )
                     if (pair := json.loads(raw))
                 }
-            records = threshold_records(db)
+            records = threshold_records(db, include_history=True)
             batch_rows = db.execute(
                 "SELECT batch, slots, cap, outcome FROM refinement_batches WHERE session=? ORDER BY rowid DESC",
                 (session,),
@@ -2546,13 +2833,15 @@ def serve_gallery(
                         checked[pair] = [
                             verified(source, base, index, variant, records[context]) for variant in plan["variants"]
                         ]
-                        if all(checked[pair]):
+                        if all(checked[pair]) and eligible_plan(plan) and useful_plan(plan, records[context]):
                             ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     grid = entry.get("grid")
                     grid_saved = (
                         grid and current == "succeeded" and base is not None and grid_output(source, base, index, entry)
                     )
-                    if grid_saved or (not grid and (voted or checked.get(pair, (False, False))[slot])):
+                    verified_slots = checked.get(pair, ())
+                    slot_saved = 0 <= slot < len(verified_slots) and verified_slots[slot]
+                    if grid_saved or (not grid and (voted or slot_saved)):
                         status = "saved"
                     elif current == "running" and active:
                         status = "running"
@@ -2634,8 +2923,74 @@ def serve_gallery(
                 )
         return {"batches": batches, "has_history": has_history}
 
+    refresh_lock = Lock()
+    review_lock = Lock()
+    refresh_thread = None
+    votes_since_refresh = 0
+    refresh_interval = 5
+
+    def refresh_discovery():
+        # Read a stable history snapshot, then rank outside any write transaction.
+        try:
+            with closing(review_connection(review_path, read_only=True)) as db:
+                db.execute("BEGIN")
+                opened = {key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))}
+                history = discovery_history(db, session, fresh)
+            last_opened = max((positions[key] for key in opened if key in positions), default=-1)
+            start = last_opened + 1 + refresh_interval
+            candidates = [key for key in queue[start:] if key not in opened]
+            if not candidates:
+                return
+            ranked, reasons = discovery.rank_cases(
+                candidates, discovery_info, history, previous=queue[start - 1] if start else None
+            )
+            # A reviewer may have opened more cases while ranking was running.
+            # Never move an opened case, or the next already-prepared group.
+            with review_lock, closing(review_connection(review_path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                opened = {key for (key,) in db.execute("SELECT case_id FROM votes WHERE session=?", (session,))}
+                last_opened = max((positions[key] for key in opened if key in positions), default=-1)
+                start = max(start, last_opened + 1 + refresh_interval)
+                movable = [i for i in range(start, len(queue)) if queue[i] not in opened]
+                eligible = {queue[i] for i in movable}
+                ordered = [key for key in ranked if key in eligible]
+                updated = list(queue)
+                for i, key in zip(movable, ordered, strict=True):
+                    updated[i] = key
+                if updated == queue:
+                    return
+                db.execute("UPDATE sessions SET queue=? WHERE id=?", (canonical(updated), session))
+                # Publish only after the durable queue update succeeds, while
+                # the review lock still serializes open/save requests.
+                db.commit()
+                queue[:] = updated
+                for i in movable:
+                    key = queue[i]
+                    positions[key] = i
+                    result_positions[key] = i + 1
+                priority_reasons.update(reasons)
+        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+            record_failure("discovery.refresh_failed", exc)
+            print("Could not refresh Discovery priority; continuing with the prepared queue.", flush=True)
+
+    def request_discovery_refresh():
+        nonlocal refresh_thread, votes_since_refresh
+        if not discovery_info:
+            return
+        with refresh_lock:
+            votes_since_refresh += 1
+            if votes_since_refresh < refresh_interval or (refresh_thread and refresh_thread.is_alive()):
+                return
+            refresh_thread = Thread(target=refresh_discovery, name="discovery-priority")
+            try:
+                refresh_thread.start()
+            except RuntimeError:
+                print("Could not start Discovery refresh; continuing with the prepared queue.", flush=True)
+                return
+            votes_since_refresh = 0
+
     def open_case(position):
-        with closing(review_connection(review_path)) as db, db:
+        with review_lock, closing(review_connection(review_path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if position is None:
                 complete = {
@@ -2648,11 +3003,25 @@ def serve_gallery(
             saved = stored_record(db, session, identity)
             if saved is None:
                 record = new_record(identity, cases[identity])
+                comparison_kind = discovery_info.get(identity, {}).get("kind", "exact")
+                if comparison_kind != "exact":
+                    record["comparison_kind"] = comparison_kind
+                if comparison_kind == "stack":
+                    record["comparison_shared"] = list(discovery_info[identity]["shared"])
                 db.execute("INSERT INTO votes VALUES (?, ?, ?, 0, 0, NULL)", (session, identity, canonical(record)))
                 revision = 0
             else:
                 record, revision, _, _ = saved
-            return case_view(cases[identity], record, revision, position, len(queue), images)
+            return case_view(
+                cases[identity],
+                record,
+                revision,
+                position,
+                len(queue),
+                images,
+                discovery_info.get(identity),
+                priority_reasons.get(identity),
+            )
 
     def save_action(action):
         keys = {"case_id", "revision", "kind", "note"}
@@ -2673,12 +3042,13 @@ def serve_gallery(
             raise ValueError("Review action does not match this queue.")
         identity = action["case_id"]
         encoded = canonical(action)
-        with closing(review_connection(review_path)) as db, db:
+        newly_completed = False
+        with review_lock, closing(review_connection(review_path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             saved = stored_record(db, session, identity)
             if saved is None:
                 raise ValueError("Open the case before voting.")
-            record, revision, _, last_action = saved
+            record, revision, was_complete, last_action = saved
             # A lost response can be retried verbatim. An older or different
             # request must never replace a newer answer from another tab.
             if encoded != last_action:
@@ -2694,7 +3064,7 @@ def serve_gallery(
                     ):
                         raise ValueError("Invalid answer for this question.")
                     if choice == "none_visible" and not any(
-                        not inactive for _, inactive in case_companions(cases[identity])
+                        not inactive for _, inactive in case_companions(cases[identity], discovery_info.get(identity))
                     ):
                         raise ValueError("None visible requires an active companion LoRA.")
                     answer = {"choice": choice, "revealed_before_vote": record["revealed"]}
@@ -2714,7 +3084,20 @@ def serve_gallery(
                     "UPDATE votes SET data=?, revision=?, complete=?, last_action=? WHERE session=? AND case_id=?",
                     (canonical(record), revision, int(complete), encoded, session, identity),
                 )
-            return case_view(cases[identity], record, revision, positions[identity], len(queue), images)
+                newly_completed = complete and not was_complete
+            view = case_view(
+                cases[identity],
+                record,
+                revision,
+                positions[identity],
+                len(queue),
+                images,
+                discovery_info.get(identity),
+                priority_reasons.get(identity),
+            )
+        if newly_completed:
+            request_discovery_refresh()
+        return view
 
     class Server(ThreadingHTTPServer):
         allow_reuse_address = False
@@ -2896,6 +3279,8 @@ def serve_gallery(
             server.serve_forever()
         except KeyboardInterrupt:
             print("\nStopping the local gallery server.", flush=True)
+    if refresh_thread is not None:
+        refresh_thread.join()
 
 
 def main():
@@ -2970,19 +3355,28 @@ def main():
         if refreshed_cache is not None and refreshed_cache != previous_cache:
             write_scan_cache(cache_path, signature, refreshed_cache)
         print("Selecting cases…", flush=True)
-        unique = {}
+        selection_start = time.monotonic()
+        eligible_rows = [row for row in rows if eligible_weights(item.weight for item in row.stack)]
+        print(f"Excluded {len(rows) - len(eligible_rows)} saved images with a LoRA weight above 1.0.", flush=True)
+        rows = eligible_rows
+        unique, metadata = {}, {}
+        comparison_keys = {row.identity: discovery.comparison_key(row) for row in rows}
         for case in comparisons(rows, args.target):
-            unique.setdefault(case_id(case), case)
-        total = len(unique)
+            identity = case_id(case)
+            unique[identity] = case
+            metadata[identity] = discovery.case_info(case, comparison_keys)
+        for case, kind, shared in discovery.extra_cases(rows, comparison_keys, args.target):
+            identity = case_id(case)
+            if identity not in unique:
+                unique[identity] = case
+                metadata[identity] = discovery.case_info(case, comparison_keys, kind, shared)
+        print(f"Case selection completed in {time.monotonic() - selection_start:.2f} s.", flush=True)
         print(
             f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
             f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "
             f"incomplete or unsupported metadata: {counts['incomplete']}; "
             f"outside scope: {counts['out_of_scope']}."
         )
-        if not unique:
-            print("Selected 0 cases across 0 targets; no exact recorded-setting cases found, no gallery written.")
-            return 0
         session = (
             uuid.uuid4().hex
             if args.ignore_history
@@ -2991,15 +3385,41 @@ def main():
             ).hexdigest()
         )
         review_path = destination.with_name(REVIEW_DB_NAME)
+        if not unique and not review_path.exists():
+            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
+            return 0
+        queue_start = time.monotonic()
+        priority_reasons = {}
         queue, excluded, unavailable, unfinished = prepare_review(
-            review_path, session, unique, reviewed, args.limit, args.ignore_history
+            review_path,
+            session,
+            unique,
+            reviewed,
+            args.limit,
+            args.ignore_history,
+            metadata,
+            rows=rows,
+            keys=comparison_keys,
+            target=args.target,
+            priority_reasons=priority_reasons,
         )
+        print(f"Review queue prepared in {time.monotonic() - queue_start:.2f} s.", flush=True)
+        total = len(unique)
+        if not unique:
+            print("Selected 0 cases across 0 targets; no compatible saved comparisons found, no gallery written.")
+            return 0
         print(f"Excluded {excluded} reviewed cases.", flush=True)
         if unavailable:
             print(f"{unavailable} saved queue cases are no longer available; their votes were kept.", flush=True)
         if not unfinished:
             print("No unfinished cases in this review queue; opening the gallery for Results.")
         targets = len({unique[key][0] for key in queue})
+        kinds = Counter(metadata[key]["kind"] for key in queue)
+        print(
+            f"Discovery queue: {kinds['exact']} exact-weight, {kinds['relaxed']} relaxed weight, "
+            f"{kinds['stack']} stack comparisons.",
+            flush=True,
+        )
         print("Writing gallery…", flush=True)
         token = secrets.token_urlsafe(32)
         html = gallery(destination, token)
@@ -3020,6 +3440,9 @@ def main():
             rows=rows,
             log_enabled=log_session is not None,
             diagnostic_dev=args.dev and log_session is not None,
+            discovery_info=metadata,
+            comparison_keys=comparison_keys,
+            priority_reasons=priority_reasons,
         )
     except (OSError, sqlite3.Error, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Could not build gallery: {exc}", file=sys.stderr)
