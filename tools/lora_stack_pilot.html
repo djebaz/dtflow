@@ -1320,7 +1320,7 @@
     if (signals.prompt?.length) halos(makeLayer("prompt"), "prompt", signals.prompt, stops.prompt ?? []);
     if (signals.lavender?.length || signals.plum?.length) {
       const layer = makeLayer("effect");
-      halos(layer, "plum", signals.plum ?? [], []);
+      halos(layer, "plum", signals.plum ?? [], stops.plum ?? []);
       halos(layer, "lavender", signals.lavender ?? [], stops.lavender ?? []);
     }
     if (estimated.length) {

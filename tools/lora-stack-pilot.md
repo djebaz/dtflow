@@ -71,7 +71,7 @@ The gallery and review database are private review material. The database holds 
 
 ## Results
 
-Results separates Discovery set-answer counts from legacy preference counts. **Details** exposes image-level pass/fail evidence, its context and blocked estimates. An estimated overlap based on a set answer must be supported by the same output, without conflicting prompt evidence or a rejection of the companion group on that output. Companion group failure does not identify a failed individual LoRA. Confirmed Sweet Spots still require controlled refinement.
+Results separates Discovery set-answer counts from legacy preference counts. **Details** exposes image-level pass/fail evidence, its context and blocked estimates. An estimated overlap based on a set answer must be supported by the same output, without conflicting prompt evidence or a rejection of the companion group on that output. Prompt and companion-preservation halos fade to zero at a rejected or conflicting weight in the same context. These visual boundaries are not judgments on intervening weights. Companion group failure does not identify a failed individual LoRA or cut its lavender halo. Confirmed Sweet Spots still require controlled refinement.
 
 Results defaults to **Analysis priority**. **Ready to vote** is first, followed by batch follow-up, missing images, blockers and finished comparisons. The groups start expanded. Within ready votes, the pilot puts checks of estimated Sweet Spots and partially judged weights ahead of routine comparisons. Choose **Alphabetical (A–Z)** for a single list with a small, non-interactive group badge on each card. The last choice is saved in the gallery's local review database and survives a server restart, including a change of port.
 
