@@ -60,6 +60,12 @@
   .result-group-cards { padding-top: .2rem; }
   .result-group-pill { justify-self: end; padding: .15rem .55rem; background: ${color.surface}; color: ${color.secondary}; border: 1px solid ${color.sectionBorder}; border-radius: 999px; font-size: ${type.small}; }
   .result-group-pill[data-group="vote"] { background: ${color.selection}; border-color: ${color.selectionBorder}; color: ${color.selectionText}; }
+  .result-group-pill[data-group="missing"] {
+    --pill-plum: color-mix(in srgb, ${color.ratingQuality2} 60%, ${color.error});
+    background: color-mix(in srgb, var(--pill-plum) 18%, ${color.surface});
+    border-color: color-mix(in srgb, var(--pill-plum) 65%, ${color.sectionBorder});
+    color: color-mix(in srgb, var(--pill-plum) 28%, ${color.text});
+  }
   .results-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: ${color.toolbar}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; }
   .batch-confirmation { width: 100%; margin-top: .35rem; }
   button.batch-confirm-action:not(:disabled) { color: ${color.selectionText}; background: ${color.selection}; border-color: ${color.selectionBorder}; font-weight: ${type.weightEmphasis}; }
