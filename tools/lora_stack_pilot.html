@@ -56,8 +56,8 @@
   #target-results { display: grid; gap: .7rem; min-width: 0; }
   .results-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: ${color.toolbar}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.panelRadius}; }
   .batch-confirmation { width: 100%; margin-top: .35rem; }
-  button.retry-confirm:not(:disabled) { color: ${color.selectionText}; background: ${color.selection}; border-color: ${color.selectionBorder}; font-weight: ${type.weightEmphasis}; }
-  button.retry-confirm:hover:not(:disabled) { background: ${color.selectionHover}; border-color: ${color.focus}; }
+  button.batch-confirm-action:not(:disabled) { color: ${color.selectionText}; background: ${color.selection}; border-color: ${color.selectionBorder}; font-weight: ${type.weightEmphasis}; }
+  button.batch-confirm-action:hover:not(:disabled) { background: ${color.selectionHover}; border-color: ${color.focus}; }
   button.cancel-confirmation:not(:disabled) { color: ${color.secondary}; background: transparent; border-color: transparent; }
   button.cancel-confirmation:hover:not(:disabled) { color: ${color.text}; background: ${color.buttonHover}; border-color: ${color.buttonBorder}; }
   .batch-confirmation ul { max-height: 9rem; overflow: auto; margin: .35rem 0; padding-inline-start: 1.4rem; }
@@ -531,7 +531,7 @@
     batchIntent = undefined;
     note?.remove();
     button.textContent = label;
-    button.classList.remove("retry-confirm");
+    button.classList.remove("batch-confirm-action");
     if (title !== null) button.setAttribute("aria-label", title);
     else button.removeAttribute("aria-label");
     button.removeAttribute("aria-busy");
@@ -603,7 +603,7 @@
       cancel.className = "cancel-confirmation";
       cancel.onclick = () => { if (!sendingBatch) { clearBatchIntent(true); generationView(); } };
       intent.armed = true;
-      if (isRetry) button.classList.add("retry-confirm");
+      button.classList.add("batch-confirm-action");
       paintBatchButton(button, label, false);
       if (document.activeElement === document.body) button.focus({preventScroll: true});
       button.onclick = async event => {
