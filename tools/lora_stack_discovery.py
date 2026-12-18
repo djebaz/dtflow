@@ -39,7 +39,7 @@ def case_info(case, keys, kind="exact", shared=()):
     # Use exact asset identities for evidence and omit weight-only differences
     # from the diversity keys. A shared stack is its own evidence subject.
     common = set.intersection(*(set(stack) for stack in options))
-    anchor = tuple(entry for entry in options[0] if entry in common and entry[3] > 0)
+    anchor = tuple(entry for entry in options[0] if entry in common and entry[3] > 0 and entry[0] in shared)
     if kind == "stack":
         subject = ("stack", anchor)
         companions = tuple(entry[:3] for entry in anchor)
@@ -47,6 +47,7 @@ def case_info(case, keys, kind="exact", shared=()):
         assets = sorted({entry[:3] for stack in options for entry in stack if entry[0] == target})
         subject = ("weight", tuple(assets))
         companions = tuple(entry[:3] for entry in options[0] if entry[0] != target and entry[3] > 0)
+    focus = frozenset(entry[:3] for stack in options for entry in stack if entry not in common)
     request = base.settings["request"]
     context = fingerprint([request.get(key) for key in ("model", "prompt", "negative_prompt", "width", "height")])
     return {
@@ -57,6 +58,7 @@ def case_info(case, keys, kind="exact", shared=()):
         "shared": shared,
         "stacks": stacks,
         "companions": companions,
+        "focus": focus,
         "context": context,
     }
 
@@ -156,10 +158,18 @@ def rank_cases(ids, metadata, history, previous=None):
             # Compare the same offered weight/stack alternatives across contexts,
             # not identical image fingerprints. Context-dependent preferences
             # are a reason to explore, not proof that either vote was wrong.
-            observations[subject][question, offered].add(outcome)
+            mode = "set" if choice == "set" else "preference"
+            observations[subject][question, offered, mode].add(outcome)
         if informative:
             coverage[subject] += 1
             strength[subject].add(info["query"])
+
+    differing = {
+        (subject, offered)
+        for subject, questions in observations.items()
+        for (_, offered, _), outcomes in questions.items()
+        if len(outcomes) > 1
+    }
 
     def priority(identity):
         info = metadata[identity]
@@ -167,11 +177,7 @@ def rank_cases(ids, metadata, history, previous=None):
         if not coverage[subject]:
             return (0, 0, identity), "Explore a subject with no informative blind evidence"
         offered = tuple(sorted(set(info["stacks"].values())))
-        if any(
-            len(outcomes) > 1
-            for (_, options), outcomes in observations[subject].items()
-            if options == offered
-        ):
+        if (subject, offered) in differing:
             return (1, coverage[subject], identity), "Explore differing preferences in comparable alternatives"
         if info["query"] not in strength[subject]:
             return (2, coverage[subject], identity), "Explore a new comparison context"
@@ -200,6 +206,7 @@ def rank_cases(ids, metadata, history, previous=None):
                 info = metadata[groups[subject][0][0]]
                 return (
                     bool(last and info["evidence_subject"] == last["evidence_subject"]),
+                    bool(last and info["focus"] & last["focus"]),
                     bool(last and info["context"] == last["context"]),
                     bool(last and info["companions"] == last["companions"]),
                     priorities[groups[subject][0][0]][0],
