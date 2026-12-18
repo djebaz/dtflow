@@ -2433,7 +2433,9 @@ def serve_gallery(
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='refinement_threshold_pending'").fetchone():
                 plans = {
                     pair["pair"]: pair
-                    for (raw,) in db.execute("SELECT data FROM refinement_threshold_pending WHERE session=?", (session,))
+                    for (raw,) in db.execute(
+                        "SELECT data FROM refinement_threshold_pending WHERE session=?", (session,)
+                    )
                     if (pair := json.loads(raw))
                 }
             records = threshold_records(db)
