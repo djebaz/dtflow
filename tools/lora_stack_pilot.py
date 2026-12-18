@@ -656,8 +656,9 @@ def restore_discovery_cases(db, session, fresh, cases, metadata, rows, keys, tar
         shared = ()
         if kind == "stack":
             common = set.intersection(*(set(row.stack) for _, row in variants))
-            shared = tuple(entry.name for entry in variants[0][1].stack if entry in common and entry.weight > 0)
-            if not shared:
+            available = tuple(entry.name for entry in variants[0][1].stack if entry in common and entry.weight > 0)
+            shared = tuple(saved.get("comparison_shared", available))
+            if not shared or not set(shared).issubset(available):
                 continue
         elif not any(weight is not None and weight > 0 for weight, _ in variants):
             continue
@@ -665,7 +666,9 @@ def restore_discovery_cases(db, session, fresh, cases, metadata, rows, keys, tar
         metadata[identity] = discovery.case_info(case, keys, kind, shared)
 
 
-def prepare_review(path, session, cases, reviewed, limit, fresh, discovery_info=None, *, rows=(), keys=None, target=None):
+def prepare_review(
+    path, session, cases, reviewed, limit, fresh, discovery_info=None, *, rows=(), keys=None, target=None
+):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(review_connection(path, create=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -1370,11 +1373,11 @@ def serve_gallery(
         return {**state, "analysis_group": group}
 
     def results():
+        with review_lock:
+            position_snapshot = result_positions.copy()
         with closing(review_connection(review_path, read_only=True)) as db:
             db.execute("BEGIN")
             order = get_result_order(db)
-            with review_lock:
-                position_snapshot = result_positions.copy()
             summary = summarize_votes(db, session, positions=position_snapshot, companion_count=companion_count)
             signals, signed, answered_sets = discovery_signals(db)
             plans = {}
@@ -2774,6 +2777,8 @@ def serve_gallery(
                 updated = list(queue)
                 for i, key in zip(movable, ordered, strict=True):
                     updated[i] = key
+                if updated == queue:
+                    return
                 db.execute("UPDATE sessions SET queue=? WHERE id=?", (canonical(updated), session))
                 # Publish only after the durable queue update succeeds, while
                 # the review lock still serializes open/save requests.
@@ -2821,6 +2826,8 @@ def serve_gallery(
                 comparison_kind = discovery_info.get(identity, {}).get("kind", "exact")
                 if comparison_kind != "exact":
                     record["comparison_kind"] = comparison_kind
+                if comparison_kind == "stack":
+                    record["comparison_shared"] = list(discovery_info[identity]["shared"])
                 db.execute("INSERT INTO votes VALUES (?, ?, ?, 0, 0, NULL)", (session, identity, canonical(record)))
                 revision = 0
             else:
@@ -3179,7 +3186,6 @@ def main():
             if identity not in unique:
                 unique[identity] = case
                 metadata[identity] = discovery.case_info(case, comparison_keys, kind, shared)
-        total = len(unique)
         print(
             f"Successful attempts: {counts['successful']}; usable: {counts['usable']}; "
             f"missing images: {counts['missing_image']}; missing sidecars: {counts['missing_sidecar']}; "
