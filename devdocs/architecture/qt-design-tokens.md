@@ -26,8 +26,8 @@ Primary, secondary and placeholder text contrast is checked against all four sur
 
 | Designer `comboVariant` | Use | QSS content minimum | Vertical padding | Border | Intended outer height |
 | --- | --- | --- | --- | --- | --- |
-| `form` | Connection rail, Generate settings and Controlnet, Browse Civitai filters | `size.comboFormContent` | `size.comboFormPadding` | `size.comboBorder` | 36 px (34 + 0 + 2 × 1) |
-| `toolbar` | Images gallery filters and Gallery Detail Fit control | `size.comboToolbarContent` | `size.comboToolbarPadding` | `size.comboBorder` | 30 px (28 + 0 + 2 × 1) |
+| `form` | Connection rail, Generate settings and Controlnet | `size.comboFormContent` | `size.comboFormPadding` | `size.comboBorder` | 36 px (34 + 0 + 2 × 1) |
+| `toolbar` | Browse Civitai filters, Images gallery filters and Gallery Detail Fit control | `size.comboToolbarContent` | `size.comboToolbarPadding` | `size.comboBorder` | 30 px (28 + 0 + 2 × 1) |
 
 Designer owns layout, alignment, size policy and variant selection via the non-translatable dynamic property. QSS owns geometry and paints the complete frame, hover, keyboard focus, native open, custom menu-open and disabled states. The shared chevron uses `size.comboChevronSegment` and `size.comboChevronIcon`; the disabled asset uses the same path geometry and the existing disabled color, and no state may draw a second arrow. Both variants keep the dark `color.input` fill at rest, on hover, when focused or open, and when disabled. Hover brightens only the outline and segment divider with `color.inputBorderHover`; focus and open use the blue `color.focus` outline. Disabled dropdowns keep the dark fill and mute the label and single chevron to `color.disabled`. Do not copy the QSS height into a Designer min/max size. The height target is the content minimum plus top and bottom padding and borders; a parent layout or font can still affect delivered size.
 
