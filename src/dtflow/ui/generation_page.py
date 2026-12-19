@@ -1190,6 +1190,10 @@ class GenerationPage:
                     "duration_seconds": duration_seconds(video_request.model_id, video_request.num_frames),
                     "start_image": video_request.start_image,
                     "start_image_sha256": video_request.start_image_sha256,
+                    "shift": video_request.advanced.shift if video_request.advanced else None,
+                    "resolution_dependent_shift": (
+                        video_request.advanced.resolution_dependent_shift if video_request.advanced else None
+                    ),
                 }
             )
         self._reuse_source_identity = source_identity

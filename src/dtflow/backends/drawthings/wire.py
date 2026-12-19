@@ -215,7 +215,7 @@ def build_generation_message(
         # A video model never borrows another family's values: its own entry or nothing.
         own = video_profile(request.model_id)
         extras = dict(own.extras) if own else {}
-    # Chosen advanced values are explicit overrides; a profile never sets these fields, so nothing is replaced silently.
+    # Chosen advanced values are explicit overrides of any checkpoint or library defaults.
     extras.update(advanced_wire_fields(request.width_px, request.height_px, request.advanced))
     if image_operation:
         extras.update(mask_blur=0.0, mask_blur_outset=0, preserve_original_after_inpaint=False)

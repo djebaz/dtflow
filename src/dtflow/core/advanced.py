@@ -13,6 +13,9 @@ from typing import Any
 
 from dtflow.core.models import ValidationError, integer, is_finite_number
 
+VIDEO_SHIFT_MIN = 0.1
+VIDEO_SHIFT_MAX = 100.0
+
 HIRES_MIN_FACTOR = 1.0  # a factor of 1 is "no HiRes"
 HIRES_MAX_FACTOR = 10.0
 HIRES_DEFAULT_FACTOR = 2.0  # what switching HiRes on without a choice means
@@ -31,6 +34,8 @@ class AdvancedSettings:
     hires_fix_strength: float | None = None  # share of steps at full size; never the image-to-image denoise strength
     seed_mode: str | None = None
     tiled_decoding: bool | None = None
+    shift: float | None = None
+    resolution_dependent_shift: bool | None = None
 
     def __post_init__(self) -> None:
         if self.hires_fix_factor is not None and (
@@ -56,6 +61,12 @@ class AdvancedSettings:
             raise ValidationError("seed_mode is not a Draw Things seed mode.")
         if self.tiled_decoding is not None and type(self.tiled_decoding) is not bool:
             raise ValidationError("tiled_decoding must be on or off.")
+        if self.shift is not None and (
+            not is_finite_number(self.shift) or not VIDEO_SHIFT_MIN <= self.shift <= VIDEO_SHIFT_MAX
+        ):
+            raise ValidationError(f"Video Shift must be between {VIDEO_SHIFT_MIN:g} and {VIDEO_SHIFT_MAX:g}.")
+        if self.resolution_dependent_shift is not None and type(self.resolution_dependent_shift) is not bool:
+            raise ValidationError("Auto Shift must be on or off.")
 
     @property
     def hires_fix_active(self) -> bool:
@@ -82,16 +93,19 @@ class AdvancedSettings:
 
 HIRES_FIELDS = ("hires_fix_factor", "hires_fix_width", "hires_fix_height", "hires_fix_strength")
 # All image operations share advanced settings. Availability is not a guarantee of provider acceptance.
-IMAGE_FIELDS = tuple(item.name for item in fields(AdvancedSettings))
+VIDEO_SHIFT_FIELDS = ("shift", "resolution_dependent_shift")
+IMAGE_FIELDS = tuple(item.name for item in fields(AdvancedSettings) if item.name not in VIDEO_SHIFT_FIELDS)
 SCOPE_FIELDS = {
     "image": IMAGE_FIELDS,
     "pose": IMAGE_FIELDS,
-    "video": ("seed_mode",),
+    "video": ("seed_mode", *VIDEO_SHIFT_FIELDS),
 }
 SCOPE_NAMES = {"image": "image", "pose": "Controlnet pose", "video": "video"}
 FIELD_NAMES = {name: "hires_fix" for name in HIRES_FIELDS} | {
     "seed_mode": "seed_mode",
     "tiled_decoding": "tiled_decoding",
+    "shift": "shift",
+    "resolution_dependent_shift": "auto shift",
 }
 
 
@@ -165,6 +179,9 @@ def wire_fields(width: int, height: int, advanced: AdvancedSettings | None) -> d
         values["seed_mode"] = advanced.seed_mode
     if advanced.tiled_decoding is not None:
         values["tiled_decoding"] = advanced.tiled_decoding
+    for name in VIDEO_SHIFT_FIELDS:
+        if (value := getattr(advanced, name)) is not None:
+            values[name] = value
     return values
 
 
@@ -183,4 +200,8 @@ def summary(width: int, height: int, advanced: AdvancedSettings | None) -> str:
         parts.append(f"seed mode {advanced.seed_mode}")
     if advanced.tiled_decoding is not None:
         parts.append("tiled decoding " + ("on" if advanced.tiled_decoding else "off"))
+    if advanced.shift is not None:
+        parts.append(f"shift {advanced.shift:g}")
+    if advanced.resolution_dependent_shift is not None:
+        parts.append("auto shift " + ("on" if advanced.resolution_dependent_shift else "off"))
     return "; ".join(parts)
