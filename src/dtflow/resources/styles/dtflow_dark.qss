@@ -1430,9 +1430,11 @@ QWidget#galleryFilterScrollContents QLineEdit,
 QWidget#galleryFilterScrollContents QComboBox {
   font-size: ${type.small};
 }
-QWidget#galleryFilterScrollContents QLineEdit {
-  min-height: 28px;
-  padding: 0 8px;
+/* Compact text fields align with toolbar combos; keep the outer-height budget shared. */
+QWidget#galleryFilterScrollContents QLineEdit,
+QLineEdit[inputVariant="toolbar"] {
+  min-height: ${size.comboToolbarContent};
+  padding: ${size.comboToolbarPadding};
 }
 QWidget#galleryHeaderScrollContents QPushButton {
   padding: 0 6px;
