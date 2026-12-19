@@ -1131,7 +1131,8 @@ QWidget#galleryMainColumn {
 QScrollArea#galleryHeaderScroll,
 QWidget#galleryHeaderScrollContents,
 QScrollArea#galleryFilterScroll,
-QWidget#galleryFilterScrollContents {
+QWidget#galleryFilterScrollContents,
+QWidget#gallerySearchBand {
   background: ${color.surface};
   border: 0;
   border-radius: ${size.panelRadius};

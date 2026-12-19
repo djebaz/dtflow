@@ -102,7 +102,12 @@
       <property name="spacing"><number>8</number></property>
       <property name="leftMargin"><number>10</number></property><property name="topMargin"><number>10</number></property>
       <property name="rightMargin"><number>10</number></property><property name="bottomMargin"><number>10</number></property>
-      <item><layout class="QGridLayout" name="gallerySearchRow">
+      <item><widget class="QWidget" name="gallerySearchBand">
+       <layout class="QGridLayout" name="gallerySearchRow">
+        <property name="leftMargin"><number>8</number></property>
+        <property name="topMargin"><number>6</number></property>
+        <property name="rightMargin"><number>8</number></property>
+        <property name="bottomMargin"><number>6</number></property>
        <property name="horizontalSpacing"><number>8</number></property>
        <property name="verticalSpacing"><number>8</number></property>
        <item row="0" column="0"><widget class="QLineEdit" name="gallerySearchEdit">
@@ -136,7 +141,8 @@
         <property name="role" stdset="0"><string>primary</string></property>
         <property name="toolTip"><string>Search Civitai by keywords, selected tags, or both.</string></property>
        </widget></item>
-      </layout></item>
+      </layout>
+      </widget></item>
       <item><widget class="QWidget" name="galleryTagsRow">
        <layout class="QHBoxLayout" name="galleryTagsLayout">
         <property name="spacing"><number>8</number></property>

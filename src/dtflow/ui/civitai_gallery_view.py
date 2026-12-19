@@ -912,7 +912,10 @@ class GalleryTab(QObject):
         fixed = (sort, families, period)
         fixed_widths = [widget.width() for widget in fixed]
         search_width = form.gallerySearchButton.sizeHint().width()
-        available = max(0, form.browseTab.width() - 20)  # Browse form margins: 10px each side.
+        outer = form.browseTab.layout().contentsMargins()
+        inner = row.contentsMargins()
+        horizontal_inset = outer.left() + outer.right() + inner.left() + inner.right()
+        available = max(0, form.browseTab.contentsRect().width() - horizontal_inset)
         wide_width = form.gallerySearchEdit.minimumWidth() + sum(fixed_widths) + search_width + 4 * spacing
         if available >= wide_width:
             mode = "wide"
