@@ -18,6 +18,7 @@ from dtflow.composition import BackendSelection, MissingCloudCredentialError, Ow
 from dtflow.core.image_inputs import ImageContent, ImageInputSnapshot, PreparedImageInputs
 from dtflow.core.models import (
     MAX_QUEUE_CONCURRENCY,
+    MAX_QUEUE_ITEMS,
     SEED_LIMIT,
     BackendEvent,
     CredentialProvider,
@@ -76,11 +77,24 @@ class ManualSink:
     end: Callable[[str, BaseException | None], None]
 
 
-def expand_items(base: ResolvedGenerationRequest, count: int) -> list[ResolvedGenerationRequest]:
-    """Independent queue items: item N uses seed + N - 1 and a fresh request identity, in queue order.
+def expand_items(
+    base: ResolvedGenerationRequest, count: int, *, increment_seed: bool = True
+) -> list[ResolvedGenerationRequest]:
+    """Independent queue items with fresh identities, in queue order.
 
-    This is the planner's ``seed`` mode, so count-based and planned queues share one expansion path.
+    Ordinary Repeat uses the planner's incrementing seed mode; Generate may keep the resolved base seed.
     """
+    if not increment_seed:
+        if type(count) is not int or not 1 <= count <= MAX_QUEUE_ITEMS:
+            raise ValidationError(f"count must be an integer in 1..{MAX_QUEUE_ITEMS}.")
+        return [
+            replace(
+                base,
+                request_id=uuid4().hex,
+                resolution_evidence=(*base.resolution_evidence, ("queue_position", str(index))),
+            )
+            for index in range(1, count + 1)
+        ]
     try:
         return expand_plan(base, Plan("seed", count=count))
     except PlanError as exc:
@@ -229,6 +243,7 @@ async def create_edit_queue(
     preserve_outside: bool,
     plan: Plan | None = None,
     count: int = 1,
+    increment_seed: bool = True,
     up_next: bool = False,
     receipts: tuple[PreparedAsset, ...] = (),
     composer_source: dict | None = None,
@@ -257,7 +272,11 @@ async def create_edit_queue(
         strength=strength,
         image_inputs=staged,
     )
-    items = expand_items(edit, count) if plan is None else expand_plan(edit, plan, receipts=receipts)
+    items = (
+        expand_items(edit, count, increment_seed=increment_seed)
+        if plan is None
+        else expand_plan(edit, plan, receipts=receipts)
+    )
     return await create_queue(
         state, backend, items, up_next=up_next, composer_source=composer_source, origin=origin, queue_id=queue_id
     )
@@ -299,6 +318,7 @@ async def create_pose_queue(
     saved: CredentialProvider | None = None,
     plan: Plan | None = None,
     count: int = 1,
+    increment_seed: bool = True,
     up_next: bool = False,
     receipts: tuple[PreparedAsset, ...] = (),
     composer_source: dict | None = None,
@@ -318,7 +338,11 @@ async def create_pose_queue(
     if (base.batch_size, base.batch_count) != (1, 1):
         raise ValidationError("A pose queue item generates exactly one image.")
 
-    items = expand_items(base, count) if plan is None else expand_plan(base, plan, receipts=receipts)
+    items = (
+        expand_items(base, count, increment_seed=increment_seed)
+        if plan is None
+        else expand_plan(base, plan, receipts=receipts)
+    )
     if any((item.width_px, item.height_px) != (base.width_px, base.height_px) for item in items):
         raise ValidationError("A pose queue uses one fitted map size; remove size variations.")
     await _check_pose_queue(state, selection, items, control, saved=saved)
@@ -359,6 +383,7 @@ async def create_saved_pose_queue(
     plan: Plan | None = None,
     depth_sizes: tuple[tuple[int, int], ...] = (),
     count: int = 1,
+    increment_seed: bool = True,
     up_next: bool = False,
     receipts: tuple[PreparedAsset, ...] = (),
     composer_source: dict | None = None,
@@ -370,7 +395,11 @@ async def create_saved_pose_queue(
         raise ValidationError("This request has no retained pose to queue.")
     if backend.get("name") != "cloud":
         raise ValidationError("The recorded pose requires DT+ Cloud; no queue was created.")
-    items = expand_items(base, count) if plan is None else expand_plan(base, plan, receipts=receipts)
+    items = (
+        expand_items(base, count, increment_seed=increment_seed)
+        if plan is None
+        else expand_plan(base, plan, receipts=receipts)
+    )
     if depth_sizes:
         if plan is not None or count != 1 or base.pose_control.input_type != "depth":
             raise ValidationError("Depth-size comparison requires one Depth model and no other plan.")

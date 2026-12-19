@@ -96,6 +96,12 @@ def queue_edit_from_source(source: dict) -> QueueEdit:
             # A set used to replace the draft's LoRAs, so those never applied: reopen without them, constants on.
             base_record["loras"] = []
             form = replace(form, constant_loras=True)
-        return QueueEdit(base_record, form, count, "")
+        note = ""
+        if form.mode == "Repeat" and count > 1 and source.get("repeat_increment_seed") is False:
+            note = (
+                "The original Generate batch kept its seed fixed. This independent Repeat draft increments seeds; "
+                "use Generate Repeat to run it with one fixed seed again."
+            )
+        return QueueEdit(base_record, form, count, note)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValidationError("Stored queue composer source is unreadable; recorded items are unchanged.") from exc

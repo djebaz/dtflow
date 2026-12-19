@@ -500,6 +500,7 @@ class MainWindow:
             saved_source=lambda: self._optional_saved,
             state_dir=self.state_dir,
             request_source=self.generation.request_for_queue,
+            generate_increment_seed=self.generation.increment_seed_for_repeat,
             verify_generate_source=self.generation.video.verify_saved_source,
             edit_source=self.generation.queue_edit_job,
             editing_source=lambda: self.generation.inpaint.active,
@@ -782,6 +783,7 @@ class MainWindow:
         form.endpointEdit.editingFinished.connect(self._endpoint_entered)
         form.endpointEdit.editingFinished.connect(self.generation.sync_backend)
         self.generation_page.generateButton.clicked.connect(self.remember)
+        self.generation_page.incrementSeedCheck.clicked.connect(self.remember)
         form.connectionNavigationButton.clicked.connect(
             lambda: form.workspaceStack.setCurrentWidget(form.connectionPage)
         )
@@ -1586,6 +1588,7 @@ class MainWindow:
         if isinstance(endpoint, str):
             self.form.endpointEdit.setText(endpoint)
         self.generation.restore(document.get("form"), document.get("forms"))
+        self.generation.restore_increment_seed(document.get("generate_increment_seed"))
         self.generation.inpaint.restore(document.get("edit"))
         self.generation.restore_pose_selection(document.get("pose_selection"))  # before Controlnet may switch itself on
         self.generation.controlnet.restore(document.get("pose"))
@@ -1628,6 +1631,7 @@ class MainWindow:
             "form": self.generation.form_document(),
             "forms": self.generation.forms_document(),
             "generate_mode": self._generate_mode(),
+            "generate_increment_seed": self.generation.increment_seed_preference,
             "edit": self.generation.inpaint.session_document(),
             "pose": self.generation.controlnet.session_document(),
             "pose_selection": self.generation.pose_selection_document(),

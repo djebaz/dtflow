@@ -594,7 +594,20 @@
               </property>
              </widget>
             </item>
-            <item row="1" column="0">
+            <item row="1" column="0" colspan="2">
+             <widget class="QCheckBox" name="incrementSeedCheck">
+              <property name="enabled">
+               <bool>false</bool>
+              </property>
+              <property name="text">
+               <string>Increment seed per item</string>
+              </property>
+              <property name="toolTip">
+               <string>With a fixed seed, use the next seed for each additional image. Off repeats the entered seed. Seed 0 keeps the existing random behavior.</string>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="0">
              <widget class="QLabel" name="stepsLabel">
               <property name="text">
                <string>Steps</string>
@@ -604,7 +617,7 @@
               </property>
              </widget>
             </item>
-            <item row="1" column="1">
+            <item row="2" column="1">
              <widget class="QSpinBox" name="stepsSpinBox">
               <property name="minimum">
                <number>1</number>
@@ -617,7 +630,7 @@
               </property>
              </widget>
             </item>
-            <item row="2" column="0">
+            <item row="3" column="0">
              <widget class="QLabel" name="widthLabel">
               <property name="text">
                <string>Width</string>
@@ -627,7 +640,7 @@
               </property>
              </widget>
             </item>
-            <item row="2" column="1">
+            <item row="3" column="1">
              <widget class="QSpinBox" name="widthSpinBox">
               <property name="minimum">
                <number>64</number>
@@ -643,7 +656,7 @@
               </property>
              </widget>
             </item>
-            <item row="3" column="0">
+            <item row="4" column="0">
              <widget class="QLabel" name="heightLabel">
               <property name="text">
                <string>Height</string>
@@ -653,7 +666,7 @@
               </property>
              </widget>
             </item>
-            <item row="3" column="1">
+            <item row="4" column="1">
              <widget class="QSpinBox" name="heightSpinBox">
               <property name="minimum">
                <number>64</number>
@@ -669,7 +682,7 @@
               </property>
              </widget>
             </item>
-            <item row="4" column="0">
+            <item row="5" column="0">
              <widget class="QLabel" name="guidanceLabel">
               <property name="text">
                <string>Guidance</string>
@@ -679,7 +692,7 @@
               </property>
              </widget>
             </item>
-            <item row="4" column="1">
+            <item row="5" column="1">
              <widget class="QDoubleSpinBox" name="guidanceSpinBox">
               <property name="decimals">
                <number>2</number>
@@ -698,7 +711,7 @@
               </property>
              </widget>
             </item>
-            <item row="5" column="0">
+            <item row="6" column="0">
              <widget class="QLabel" name="samplerLabel">
               <property name="text">
                <string>Sampler</string>
@@ -708,10 +721,10 @@
               </property>
              </widget>
             </item>
-            <item row="5" column="1">
+            <item row="6" column="1">
              <widget class="QComboBox" name="samplerCombo" />
             </item>
-            <item row="6" column="0" colspan="2">
+            <item row="7" column="0" colspan="2">
              <widget class="QLabel" name="suggestionLabel">
               <property name="visible">
                <bool>false</bool>
@@ -724,7 +737,7 @@
               </property>
              </widget>
             </item>
-            <item row="7" column="1">
+            <item row="8" column="1">
              <widget class="QPushButton" name="applySuggestionButton">
               <property name="visible">
                <bool>false</bool>
@@ -1615,7 +1628,7 @@
                <string>Total number of images</string>
               </property>
               <property name="toolTip">
-               <string>Total images to make. Above 1, Generate image creates a queue with one single-image request per picture (seed, seed + 1, ...), so each shows in Queues with its own thumbnail, status and Retry.</string>
+               <string>Total images to make. Above 1, Generate image creates one request per picture using the seed choice in Parameters. Each has its own thumbnail, status and Retry in Queues.</string>
               </property>
              </widget>
             </item>

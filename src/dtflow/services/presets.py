@@ -131,7 +131,7 @@ def export_presets(state: Path, target: Path) -> int:
     return len(presets)
 
 
-def save_preset(state: Path, name: str, values: dict) -> None:
+def save_preset(state: Path, name: str, values: dict, *, increment_seed: bool | None = None) -> None:
     name = name.strip()
     if not name:
         raise ValidationError("Preset name is required.")
@@ -150,6 +150,8 @@ def save_preset(state: Path, name: str, values: dict) -> None:
             {"file": item["identifier"], "mode": "all", "weight": item["weight"]} for item in values.get("loras", ())
         ],
     }
+    if increment_seed is not None:
+        configuration["dtflowIncrementSeed"] = increment_seed
     with _PRESET_WRITES:
         presets = list(load_presets(state))
         replacement = {"name": name, "configuration": configuration}
@@ -216,6 +218,7 @@ def apply_preset(preset: dict) -> PresetApplication:
     if type(seed) is int and 0 <= seed <= 4294967295:
         values["seed"] = str(seed)
         applied.append("seed")
+    take("dtflowIncrementSeed", "increment_seed", bool)
     sampler = configuration.get("sampler")
     if type(sampler) is int and sampler in SAMPLER_FROM_DRAW_THINGS:
         values["sampler"] = SAMPLER_FROM_DRAW_THINGS[sampler]

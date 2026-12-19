@@ -18,7 +18,7 @@
     <item><widget class="QSpinBox" name="queuePopoverCount">
      <property name="minimum"><number>1</number></property><property name="maximum"><number>1000</number></property>
      <property name="accessibleName"><string>Number of queue items</string></property>
-     <property name="toolTip"><string>Item N uses the Generate seed + N - 1.</string></property>
+     <property name="toolTip"><string>Repeat uses Generate’s current seed and Increment seed per item choice. Seed 0 keeps the existing random behavior.</string></property>
     </widget></item>
     <item><widget class="QLabel" name="queuePopoverTimesLabel"><property name="text"><string>times</string></property></widget></item>
     <item><spacer name="queuePopoverRepeatSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property>

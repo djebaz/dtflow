@@ -342,6 +342,7 @@ class GenerationPage:
         self._step_settle.timeout.connect(self._checkpoint_steps_settled)
         self._step_sampler = ""
         self._forms: dict[str, dict] = {}  # provider -> its remembered form fields (prompts are shared, not stored)
+        self.increment_seed_preference = False
         # Controlnet keeps its own checkpoint and LoRAs (#630): the pose selection while another mode is shown, the
         # other modes' selection while Controlnet is shown. Each is a ModeSelection or None.
         # (values, receipts, preset name): everything but the prompts, so a preset loaded in one mode stays there.
@@ -499,6 +500,9 @@ class GenerationPage:
         page.seedEdit.setToolTip(
             "0 picks a random seed for each submission; the seed used is recorded with the output."
         )
+        page.seedEdit.textChanged.connect(self._sync_increment_seed)
+        page.incrementSeedCheck.clicked.connect(self._remember_increment_seed)
+        self._sync_increment_seed()
         for control in (page.expandPromptButton, page.detailsToggle):
             control.setEnabled(True)
         page.attemptDetails.hide()
@@ -1046,6 +1050,23 @@ class GenerationPage:
     def form_document(self) -> dict:
         """The remembered form values (credential-free, unvalidated)."""
         return form_to_document(self._draft_values())
+
+    def _sync_increment_seed(self, *_args) -> None:
+        try:
+            fixed = 0 < int(self.page.seedEdit.text()) <= SEED_LIMIT
+        except ValueError:
+            fixed = False
+        self.page.incrementSeedCheck.setEnabled(fixed)
+
+    def _remember_increment_seed(self, checked: bool) -> None:
+        self.increment_seed_preference = checked
+
+    def restore_increment_seed(self, value: object) -> None:
+        self.increment_seed_preference = value is True
+        self.page.incrementSeedCheck.setChecked(self.increment_seed_preference)
+
+    def increment_seed_for_repeat(self) -> bool:
+        return self.page.incrementSeedCheck.isChecked()
 
     def forms_document(self) -> dict:
         """Every provider's remembered fields, the one in use included."""
@@ -2856,6 +2877,9 @@ class GenerationPage:
         current.update(application.values)
         values = form_from_document(current)
         self._apply(values)
+        self.page.incrementSeedCheck.setChecked(
+            application.values.get("increment_seed", self.increment_seed_preference)
+        )
         if "loras" in application.values:
             self.lora.set_loras(application.values["loras"], loaded=True)
             self._relink_loaded(
@@ -2973,7 +2997,9 @@ class GenerationPage:
         def save(name):
             try:
                 values = self._draft_values()
-                save_preset(self._state, name, form_to_document(values))
+                save_preset(
+                    self._state, name, form_to_document(values), increment_seed=self.page.incrementSeedCheck.isChecked()
+                )
             except (ValidationError, OSError, ValueError) as exc:
                 self._status(Presentation("error", "Preset not saved", str(exc)))
                 return
