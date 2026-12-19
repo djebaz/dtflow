@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
       - name: Export SmolVLM Base
@@ -43,7 +43,7 @@ jobs:
             --with "numpy==2.3.5" \
             python tools/images/prepare_smolvlm.py
       - name: Upload prepared model
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smolvlm-256m-base-onnx
           path: |
@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
       - name: Export OpenVision Small
@@ -82,7 +82,7 @@ jobs:
             --with "numpy==2.3.5" \
             python tools/images/prepare_evaluation_models.py -m ov
       - name: Upload prepared model
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: openvision-small-int8-onnx
           path: |
