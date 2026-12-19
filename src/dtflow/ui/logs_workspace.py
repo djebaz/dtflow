@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QMenu,
     QScrollBar,
     QSplitterHandle,
+    QStyle,
+    QStyleOptionFrame,
     QStyleOptionViewItem,
     QToolTip,
     QWidget,
@@ -67,12 +69,17 @@ from dtflow.diagnostic_projection import characteristic_order, characteristics, 
 from dtflow.persistence.settings import SettingsError, load_logs_preferences, save_logs_preferences
 from dtflow.logging_setup import LOGGER
 from dtflow.ui.activity_strip import activity_strip
+from dtflow.ui.combo_sizing import styled_combo_width
 from dtflow.ui.desktop_open import open_local_path
 from dtflow.ui.logs_delegate import LogCellDelegate, LogHeaderView
 from dtflow.ui.theme import load_tokens
 
 # Distinct filter choices kept per session; a pathological session cannot grow the combo lists without bound.
 FACET_LIMIT = 1000
+SESSION_WIDTH_CAP = 320
+FACET_WIDTH_CAP = 250
+SEARCH_WIDTH_RESERVE = 160
+UTC_WIDTH_EXAMPLE = "2088-08-28T08:08:08.888+00:00"
 
 # Sort combo entries in the workspace specification's order: label, reader sort key, descending.
 SORTS = (
@@ -545,7 +552,6 @@ class LogsWorkspace(QObject):
         session = self.form.logsSessionCombo
         session.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         session.setMinimumContentsLength(12)
-        session.setMaximumWidth(320)
         session.currentIndexChanged.connect(lambda _index: self._session_tooltip())
         for combo in (self.form.logsComponentCombo, self.form.logsEventCombo):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -644,6 +650,78 @@ class LogsWorkspace(QObject):
         ):
             field.textEdited.connect(self._schedule_preferences)
         self.form.logsFollowButton.toggled.connect(self._schedule_preferences)
+
+        self._closed_filter_widths = {}
+        self._dirty_filter_popups = set()
+        self._filter_width_timer = QTimer(form)
+        self._filter_width_timer.setSingleShot(True)
+        self._filter_width_timer.timeout.connect(self._size_primary_filters)
+        self.form.installEventFilter(self)
+        for combo in (session, self.form.logsComponentCombo, self.form.logsEventCombo):
+            self._measure_primary_filter(combo)
+        for combo, label in (
+            (self.form.logsLevelCombo, self.form.logsLevelLabel),
+            (self.form.logsOperator, self.form.logsOperatorLabel),
+        ):
+            width = styled_combo_width(combo, (combo.itemText(i) for i in range(combo.count())))
+            combo.setFixedWidth(max(width, label.sizeHint().width()))
+        date_fields = (self.form.logsFrom, self.form.logsTo)
+        date_width = max(
+            *(self._utc_width(field) for field in date_fields),
+            self.form.logsFromLabel.sizeHint().width(),
+            self.form.logsToLabel.sizeHint().width(),
+        )
+        for field in date_fields:
+            field.setFixedWidth(date_width)
+
+    @staticmethod
+    def _utc_width(field):
+        field.ensurePolished()
+        option = QStyleOptionFrame()
+        option.initFrom(field)
+        option.lineWidth = field.style().pixelMetric(QStyle.PixelMetric.PM_DefaultFrameWidth, option, field)
+        metrics = field.fontMetrics()
+        margins = field.textMargins()
+        label_width = metrics.horizontalAdvance(UTC_WIDTH_EXAMPLE) + margins.left() + margins.right() + 8
+        return (
+            field.style()
+            .sizeFromContents(QStyle.ContentsType.CT_LineEdit, option, QSize(label_width, metrics.height()), field)
+            .width()
+        )
+
+    def _measure_primary_filter(self, combo):
+        cap = SESSION_WIDTH_CAP if combo is self.form.logsSessionCombo else FACET_WIDTH_CAP
+        self._closed_filter_widths[combo] = styled_combo_width(
+            combo, (combo.itemText(i) for i in range(combo.count())), max_width_px=cap
+        )
+        self._dirty_filter_popups.add(combo)
+        self._filter_width_timer.start(0)
+
+    def _size_primary_filters(self):
+        form = self.form
+        row = form.logsFiltersLayout
+        margins = form.layout().contentsMargins()
+        available = form.contentsRect().width() - margins.left() - margins.right()
+        reserved = (
+            form.logsLevelCombo.width()
+            + form.logsMoreFiltersButton.sizeHint().width()
+            + SEARCH_WIDTH_RESERVE
+            + (row.count() - 1) * row.spacing()
+        )
+        budget = max(0, available - reserved)
+        session = form.logsSessionCombo
+        session_width = max(220, min(max(250, self._closed_filter_widths[session]), 2 * budget // 5))
+        facet_cap = max(120, (budget - session_width) // 2)
+        widths = [(session, session_width)]
+        for combo, minimum in ((form.logsComponentCombo, 100), (form.logsEventCombo, 120)):
+            widths.append((combo, max(minimum, min(self._closed_filter_widths[combo], facet_cap))))
+        for combo, width in widths:
+            changed = combo.minimumWidth() != width or combo.maximumWidth() != width
+            if changed:
+                combo.setFixedWidth(width)
+            if changed or combo in self._dirty_filter_popups:
+                self._fit_filter_popup(combo, closed_width=width)
+        self._dirty_filter_popups.clear()
 
     def _preferences(self):
         """Collect user-chosen Logs filters and view mode, not diagnostic session content."""
@@ -839,8 +917,7 @@ class LogsWorkspace(QObject):
         index = combo.findData(chosen) if chosen in sessions else combo.findData(active) if active else 0
         combo.setCurrentIndex(max(0, index))
         self._session_tooltip()
-        # The popup may be wider than the closed combo, so complete labels stay readable there.
-        combo.view().setMinimumWidth(combo.view().sizeHintForColumn(0) + 24)
+        self._measure_primary_filter(combo)
         combo.blockSignals(False)
         self.refresh(facets=False)
         self._timer.start()
@@ -1286,17 +1363,17 @@ class LogsWorkspace(QObject):
                 combo.setItemData(index, combo.itemData(index) or combo.itemText(index), Qt.ItemDataRole.ToolTipRole)
             combo.setCurrentIndex(max(0, combo.findData(current)))
             combo.setToolTip(combo.currentData() or combo.currentText())
-            self._fit_filter_popup(combo)
+            self._measure_primary_filter(combo)
             combo.blockSignals(False)
 
     @staticmethod
-    def _fit_filter_popup(combo):
+    def _fit_filter_popup(combo, *, closed_width=None):
         """Expand only the popup, not the filter row; keep exceptionally long labels inspectable."""
         view = combo.view()
         view.setTextElideMode(Qt.TextElideMode.ElideNone)
         view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         padding = view.verticalScrollBar().sizeHint().width() + 2 * view.frameWidth() + 16
-        width = max(combo.width(), view.sizeHintForColumn(0) + padding)
+        width = max(combo.width() if closed_width is None else closed_width, view.sizeHintForColumn(0) + padding)
         screen = combo.screen()
         if screen is not None:
             width = min(width, max(1, screen.availableGeometry().width() - 16))
@@ -1385,6 +1462,10 @@ class LogsWorkspace(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if watched is self.form:
+            if kind in (QEvent.Type.Resize, QEvent.Type.Show):
+                self._filter_width_timer.start(0)
+            return False
         if watched is self.form.logsDetail:
             if kind in (QEvent.Type.Show, QEvent.Type.Hide):
                 self._watch_outside(kind == QEvent.Type.Show and self.active)

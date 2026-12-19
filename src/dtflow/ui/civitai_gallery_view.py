@@ -44,9 +44,9 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
-    QStyleOptionComboBox,
     QToolTip,
     QTableWidgetItem,
     QVBoxLayout,
@@ -60,6 +60,7 @@ from dtflow.services import civitai
 from dtflow.services import civitai_catalogue
 from dtflow.services import civitai_gallery as gallery
 from dtflow.services.downloads import DOWNLOAD_ONLY_TEXT
+from dtflow.ui.combo_sizing import styled_combo_width
 from dtflow.ui.gallery_loading import _SpinningRing
 from dtflow.ui.lora_details import LoraDetailsPopup
 from dtflow.ui.queue_composer import ValueChips
@@ -563,6 +564,17 @@ class _BulkCheckboxCell(QWidget):
         super().mousePressEvent(event)
 
 
+class FamilyRowCheckBox(QCheckBox):
+    """Keep the native checkbox behavior but make its whole row clickable."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)
+
+
 class _FamilyComboFilter(QObject):
     """Open a multi-checkbox menu from the existing theme-styled QComboBox."""
 
@@ -904,25 +916,18 @@ class GalleryTab(QObject):
             ),
             ("All time", "This year", "This month", "This week", "Today"),
         )
-        # Measure the styled label area, not guessed QSS padding: Qt's combo style
-        # also reserves native label/arrow insets inside the stylesheet box.
         for combo, options in zip((sort, families, period), labels, strict=True):
-            combo.ensurePolished()
-            option = QStyleOptionComboBox()
-            combo.initStyleOption(option)
-            text_width = max(option.fontMetrics.horizontalAdvance(label) for label in options) + 8
-            option.rect.setWidth(max(combo.sizeHint().width(), text_width))
-            field = combo.style().subControlRect(
-                QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, combo
-            )
-            combo.setFixedWidth(option.rect.width() + max(0, text_width - field.width()))
+            combo.setFixedWidth(styled_combo_width(combo, options))
 
         row = form.gallerySearchRow
         spacing = row.horizontalSpacing()
         fixed = (sort, families, period)
         fixed_widths = [widget.width() for widget in fixed]
         search_width = form.gallerySearchButton.sizeHint().width()
-        available = max(0, form.browseTab.width() - 20)  # Browse form margins: 10px each side.
+        outer = form.browseTab.layout().contentsMargins()
+        inner = row.contentsMargins()
+        horizontal_inset = outer.left() + outer.right() + inner.left() + inner.right()
+        available = max(0, form.browseTab.contentsRect().width() - horizontal_inset)
         wide_width = form.gallerySearchEdit.minimumWidth() + sum(fixed_widths) + search_width + 4 * spacing
         if available >= wide_width:
             mode = "wide"
@@ -1013,6 +1018,7 @@ class GalleryTab(QObject):
         if self._family_popup is not None:
             return
         menu = QMenu(combo)
+        menu.setObjectName("civitaiFamilyMenu")
         self._family_popup = menu
         # The checkbox menu is a separate QMenu, so QComboBox:on never activates.
         # Preserve the full focus border while that menu owns keyboard focus.
@@ -1026,7 +1032,9 @@ class GalleryTab(QObject):
             self.form.galleryStatus.setText("The family filter form could not be opened.")
             return
         try:
-            panel = QUiLoader().load(file, menu)
+            loader = QUiLoader()
+            loader.registerCustomWidget(FamilyRowCheckBox)
+            panel = loader.load(file, menu)
         finally:
             file.close()
         if panel is None:
@@ -1069,7 +1077,8 @@ class GalleryTab(QObject):
         for key, label in self._family_choices:
             supported = key in supported_keys
             host = panel.findChild(QWidget, "supportedFamilyHost" if supported else "unsupportedFamilyHost")
-            checkbox = QCheckBox(label, host)
+            checkbox = FamilyRowCheckBox(host)
+            checkbox.setText(label)
             checkbox.setProperty("conversionUnsupported", not supported)
             status = "DTFlow conversion supported" if supported else gallery.UNSUPPORTED_CONVERSION_TEXT
             checkbox.setAccessibleName(f"Include {label} models. {status}")

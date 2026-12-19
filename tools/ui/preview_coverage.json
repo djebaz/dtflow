@@ -3,6 +3,13 @@
   "comment": "File-level component packs and small page/shared fallback samples. Packs start from fast states but include necessary populated/variant states outside -f. No automatic function, object or QSS-selector diff analysis. First matching component rule wins, then fallback page ownership. Samples are not exhaustive acceptance evidence.",
   "packs": {
     "lora-downloads-details": ["lora-downloads-details"],
+    "native-dropdowns": [
+      "connection-07-connected",
+      "generate-20-local-controls",
+      "controlnet-07-map-shown",
+      "lora-downloads-filter-states",
+      "images-05-mapped-detail-metadata"
+    ],
     "lora-example-metadata": ["lora-downloads-details", "lora-generate-expanded-hint", "lora-queues-expanded-hint"],
     "shared": [
       "shell-01-about",
@@ -494,6 +501,11 @@
         "src/dtflow/ui/forms/queue_popover.ui"
       ],
       "why": "popover Generate, Images composer and running Queue integrations"
+    },
+    {
+      "pack": "native-dropdowns",
+      "paths": ["src/dtflow/resources/images/controls/chevron-down*.svg"],
+      "why": "native dropdown frames and chevron states across representative form and toolbar uses"
     },
     {
       "pack": "shared",

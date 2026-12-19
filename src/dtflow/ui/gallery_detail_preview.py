@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStyle,
-    QStyleOptionComboBox,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableWidgetItem,
@@ -36,6 +35,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from dtflow.ui.app_filters import install_app_filter
+from dtflow.ui.combo_sizing import styled_combo_width
 from dtflow.ui.prompt_tags import paint_cell_tags
 from dtflow.ui.theme import load_tokens
 
@@ -637,16 +637,8 @@ def apply_gallery(page, assets=ASSETS, sample=False):
 
     slider.valueChanged.connect(resize_strip)
     view_mode = page.findChild(QComboBox, "galleryViewModeCombo")
-    view_mode.ensurePolished()
-    option = QStyleOptionComboBox()
-    view_mode.initStyleOption(option)
-    # As in the Civitai filters, include Qt's extra label insets by measuring the styled field.
-    text_width = max(option.fontMetrics.horizontalAdvance(view_mode.itemText(i)) for i in range(view_mode.count())) + 8
-    option.rect.setWidth(max(view_mode.sizeHint().width(), text_width))
-    field = view_mode.style().subControlRect(
-        QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, view_mode
-    )
-    view_mode.setFixedWidth(option.rect.width() + max(0, text_width - field.width()))
+    labels = (view_mode.itemText(i) for i in range(view_mode.count()))
+    view_mode.setFixedWidth(styled_combo_width(view_mode, labels))
     zoom_slider = get("galleryZoomSlider")
     zoom_value = get("galleryZoomValue")
     zoom_out = get("galleryZoomOutButton")

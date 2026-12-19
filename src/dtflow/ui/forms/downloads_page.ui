@@ -102,7 +102,12 @@
       <property name="spacing"><number>8</number></property>
       <property name="leftMargin"><number>10</number></property><property name="topMargin"><number>10</number></property>
       <property name="rightMargin"><number>10</number></property><property name="bottomMargin"><number>10</number></property>
-      <item><layout class="QGridLayout" name="gallerySearchRow">
+      <item><widget class="QWidget" name="gallerySearchBand">
+       <layout class="QGridLayout" name="gallerySearchRow">
+        <property name="leftMargin"><number>8</number></property>
+        <property name="topMargin"><number>6</number></property>
+        <property name="rightMargin"><number>8</number></property>
+        <property name="bottomMargin"><number>6</number></property>
        <property name="horizontalSpacing"><number>8</number></property>
        <property name="verticalSpacing"><number>8</number></property>
        <item row="0" column="0"><widget class="QLineEdit" name="gallerySearchEdit">
@@ -114,15 +119,18 @@
         <property name="accessibleName"><string>Search Civitai LoRAs</string></property>
        </widget></item>
        <item row="0" column="1"><widget class="QComboBox" name="gallerySortCombo">
+        <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
         <property name="sizePolicy"><sizepolicy hsizetype="Fixed" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy></property>
         <property name="accessibleName"><string>Sort Civitai LoRAs</string></property>
        </widget></item>
        <item row="0" column="2"><widget class="QComboBox" name="galleryFamilyCombo">
+        <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
         <property name="sizePolicy"><sizepolicy hsizetype="Fixed" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy></property>
         <property name="accessibleName"><string>Filter Civitai LoRAs by family</string></property>
         <property name="toolTip"><string>Choose several supported families. All families clears the selection.</string></property>
        </widget></item>
        <item row="0" column="3"><widget class="QComboBox" name="galleryPeriodCombo">
+        <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
         <property name="sizePolicy"><sizepolicy hsizetype="Fixed" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy></property>
         <property name="accessibleName"><string>Filter Civitai LoRAs by period</string></property>
         <property name="toolTip"><string>The period the sort order counts.</string></property>
@@ -133,7 +141,8 @@
         <property name="role" stdset="0"><string>primary</string></property>
         <property name="toolTip"><string>Search Civitai by keywords, selected tags, or both.</string></property>
        </widget></item>
-      </layout></item>
+      </layout>
+      </widget></item>
       <item><widget class="QWidget" name="galleryTagsRow">
        <layout class="QHBoxLayout" name="galleryTagsLayout">
         <property name="spacing"><number>8</number></property>

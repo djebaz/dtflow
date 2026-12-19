@@ -151,10 +151,13 @@ QTableView:focus {
   border-color: ${color.accentHover};
 }
 QLineEdit:disabled,
-QComboBox:disabled,
 QSpinBox:disabled,
 QDoubleSpinBox:disabled {
   background-color: ${color.surface};
+  border-color: ${color.disabledBorder};
+  color: ${color.disabled};
+}
+QComboBox:disabled {
   border-color: ${color.disabledBorder};
   color: ${color.disabled};
 }
@@ -163,39 +166,46 @@ QComboBox {
   padding: ${size.inputRadius} 34px ${size.inputRadius} 7px;
   combobox-popup: 0;
 }
+/* Designer selects the variant; outer height is content + vertical padding + both borders. */
+QComboBox[comboVariant="form"],
+QComboBox[comboVariant="toolbar"] {
+  background-color: ${color.input};
+  border-width: ${size.comboBorder};
+}
+QComboBox[comboVariant="form"] {
+  min-height: ${size.comboFormContent};
+  padding: ${size.comboFormPadding};
+}
+QComboBox[comboVariant="toolbar"] {
+  min-height: ${size.comboToolbarContent};
+  min-width: 0;
+  padding: ${size.comboToolbarPadding};
+}
 QComboBox::drop-down {
   subcontrol-origin: padding;
   subcontrol-position: top right;
-  width: 26px;
+  width: ${size.comboChevronSegment};
   margin: 0;
   border: 0;
   border-left: 1px solid ${color.border};
   border-top-right-radius: ${size.inputRadius};
   border-bottom-right-radius: ${size.inputRadius};
-  background: transparent;
 }
 QComboBox::down-arrow {
   image: url(../images/controls/chevron-down.svg);
-  width: 12px;
-  height: 12px;
+  width: ${size.comboChevronIcon};
+  height: ${size.comboChevronIcon};
 }
-QComboBox:hover:enabled {
-  background-color: ${color.surface};
+QComboBox::down-arrow:disabled {
+  image: url(../images/controls/chevron-down-disabled.svg);
 }
 QComboBox:hover::drop-down {
-  background: transparent;
   border-left-color: ${color.inputBorderHover};
 }
-QComboBox:on,
-QComboBox#galleryFamilyCombo[menuOpen="true"] {
-  border-color: ${color.focus};
-}
 QComboBox:on::drop-down {
-  background: transparent;
   border-left-color: ${color.focus};
 }
 QComboBox:disabled::drop-down {
-  background: transparent;
   border-left-color: ${color.disabledBorder};
 }
 QComboBox QAbstractItemView {
@@ -856,14 +866,16 @@ QComboBox {
   placeholder-text-color: ${color.placeholder};
 }
 QLineEdit:hover,
-QComboBox:hover,
+QComboBox:hover:enabled,
 QSpinBox:hover,
 QDoubleSpinBox:hover {
   border-color: ${color.inputBorderHover};
 }
 QLineEdit:focus,
 QPlainTextEdit:focus,
-QComboBox:focus,
+QComboBox:focus:enabled,
+QComboBox:on:enabled,
+QComboBox[menuOpen="true"]:enabled,
 QSpinBox:focus,
 QDoubleSpinBox:focus {
   border-color: ${color.focus};
@@ -1119,7 +1131,8 @@ QWidget#galleryMainColumn {
 QScrollArea#galleryHeaderScroll,
 QWidget#galleryHeaderScrollContents,
 QScrollArea#galleryFilterScroll,
-QWidget#galleryFilterScrollContents {
+QWidget#galleryFilterScrollContents,
+QWidget#gallerySearchBand {
   background: ${color.surface};
   border: 0;
   border-radius: ${size.panelRadius};
@@ -1195,55 +1208,7 @@ QWidget#GalleryDetailPage QPushButton[role="galleryMode"]:checked:pressed {
 QWidget#GalleryDetailPage QPushButton[role="galleryMode"]:focus {
   border-color: ${color.focus};
 }
-/* Browse reuses Generate's explicit frame and padding treatment, introduced in #46. */
-QFrame#generationContextPanel QComboBox,
-QFrame#poseGuidanceCard QComboBox,
-QWidget#browseTab QComboBox {
-  background: ${color.input};
-  border: 1px solid ${color.border};
-  border-radius: ${size.inputRadius};
-  padding: 0 10px;
-  min-height: 34px;
-}
-QFrame#generationContextPanel QComboBox:hover,
-QFrame#poseGuidanceCard QComboBox:hover:enabled,
-QWidget#browseTab QComboBox:hover:enabled {
-  border-color: ${color.inputBorderHover};
-}
-QFrame#generationContextPanel QComboBox:focus,
-QFrame#generationContextPanel QComboBox:on,
-QFrame#poseGuidanceCard QComboBox:focus,
-QFrame#poseGuidanceCard QComboBox:on,
-QWidget#browseTab QComboBox:focus,
-QWidget#browseTab QComboBox:on,
-QWidget#browseTab QComboBox[menuOpen="true"] {
-  border-color: ${color.focus};
-}
-QWidget#browseTab QComboBox:disabled {
-  background: ${color.surface};
-  border-color: ${color.disabledBorder};
-  color: ${color.disabled};
-}
-
-/* Connection's contextRail is reparented into the shared workspace shell at runtime,
-   so scope these rules to the mounted rail rather than its original connectionPage parent. */
-QFrame#contextRail QComboBox {
-  background: ${color.input};
-  border: 1px solid ${color.border};
-  border-radius: ${size.inputRadius};
-  padding: 0 10px;
-  min-height: 34px;
-}
-QFrame#contextRail QComboBox:hover {
-  border-color: ${color.inputBorderHover};
-}
-QFrame#contextRail QComboBox:focus,
-QFrame#contextRail QComboBox:on {
-  border-color: ${color.focus};
-}
-
-QWidget#GalleryDetailPage QLineEdit,
-QWidget#GalleryDetailPage QComboBox {
+QWidget#GalleryDetailPage QLineEdit {
   background: ${color.input};
   border: 1px solid ${color.border};
   border-radius: ${size.inputRadius};
@@ -1251,16 +1216,13 @@ QWidget#GalleryDetailPage QComboBox {
   min-height: 34px;
   font-size: 13px;
 }
-QWidget#GalleryDetailPage QLineEdit:hover,
-QWidget#GalleryDetailPage QComboBox:hover {
+QWidget#GalleryDetailPage QLineEdit:hover {
   border-color: ${color.inputBorderHover};
 }
-QWidget#GalleryDetailPage QLineEdit:focus,
-QWidget#GalleryDetailPage QComboBox:focus {
+QWidget#GalleryDetailPage QLineEdit:focus {
   border-color: ${color.focus};
 }
-QWidget#GalleryDetailPage QLineEdit:disabled,
-QWidget#GalleryDetailPage QComboBox:disabled {
+QWidget#GalleryDetailPage QLineEdit:disabled {
   color: ${color.disabled};
   background: ${color.surface};
   border-color: ${color.disabledBorder};
@@ -1361,10 +1323,8 @@ QFrame#galleryImageToolbar QPushButton {
   padding: 4px 7px;
   min-height: 20px;
 }
-/* 24px content + 4px padding + 2px border matches the adjacent 30px zoom buttons. */
-QFrame#galleryImageToolbar QComboBox#galleryViewModeCombo {
-  min-height: 24px;
-  padding: 2px 10px;
+QFrame#galleryImageToolbar QComboBox {
+  font-size: 13px;
 }
 QScrollArea#galleryMetadataScroll,
 QWidget#galleryMetadataScrollContents,
@@ -1450,9 +1410,6 @@ QLabel[role="galleryOverlay"] {
   padding: 6px 12px;
   border-radius: ${size.radiusChip};
 }
-QWidget#GalleryDetailPage QComboBox {
-  min-width: 0;
-}
 
 QWidget#galleryBrandSlot,
 QWidget#galleryNavigationSlot,
@@ -1473,10 +1430,11 @@ QWidget#galleryFilterScrollContents QLineEdit,
 QWidget#galleryFilterScrollContents QComboBox {
   font-size: ${type.small};
 }
+/* Compact text fields align with toolbar combos; keep the outer-height budget shared. */
 QWidget#galleryFilterScrollContents QLineEdit,
-QWidget#galleryFilterScrollContents QComboBox {
-  min-height: 28px;
-  padding: 0 8px;
+QLineEdit[inputVariant="toolbar"] {
+  min-height: ${size.comboToolbarContent};
+  padding: ${size.comboToolbarPadding};
 }
 QWidget#galleryHeaderScrollContents QPushButton {
   padding: 0 6px;
@@ -2263,6 +2221,10 @@ QPushButton#galleryLoadingRetryButton:focus {
 #LogsWorkspace QToolButton[role="logsAction"] { font-weight: ${type.weightLabel}; background-color: ${color.button}; border: 1px solid ${color.buttonBorder}; border-radius: ${size.radius}; color: ${color.buttonText}; min-height: 22px; padding: ${size.radius} 10px; }
 #LogsWorkspace QToolButton[role="logsAction"]:hover { background-color: ${color.buttonHover}; border-color: ${color.buttonBorderHover}; }
 #LogsWorkspace QToolButton[role="logsAction"]:pressed { background-color: ${color.buttonPressed}; }
+QToolButton#logsMoreFiltersButton[role="logsAction"] {
+  min-height: ${size.comboToolbarContent};
+  padding: 0 10px;
+}
 #logsNotice { background: ${color.logNoticeSurface}; color: ${color.warning}; border: 1px solid ${color.statusWarningBorder}; border-radius: ${size.radius}; padding: 6px; }
 #logsTable { background: ${color.surface}; alternate-background-color: ${color.itemSurface}; border: 1px solid ${color.sectionBorder}; gridline-color: ${color.sectionBorder}; selection-background-color: ${color.selection}; selection-color: ${color.selectionText}; }
 #logsTable::item:hover { background: ${color.logRowHover}; }
@@ -2292,6 +2254,38 @@ QPushButton[role="valueChip"] {
 ValueChips[invalid="true"] QPushButton[role="valueChip"],
 ValueChips[invalid="true"] QPushButton#valueChipsAddButton {
   border-color: ${color.error};
+}
+
+/* Browse's three form combos need an explicit frame on native Windows. Keep dimensions in the variant. */
+QWidget#browseTab QComboBox[comboVariant="form"] {
+  background: ${color.input};
+  border: ${size.comboBorder} solid ${color.border};
+  border-radius: ${size.inputRadius};
+}
+QWidget#browseTab QComboBox[comboVariant="form"]:hover:enabled {
+  border-color: ${color.inputBorderHover};
+}
+QWidget#browseTab QComboBox[comboVariant="form"]:focus:enabled,
+QWidget#browseTab QComboBox[comboVariant="form"]:on:enabled,
+QWidget#browseTab QComboBox[comboVariant="form"][menuOpen="true"]:enabled {
+  border-color: ${color.focus};
+}
+QWidget#browseTab QComboBox[comboVariant="form"]:disabled {
+  border-color: ${color.disabledBorder};
+}
+
+/* Families uses a QWidgetAction with checkboxes, not the native combo's item view. */
+QMenu#civitaiFamilyMenu {
+  background: ${color.input};
+  border: 1px solid ${color.focus};
+  border-radius: ${size.inputRadius};
+  padding: 0;
+}
+QWidget#civitaiFamilies,
+QWidget#civitaiFamilies QScrollArea#familiesScroll,
+QWidget#civitaiFamilies QWidget#familiesBody {
+  background: ${color.input};
+  border: 0;
 }
 
 /* Browse Civitai: align the tag adder and removable chips to the same compact height. */
