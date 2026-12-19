@@ -250,11 +250,16 @@ class DetailPainter(CoverPainter):
         self._custom = None
         self._mode_scroll = (None, None)
         self._fit_return = None
+        self.video_poster = False
         self.on_view_changed = lambda: None
 
+    @property
+    def displayed_mode(self):
+        return "Fit" if self.video_poster else self.mode
+
     def _view(self):
-        if self.mode == "Fit":
-            return self.mode, 1.0, (0.5, 0.5)
+        if self.displayed_mode == "Fit":
+            return "Fit", 1.0, (0.5, 0.5)
         if self.mode == "Custom" and self._custom is not None:
             scale, center = self._custom
             return self.mode, scale, center
@@ -284,13 +289,20 @@ class DetailPainter(CoverPainter):
         mode, scale, _ = self._view()
         return self._scale(rect, self.pixmap, mode, scale)
 
-    def set_pixmap(self, pixmap, *, fade_ms=0, fade_fps=60):
+    def set_pixmap(self, pixmap, *, fade_ms=0, fade_fps=60, video_poster=False):
         self.drag = None
         # Another image keeps the intended image center, not the previous image's scroll position.
         self._mode_scroll = (None, None)
         self._fit_return = None
+        # Snapshot the outgoing frame with its own view before presenting the new poster or photo.
         super().set_pixmap(pixmap, fade_ms=fade_ms, fade_fps=fade_fps)
+        self.video_poster = video_poster
         self.on_view_changed()
+
+    @staticmethod
+    def _scroll_fraction(visible, extent, origin, remembered):
+        travel = extent - visible
+        return min(1.0, max(0.0, -origin / travel)) if travel > 0 else remembered
 
     def _center_for_mode(self, mode, zoom):
         """Translate the painted scroll fraction on each axis into a new image center."""
@@ -304,8 +316,7 @@ class DetailPainter(CoverPainter):
         scale = self._scale(rect, self.pixmap, mode, zoom)
 
         def axis(visible, extent, origin, new_extent, intended, remembered):
-            travel = extent - visible
-            fraction = min(1.0, max(0.0, -origin / travel)) if travel > 0 else remembered
+            fraction = self._scroll_fraction(visible, extent, origin, remembered)
             if fraction is None or new_extent <= visible or math.isclose(new_extent, extent):
                 return intended, fraction
             return (visible / 2 + fraction * (new_extent - visible)) / new_extent, fraction
@@ -320,6 +331,8 @@ class DetailPainter(CoverPainter):
         return x, y
 
     def set_mode(self, mode):
+        if self.video_poster:
+            return
         if mode != self.mode:
             if mode == "Fit":
                 # Fit is a centered presentation; keep the non-Fit framing for when it ends.
@@ -341,6 +354,8 @@ class DetailPainter(CoverPainter):
         self.widget.update()
 
     def set_zoom(self, scale, *, anchor=None):
+        if self.video_poster:
+            return
         current = self.displayed_scale()
         if current is None:
             return
@@ -359,10 +374,20 @@ class DetailPainter(CoverPainter):
                 target = point + (visible / 2 - pointer) / new_extent
                 return min(1.0, max(0.0, target))
 
-            center = (
-                axis(anchor.x(), rect.width(), dest.x(), dest.width(), self.pixmap.width() * scale, center[0]),
-                axis(anchor.y(), rect.height(), dest.y(), dest.height(), self.pixmap.height() * scale, center[1]),
+            width, height = self.pixmap.width() * scale, self.pixmap.height() * scale
+            x = axis(anchor.x(), rect.width(), dest.x(), dest.width(), width, center[0])
+            y = axis(anchor.y(), rect.height(), dest.y(), dest.height(), height, center[1])
+
+            def wheel_scroll(visible, extent, origin, new_extent, target, remembered):
+                # If zooming out removes travel, keep the position just before it disappeared.
+                prior = self._scroll_fraction(visible, extent, origin, remembered)
+                return self._scroll_fraction(visible, new_extent, visible / 2 - target * new_extent, prior)
+
+            self._mode_scroll = (
+                wheel_scroll(rect.width(), dest.width(), dest.x(), width, x, self._mode_scroll[0]),
+                wheel_scroll(rect.height(), dest.height(), dest.y(), height, y, self._mode_scroll[1]),
             )
+            center = (x, y)
         self._custom = (scale, center)
         self._show_mode("Custom")
 
@@ -382,14 +407,25 @@ class DetailPainter(CoverPainter):
             moved = min(0.0, max(visible - extent, origin + movement))
             return intended if moved == origin else (visible / 2 - moved) / extent
 
-        center = (
+        moved_center = (
             target(rect.width(), dest.width(), dest.x(), delta.x(), center[0]),
             target(rect.height(), dest.height(), dest.y(), delta.y(), center[1]),
         )
+        self._mode_scroll = tuple(
+            self._scroll_fraction(visible, extent, visible / 2 - new * extent, remembered) if new != old else remembered
+            for visible, extent, new, old, remembered in zip(
+                (rect.width(), rect.height()),
+                (dest.width(), dest.height()),
+                moved_center,
+                center,
+                self._mode_scroll,
+                strict=True,
+            )
+        )
         if mode == "Custom":
-            self._custom = (scale, center)
+            self._custom = (scale, moved_center)
         else:
-            self._center = center
+            self._center = moved_center
         self.widget.update()
 
     def eventFilter(self, obj, event):
@@ -400,7 +436,7 @@ class DetailPainter(CoverPainter):
             self.drag = None
             return False
         if kind in (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.Wheel):
-            if self.hide_image or self.displayed_scale() is None:
+            if self.hide_image or self.video_poster or self.displayed_scale() is None:
                 return False
             if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 self.drag = event.position()
@@ -618,10 +654,11 @@ def apply_gallery(page, assets=ASSETS, sample=False):
 
     def sync_view():
         scale = paint.displayed_scale()
+        view_mode.setEnabled(not paint.video_poster)
         for control in (zoom_slider, zoom_out, zoom_in):
-            control.setEnabled(scale is not None)
+            control.setEnabled(scale is not None and not paint.video_poster)
         with QSignalBlocker(view_mode), QSignalBlocker(zoom_slider):
-            view_mode.setCurrentText(paint.mode)
+            view_mode.setCurrentText(paint.displayed_mode)
             if scale is not None:
                 ticks = round(scale * 100)
                 zoom_slider.setRange(min(1, ticks), max(800, ticks))

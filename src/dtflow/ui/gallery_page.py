@@ -3747,7 +3747,13 @@ class GalleryPage(QObject):
             self.surface.update()
             return
         fade_ms, fade_fps = self.slideshow.transition_timing() if self.slideshow.active else (0, 60)
-        self.surface_painter.set_pixmap(QPixmap.fromImage(result[0]), fade_ms=fade_ms, fade_fps=fade_fps)
+        item = self._selected()
+        self.surface_painter.set_pixmap(
+            QPixmap.fromImage(result[0]),
+            fade_ms=fade_ms,
+            fade_fps=fade_fps,
+            video_poster=item is not None and clip_summary(self._request(item)) is not None,
+        )
         self.slideshow.image_ready()
         if self._ratings is not None:
             self._ratings.image_ready(identity)
