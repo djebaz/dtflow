@@ -49,13 +49,23 @@ MAX_FRAMES_BY_MODEL = {
 }
 # Longest length with a confirmed owner log; shown nowhere as a limit.
 VERIFIED_FRAMES = 401
-# Only these exact files are authorized for the initial production LTX slice.
-# #523 established the 1.1 q6p path; the owner supplied two successful q8p Windows runs in PR #527.
-# A new quantization or similarly named checkpoint needs its own evidence before admission.
+# Bundled LTX checkpoints are admitted for text-to-video; this is not DT+ verification.
+# Start images stay gated separately to checkpoint-level evidence.
 SUPPORTED_VIDEO_MODELS = frozenset(
     {
+        "ltx_2.3_22b_dev_f16.ckpt",
+        "ltx_2.3_22b_dev_q6p.ckpt",
+        "ltx_2.3_22b_dev_q8p.ckpt",
+        "ltx_2.3_22b_distilled_1.1_f16.ckpt",
         "ltx_2.3_22b_distilled_1.1_q6p.ckpt",
+        "ltx_2.3_22b_distilled_1.1_q8p.ckpt",
+        "ltx_2.3_22b_distilled_f16.ckpt",
+        "ltx_2.3_22b_distilled_q6p.ckpt",
         "ltx_2.3_22b_distilled_q8p.ckpt",
+        "ltx_2_19b_dev_q6p.ckpt",
+        "ltx_2_19b_dev_q8p.ckpt",
+        "ltx_2_19b_distilled_q6p.ckpt",
+        "ltx_2_19b_distilled_q8p.ckpt",
     }
 )
 START_IMAGE_EVIDENCE = {
@@ -176,7 +186,7 @@ def video_shift(model_id: str) -> float | None:
 def check_request_fields(model_id: str, frames: int, start_image: str | None) -> None:
     """Request validation shared by the request model: frame rule and start-image support."""
     if not supported_video_model(model_id):
-        raise ValidationError("This exact checkpoint is not yet verified for video generation.")
+        raise ValidationError("This checkpoint is not supported for video generation.")
     problem = frame_problem(model_id, frames)
     if problem:
         raise ValidationError(f"num_frames: {problem}")

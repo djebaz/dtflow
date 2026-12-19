@@ -34,8 +34,7 @@ IMAGE_ONLY_REASON = "Not available for video: a video is one clip from text or o
 
 
 def _unverified(model: str) -> str:
-    """Name the selected file and the exact verified ones, so a near-identical name is not mistaken for them."""
-    return f"{model} is not verified for video yet. Verified: " + ", ".join(sorted(rules.SUPPORTED_VIDEO_MODELS)) + "."
+    return f"{model} is not supported for video generation."
 
 
 MAX_START_IMAGE_BYTES = 32 * 1024 * 1024
