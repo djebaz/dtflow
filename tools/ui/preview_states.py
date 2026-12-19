@@ -931,7 +931,9 @@ def render_lora_prepare_states(shell, out):
     )
     shell.lora_metadata_overlay.close()
     shell.form.customLorasDisclosure.setChecked(False)
-    if any(category_selected(Path(f"{name}.png")) for name in ("lora-downloads-details", "lora-downloads-filter-states")):
+    if any(
+        category_selected(Path(f"{name}.png")) for name in ("lora-downloads-details", "lora-downloads-filter-states")
+    ):
         _capture_downloads_lora_details(shell, out)
 
 
