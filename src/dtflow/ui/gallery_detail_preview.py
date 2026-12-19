@@ -249,9 +249,12 @@ class DetailPainter(CoverPainter):
         self._center = (0.5, 0.5)
         self._custom = None
         self._mode_scroll = (None, None)
+        self._fit_return = None
         self.on_view_changed = lambda: None
 
     def _view(self):
+        if self.mode == "Fit":
+            return self.mode, 1.0, (0.5, 0.5)
         if self.mode == "Custom" and self._custom is not None:
             scale, center = self._custom
             return self.mode, scale, center
@@ -285,12 +288,15 @@ class DetailPainter(CoverPainter):
         self.drag = None
         # Another image keeps the intended image center, not the previous image's scroll position.
         self._mode_scroll = (None, None)
+        self._fit_return = None
         super().set_pixmap(pixmap, fade_ms=fade_ms, fade_fps=fade_fps)
         self.on_view_changed()
 
     def _center_for_mode(self, mode, zoom):
         """Translate the painted scroll fraction on each axis into a new image center."""
-        old_mode, old_zoom, center = self._view()
+        if self.mode == "Fit" and self._fit_return is None:
+            return self._center
+        old_mode, old_zoom, center = self._fit_return if self.mode == "Fit" else self._view()
         rect = QRectF(self.widget.rect())
         if self.pixmap.isNull() or rect.isEmpty():
             return center
@@ -314,21 +320,22 @@ class DetailPainter(CoverPainter):
         return x, y
 
     def set_mode(self, mode):
-        if mode == "Fit":
-            self._center = (0.5, 0.5)
-            self._mode_scroll = (None, None)
-        elif mode != self.mode:
-            if mode == "Custom":
+        if mode != self.mode:
+            if mode == "Fit":
+                # Fit is a centered presentation; keep the non-Fit framing for when it ends.
+                self._fit_return = self._view()
+                self._center = self._fit_return[2]
+            elif mode == "Custom":
                 zoom = self._custom[0] if self._custom is not None else (self.displayed_scale() or 1.0)
-                if self.mode != "Fit":
+                if self.mode != "Fit" or self._custom is None:
                     self._custom = (zoom, self._center_for_mode(mode, zoom))
-                elif self._custom is None:
-                    self._custom = (zoom, self._center)
-            elif self.mode != "Fit":
+            else:
                 self._center = self._center_for_mode(mode, 1.0)
         self._show_mode(mode)
 
     def _show_mode(self, mode):
+        if mode != "Fit":
+            self._fit_return = None
         self.mode = mode
         self.on_view_changed()
         self.widget.update()
