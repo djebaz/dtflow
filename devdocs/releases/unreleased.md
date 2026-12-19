@@ -6,7 +6,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- Try ChronoEdit 14B or FusionX I2V from Generate with one start image and per-run confirmation. ChronoEdit supports short 5- or 29-frame probes. These checkpoints remain unverified on DT+, and probes cannot run in queues.
+- Try ChronoEdit 14B from Generate with one start image and per-run confirmation. Choose a short 5- or 29-frame edit. ChronoEdit remains unverified on DT+, and probes cannot run in queues.
 - The Video model filter includes admitted checkpoints without **Include niche models**. FusionX T2V has a starting suggestion of 8 steps, UniPC Trailing and guidance 1; individual quantizations may behave differently.
 
 - Video generation exposes **Shift** and **Auto Shift** below Sampler. Leave them unchanged to use the checkpoint defaults, or turn off Auto Shift to use a fixed value. Named video presets remember both controls.
@@ -27,7 +27,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
-- Generate supports all bundled LTX-2 and LTX-2.3 checkpoints for text-to-video, plus single-checkpoint Wan text-to-video models, including FusionX and SkyReels v2. Wan 2.1 14B I2V 480p Q8P requires a start image. Other start-image models remain gated unless separately verified (#532).
+- Generate supports all bundled LTX-2 and LTX-2.3 checkpoints for text-to-video, plus single-checkpoint Wan text-to-video models, including FusionX and SkyReels v2. FusionX I2V and SkyReels v2 I2V support normal Generate and Queues with one required start image, as does the verified Wan 2.1 14B I2V 480p Q8P. Catalogue admission does not imply a verified DT+ run for every quantization (#532).
 
 - **Live** in Logs automatically follows the current session when you open it. Scroll back to the top of the newest page or click **Refresh** to resume following. Older sessions stay in manual-refresh mode (#704).
 

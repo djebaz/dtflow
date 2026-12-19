@@ -569,14 +569,18 @@ async def generate_once(
 def video_start_permits(
     selection: BackendSelection, requests, *, allow_probe: bool = False
 ) -> tuple[ImageOperationPermit, ...]:
-    """Reuse exact-file permits; permit unverified models only for an authorized standalone probe."""
-    from dtflow.core.video import START_IMAGE_EVIDENCE, START_IMAGE_PROBES
+    """Prepare exact permits for verified checkpoints and individually confirmed probes."""
+    from dtflow.core.video import CATALOGUE_START_IMAGE_MODELS, START_IMAGE_EVIDENCE, START_IMAGE_PROBES
 
     models = {request.model_id for request in requests if request.num_frames is not None and request.start_image}
     if models and selection.name != "cloud":
         raise ValidationError("Start-image video requires DT+ Cloud.")
     permits = []
     for model in sorted(models):
+        if model in CATALOGUE_START_IMAGE_MODELS:
+            if exact_model_description_digest(model) is None:
+                raise ValidationError("This video checkpoint requires its exact published catalogue description.")
+            continue  # video-only catalogue admission, checked again at the DT+ wire boundary
         if model in START_IMAGE_PROBES:
             if not allow_probe:
                 raise ValidationError("This video checkpoint requires an individual confirmed probe in Generate.")

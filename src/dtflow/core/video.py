@@ -33,7 +33,7 @@ FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily("ltx", "LTX", 8, 121, 25, 24000, (320, 320)),
     # Recognize the catalogue model as video without admitting its image-edit request path.
     VideoFamily("chronoedit_14b", "ChronoEdit", 4, 29, 16, None, (480, 320)),
-    VideoFamily("skyreels_v2_t2v", "SkyReels v2", 4, 81, 24, None, (480, 320)),
+    VideoFamily("skyreels_v2_", "SkyReels v2", 4, 81, 24, None, (480, 320)),
     VideoFamily("wan_v2.2", "Wan 2.2", 4, 81, 24, None, (480, 320)),
     VideoFamily("wan_v2.1", "Wan 2.1", 4, 81, 16, None, (480, 320)),
     VideoFamily("wan", "Wan", 4, 81, 16, None, (480, 320)),
@@ -42,11 +42,19 @@ FAMILIES: tuple[VideoFamily, ...] = (
 MIN_FRAMES = 9
 CHRONOEDIT_FRAMES = (5, 29)
 CHRONOEDIT_PROBES = frozenset({"chronoedit_14b_q6p_svd.ckpt", "chronoedit_14b_q8p.ckpt"})
-START_IMAGE_PROBES = {
-    **dict.fromkeys(CHRONOEDIT_PROBES, "chronoedit-catalogue-probe"),
-    "wan_2.1_14b_i2v_fusionx_q6p_svd.ckpt": "fusionx-i2v-catalogue-probe",
-    "wan_2.1_14b_i2v_fusionx_q8p.ckpt": "fusionx-i2v-catalogue-probe",
-}
+START_IMAGE_PROBES = dict.fromkeys(CHRONOEDIT_PROBES, "chronoedit-catalogue-probe")
+# Owner-approved for normal dispatch, without claiming DT+ smoke evidence.
+CATALOGUE_START_IMAGE_MODELS = frozenset(
+    {
+        "skyreels_v2_i2v_1.3b_540p_f16.ckpt",
+        "skyreels_v2_i2v_1.3b_540p_q8p.ckpt",
+        "skyreels_v2_i2v_14b_540p_q6p_svd.ckpt",
+        "skyreels_v2_i2v_14b_540p_q8p.ckpt",
+        "skyreels_v2_i2v_14b_720p_q6p_svd.ckpt",
+        "skyreels_v2_i2v_14b_720p_q8p.ckpt",
+        "wan_2.1_14b_i2v_fusionx_q6p_svd.ckpt",
+    }
+)
 # Safety ceiling for an exact admitted checkpoint, not a recommended or tested length: it only stops a mistyped
 # duration from sending an enormous paid request. DT+ LTX-2.3 clips of 297 and 401 frames are confirmed by owner logs
 # (low resolution, #538) and the owner has made clips of more than 700 frames. The ceiling is 60 s at the 25 FPS
@@ -61,7 +69,7 @@ MAX_FRAMES_BY_MODEL = {
 VERIFIED_FRAMES = 401
 # Catalogue admission is not DT+ verification. Wan 2.2 A14B expert pairs still need refiner wiring.
 # Start-image support is gated separately to checkpoint evidence or an explicit ChronoEdit probe.
-SUPPORTED_VIDEO_MODELS = frozenset(START_IMAGE_PROBES) | frozenset(
+SUPPORTED_VIDEO_MODELS = frozenset(START_IMAGE_PROBES) | CATALOGUE_START_IMAGE_MODELS | frozenset(
     {
         "ltx_2.3_22b_dev_f16.ckpt",
         "ltx_2.3_22b_dev_q6p.ckpt",
@@ -80,6 +88,7 @@ SUPPORTED_VIDEO_MODELS = frozenset(START_IMAGE_PROBES) | frozenset(
         "skyreels_v2_t2v_14b_540p_q8p.ckpt",
         "skyreels_v2_t2v_14b_720p_q6p_svd.ckpt",
         "skyreels_v2_t2v_14b_720p_q8p.ckpt",
+        "wan_2.1_14b_i2v_fusionx_q8p.ckpt",
         "wan_2.1_14b_t2v_fusionx_q6p_svd.ckpt",
         "wan_2.1_14b_t2v_fusionx_q8p.ckpt",
         "wan_v2.1_1.3b_480p_f16.ckpt",
@@ -97,11 +106,16 @@ SUPPORTED_VIDEO_MODELS = frozenset(START_IMAGE_PROBES) | frozenset(
         "wan_v2.2_5b_ti2v_q8p.ckpt",
     }
 )
-START_IMAGE_REQUIRED = frozenset(START_IMAGE_PROBES) | frozenset({"wan_v2.1_14b_i2v_480p_q8p.ckpt"})
+START_IMAGE_REQUIRED = (
+    frozenset(START_IMAGE_PROBES)
+    | CATALOGUE_START_IMAGE_MODELS
+    | frozenset({"wan_v2.1_14b_i2v_480p_q8p.ckpt", "wan_2.1_14b_i2v_fusionx_q8p.ckpt"})
+)
 START_IMAGE_EVIDENCE = {
     "ltx_2.3_22b_distilled_1.1_q6p.ckpt": "video-poc-523",
     "ltx_2.3_22b_distilled_q8p.ckpt": "video-windows-527",
     "wan_v2.1_14b_i2v_480p_q8p.ckpt": "video-poc-523",
+    "wan_2.1_14b_i2v_fusionx_q8p.ckpt": "fusionx-i2v-owner-smoke-708",
 }
 # Real runs took up to 243 s at small sizes; the image default of 600 s is not enough for a bigger clip.
 VIDEO_TOTAL_TIMEOUT = 1800.0
@@ -122,7 +136,9 @@ def supported_video_model(model_id: str) -> bool:
 
 
 def accepts_start_image(model_id: str) -> bool:
-    return model_id in START_IMAGE_EVIDENCE or model_id in START_IMAGE_PROBES
+    return (
+        model_id in START_IMAGE_EVIDENCE or model_id in START_IMAGE_PROBES or model_id in CATALOGUE_START_IMAGE_MODELS
+    )
 
 
 def requires_start_image(model_id: str) -> bool:

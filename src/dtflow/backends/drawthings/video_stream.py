@@ -29,6 +29,7 @@ from dtflow.backends.drawthings.errors import error, from_exception
 from dtflow.backends.drawthings.versions import bundled_base_version
 from dtflow.backends.drawthings.wire import build_generation_message
 from dtflow.core import provider_phase
+from dtflow.core.model_profiles import exact_model_spec
 from dtflow.core.models import (
     BackendError,
     BackendEvent,
@@ -43,6 +44,7 @@ from dtflow.core.models import (
 from dtflow.core.png import encode_png
 from dtflow.core.tasks import settle
 from dtflow.core.video import (
+    CATALOGUE_START_IMAGE_MODELS,
     START_IMAGE_EVIDENCE,
     START_IMAGE_PROBES,
     VIDEO_TOTAL_TIMEOUT,
@@ -198,7 +200,18 @@ async def generate_video(backend, request: ResolvedGenerationRequest, on_event) 
         raise error(ErrorCategory.VALIDATION, "ffmpeg_missing", video_encode.tools_problem(), request.request_id)
     ffmpeg, ffprobe = tools
     permit_status = "not_required"
-    if request.start_image is not None:
+    if request.start_image is not None and request.model_id in CATALOGUE_START_IMAGE_MODELS:
+        # This admission is limited to start-image video on DT+ and the exact published checkpoint.
+        catalogue_spec = exact_model_spec(request.model_id)
+        if backend.backend_id != "drawthings-cloud" or catalogue_spec is None:
+            raise error(
+                ErrorCategory.VALIDATION,
+                "video_catalogue_scope_missing",
+                "This start-image video requires DT+ Cloud and its exact published checkpoint description.",
+                request.request_id,
+            )
+        permit_status = "catalogue_admitted"
+    elif request.start_image is not None:
         # The exact start image scope is independent of the txt2img operation used on the wire.
         probe = request.model_id in START_IMAGE_PROBES
         evidence = (START_IMAGE_PROBES if probe else START_IMAGE_EVIDENCE).get(request.model_id)
