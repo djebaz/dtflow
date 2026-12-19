@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QToolTip,
@@ -563,6 +564,17 @@ class _BulkCheckboxCell(QWidget):
         super().mousePressEvent(event)
 
 
+class FamilyRowCheckBox(QCheckBox):
+    """Keep the native checkbox behavior but make its whole row clickable."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)
+
+
 class _FamilyComboFilter(QObject):
     """Open a multi-checkbox menu from the existing theme-styled QComboBox."""
 
@@ -1020,7 +1032,9 @@ class GalleryTab(QObject):
             self.form.galleryStatus.setText("The family filter form could not be opened.")
             return
         try:
-            panel = QUiLoader().load(file, menu)
+            loader = QUiLoader()
+            loader.registerCustomWidget(FamilyRowCheckBox)
+            panel = loader.load(file, menu)
         finally:
             file.close()
         if panel is None:
@@ -1063,7 +1077,8 @@ class GalleryTab(QObject):
         for key, label in self._family_choices:
             supported = key in supported_keys
             host = panel.findChild(QWidget, "supportedFamilyHost" if supported else "unsupportedFamilyHost")
-            checkbox = QCheckBox(label, host)
+            checkbox = FamilyRowCheckBox(host)
+            checkbox.setText(label)
             checkbox.setProperty("conversionUnsupported", not supported)
             status = "DTFlow conversion supported" if supported else gallery.UNSUPPORTED_CONVERSION_TEXT
             checkbox.setAccessibleName(f"Include {label} models. {status}")
