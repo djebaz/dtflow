@@ -524,7 +524,7 @@ class LogsWorkspace(QObject):
         for label, _sort, _descending in SORTS:
             self.form.logsSortCombo.addItem(label)
         self.form.logsFollowButton.setCheckable(True)
-        self.form.logsFollowButton.setChecked(True)
+        self._active_session: str | None = None
         self.form.logsCompactButton.setCheckable(True)
         self.form.logsCompactButton.toggled.connect(self._compact_changed)
         self.form.logsCloseButton.clicked.connect(on_close)
@@ -796,11 +796,6 @@ class LogsWorkspace(QObject):
             self.form.logsSortCombo.blockSignals(True)
             self.form.logsSortCombo.setCurrentIndex(saved.get("sort", 0))
             self.form.logsSortCombo.blockSignals(False)
-            follow = saved.get("follow", True) and self.form.logsSortCombo.currentIndex() == 0
-            self.form.logsFollowButton.blockSignals(True)
-            self.form.logsFollowButton.setChecked(follow)
-            self.form.logsFollowButton.blockSignals(False)
-            self._sync_live_button()
             self._show_advanced(saved.get("advanced", False))
             self.form.logsCompactButton.blockSignals(True)
             self.form.logsCompactButton.setChecked(saved.get("compact", False))
@@ -898,13 +893,11 @@ class LogsWorkspace(QObject):
     def open(self):
         arriving = not self.active
         self.active = True
-        if arriving:
-            self._enable_follow()
         sessions = discover(self.directory)
         chosen = self._session()
         # UUID-based session names are not chronological. Prefer the session
         # owned by this process, then the newest active JSONL file.
-        active = next(
+        self._active_session = next(
             (
                 handler._dtflow_session
                 for handler in logging.getLogger(LOGGER).handlers
@@ -927,13 +920,19 @@ class LogsWorkspace(QObject):
         # Numbered newest first (#1 is the most recently written session) so the order is readable.
         for number, sid in enumerate(sessions, 1):
             last_write = datetime.fromtimestamp(written[sid] / 1e9) if written[sid] >= 0 else None
-            combo.addItem(session_label(number, sid, last_write, current=sid == active), sid)
+            label = session_label(number, sid, last_write, current=sid == self._active_session)
+            combo.addItem(label, sid)
             combo.setItemData(combo.count() - 1, sid, Qt.ItemDataRole.ToolTipRole)
-        index = combo.findData(chosen) if chosen in sessions else combo.findData(active) if active else 0
+        preferred = chosen if chosen in sessions else self._active_session
+        index = combo.findData(preferred) if preferred else 0
         combo.setCurrentIndex(max(0, index))
         self._session_tooltip()
         self._measure_primary_filter(combo)
         combo.blockSignals(False)
+        if arriving or chosen != self._session():
+            self._enable_follow()
+        else:
+            self._sync_live_button()
         self.refresh(facets=False)
         self._timer.start()
 
@@ -1024,6 +1023,7 @@ class LogsWorkspace(QObject):
         return sort, descending, metric
 
     def _session_changed(self, *_):
+        self._enable_follow()
         # Keep a chosen Component and Event usable even before this session emits them.
         self.refresh(facets=False)
 
@@ -1033,30 +1033,43 @@ class LogsWorkspace(QObject):
             self.form.logsFollowButton.setChecked(False)
         self.refresh()
 
+    def _can_follow(self) -> bool:
+        return bool(self._active_session and self._session() == self._active_session)
+
     def _enable_follow(self):
-        """Set the live view mode without scheduling a second page read."""
-        button, sort = self.form.logsFollowButton, self.form.logsSortCombo
-        with QSignalBlocker(button), QSignalBlocker(sort):
-            button.setChecked(True)
-            sort.setCurrentIndex(0)
+        """Follow the current session without scheduling a second page read."""
+        if self._can_follow():
+            button, sort = self.form.logsFollowButton, self.form.logsSortCombo
+            with QSignalBlocker(button), QSignalBlocker(sort):
+                button.setChecked(True)
+                sort.setCurrentIndex(0)
         self._sync_live_button()
 
     def _sync_live_button(self):
         button = self.form.logsFollowButton
-        enabled = button.isChecked()
-        button.setIcon(self._live_icons[enabled])
-        button.setToolTip(
-            "Live logs on. Click to pause." if enabled else "Live logs paused. Click to follow the newest records."
-        )
-        self._live_fx.apply(None, "following" if enabled else "off")
+        available = self._can_follow()
+        if not available:
+            with QSignalBlocker(button):
+                button.setChecked(False)
+        button.setEnabled(available)
+        following = button.isChecked()
+        button.setIcon(self._live_icons[following])
+        if not available:
+            tip = 'Live is available only in the session marked "this session".'
+        elif following:
+            tip = "Live logs on. Click to pause."
+        else:
+            tip = "Live logs paused. Click to follow the newest records."
+        button.setToolTip(tip)
+        self._live_fx.apply(None, "following" if following else "off")
 
     def _refresh_live(self):
-        """The explicit Refresh action returns to the newest matches and refreshes the facets."""
+        """Refresh facets and resume Live only when viewing the current session."""
         self._enable_follow()
         self.refresh(facets=True)
 
     def _toggle_follow(self, enabled):
-        if enabled:
+        if enabled and self._can_follow():
             self._enable_follow()
             self.refresh()
         else:
@@ -1067,6 +1080,7 @@ class LogsWorkspace(QObject):
         # Plain setValue from a render, selection, or layout change must not resume Follow.
         if (
             not self.active
+            or not self._can_follow()
             or self._programmatic
             or self._query_busy
             or self._page_number != 0
@@ -1439,6 +1453,8 @@ class LogsWorkspace(QObject):
         if not sid:
             if discover(self.directory):
                 self.open()
+            return
+        if not self._can_follow():
             return
         try:
             changed = tuple((p.path.name, p.device, p.inode, p.size) for p in snapshot(self.directory, sid))
@@ -1887,7 +1903,5 @@ class LogsWorkspace(QObject):
             combo.setCurrentIndex(combo.findData("WARNING") if combo is self.form.logsLevelCombo else 0)
             combo.blockSignals(False)
         self._schedule_preferences()
-        if self.form.logsFollowButton.isChecked():
-            self.refresh()
-        else:
-            self.form.logsFollowButton.setChecked(True)  # refreshes through _toggle_follow
+        self._enable_follow()
+        self.refresh()

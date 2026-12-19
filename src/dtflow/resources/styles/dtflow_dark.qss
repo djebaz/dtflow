@@ -1286,6 +1286,7 @@ QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton[keyboardFocus="tr
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton[keyboardFocus="true"] {
   border: 1px dashed ${color.focus};
 }
+#LogsWorkspace QPushButton#logsFollowButton:disabled,
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton:disabled,
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton:disabled {
   background: ${color.surface};
