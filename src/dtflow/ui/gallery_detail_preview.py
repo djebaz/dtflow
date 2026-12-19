@@ -248,6 +248,7 @@ class DetailPainter(CoverPainter):
         self.mode = "Fit"
         self._center = (0.5, 0.5)
         self._custom = None
+        self._mode_scroll = (None, None)
         self.on_view_changed = lambda: None
 
     def _view(self):
@@ -282,40 +283,86 @@ class DetailPainter(CoverPainter):
 
     def set_pixmap(self, pixmap, *, fade_ms=0, fade_fps=60):
         self.drag = None
+        # Another image keeps the intended image center, not the previous image's scroll position.
+        self._mode_scroll = (None, None)
         super().set_pixmap(pixmap, fade_ms=fade_ms, fade_fps=fade_fps)
         self.on_view_changed()
 
+    def _center_for_mode(self, mode, zoom):
+        """Translate the painted scroll fraction on each axis into a new image center."""
+        old_mode, old_zoom, center = self._view()
+        rect = QRectF(self.widget.rect())
+        if self.pixmap.isNull() or rect.isEmpty():
+            return center
+        current = self._destination(rect, self.pixmap, old_mode, old_zoom, center)
+        scale = self._scale(rect, self.pixmap, mode, zoom)
+
+        def axis(visible, extent, origin, new_extent, intended, remembered):
+            travel = extent - visible
+            fraction = min(1.0, max(0.0, -origin / travel)) if travel > 0 else remembered
+            if fraction is None or new_extent <= visible or math.isclose(new_extent, extent):
+                return intended, fraction
+            return (visible / 2 + fraction * (new_extent - visible)) / new_extent, fraction
+
+        x, sx = axis(
+            rect.width(), current.width(), current.x(), self.pixmap.width() * scale, center[0], self._mode_scroll[0]
+        )
+        y, sy = axis(
+            rect.height(), current.height(), current.y(), self.pixmap.height() * scale, center[1], self._mode_scroll[1]
+        )
+        self._mode_scroll = (sx, sy)
+        return x, y
+
     def set_mode(self, mode):
-        _, _, center = self._view()
         if mode == "Fit":
             self._center = (0.5, 0.5)
-        elif mode == "Custom":
-            if self._custom is None:
-                self._custom = (self.displayed_scale() or 1.0, center)
+            self._mode_scroll = (None, None)
+        elif mode != self.mode:
+            if mode == "Custom":
+                zoom = self._custom[0] if self._custom is not None else (self.displayed_scale() or 1.0)
+                if self.mode != "Fit":
+                    self._custom = (zoom, self._center_for_mode(mode, zoom))
+                elif self._custom is None:
+                    self._custom = (zoom, self._center)
             elif self.mode != "Fit":
-                # Keep the saved Custom scale, but carry the current intended center.
-                self._custom = (self._custom[0], center)
-        else:
-            self._center = center
+                self._center = self._center_for_mode(mode, 1.0)
+        self._show_mode(mode)
+
+    def _show_mode(self, mode):
         self.mode = mode
         self.on_view_changed()
         self.widget.update()
 
-    def set_zoom(self, scale):
+    def set_zoom(self, scale, *, anchor=None):
         current = self.displayed_scale()
         if current is None:
             return
         scale = max(min(0.01, current), min(max(8.0, current), scale))
         if math.isclose(scale, current):
             return
-        _, _, center = self._view()
-        self._custom = (scale, center)
-        self.set_mode("Custom")
+        mode, zoom, center = self._view()
+        if anchor is not None:
+            rect = QRectF(self.widget.rect())
+            dest = self._destination(rect, self.pixmap, mode, zoom, center)
 
-    def zoom_by(self, factor):
+            def axis(pointer, visible, origin, extent, new_extent, intended):
+                if new_extent <= visible:
+                    return intended
+                point = min(1.0, max(0.0, (pointer - origin) / extent))
+                target = point + (visible / 2 - pointer) / new_extent
+                return min(1.0, max(0.0, target))
+
+            center = (
+                axis(anchor.x(), rect.width(), dest.x(), dest.width(), self.pixmap.width() * scale, center[0]),
+                axis(anchor.y(), rect.height(), dest.y(), dest.height(), self.pixmap.height() * scale, center[1]),
+            )
+        self._custom = (scale, center)
+        self._show_mode("Custom")
+
+    def zoom_by(self, factor, *, anchor=None):
         scale = self.displayed_scale()
         if scale is not None:
-            self.set_zoom(scale * factor)
+            self.set_zoom(scale * factor, anchor=anchor)
 
     def _pan(self, delta):
         rect = QRectF(self.widget.rect())
@@ -356,7 +403,7 @@ class DetailPainter(CoverPainter):
                 self.drag = event.position()
                 return True
             if kind == QEvent.Wheel and (delta := event.angleDelta().y()):
-                self.zoom_by(1.1 if delta > 0 else 1 / 1.1)
+                self.zoom_by(1.1 if delta > 0 else 1 / 1.1, anchor=event.position())
                 return True
             return False
         return super().eventFilter(obj, event)
