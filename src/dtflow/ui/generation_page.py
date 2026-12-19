@@ -91,7 +91,7 @@ from dtflow.ui.generation_presenter import (
     values_from_request,
 )
 from dtflow.ui.generation_grid import GenerationGrid
-from dtflow.ui.inline_feedback import InlineNotice, confirm_action, edit_text
+from dtflow.ui.inline_feedback import InlineNotice, confirm_action, edit_text, feedback
 from dtflow.ui.progress_model import SOLO_QUEUE, ItemProgress, ProgressModel, ProgressSnapshot, QueueTotals
 from dtflow.core.advanced import check_first_pass, first_pass_size, unsupported_fields
 from dtflow.ui.advanced_panel import FIELD_WIDGETS as ADVANCED_FIELD_WIDGETS, AdvancedPanel
@@ -1528,6 +1528,8 @@ class GenerationPage:
 
     def generate(self, edit: EditJob | None = None) -> bool:
         """Start one single run; returns whether it started. Refused while another run or service call is active."""
+        if edit is None and feedback(self.page).commit(self.page.generateButton):
+            return self._generating
         if self.inpaint.active and edit is None:
             self.inpaint.generate()
             return False
