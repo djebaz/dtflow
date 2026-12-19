@@ -40,6 +40,9 @@ FAMILIES: tuple[VideoFamily, ...] = (
 )
 
 MIN_FRAMES = 9
+CHRONOEDIT_FRAMES = (5, 29)
+CHRONOEDIT_PROBES = frozenset({"chronoedit_14b_q6p_svd.ckpt", "chronoedit_14b_q8p.ckpt"})
+CHRONOEDIT_PROBE_EVIDENCE = "chronoedit-catalogue-probe"
 # Safety ceiling for an exact admitted checkpoint, not a recommended or tested length: it only stops a mistyped
 # duration from sending an enormous paid request. DT+ LTX-2.3 clips of 297 and 401 frames are confirmed by owner logs
 # (low resolution, #538) and the owner has made clips of more than 700 frames. The ceiling is 60 s at the 25 FPS
@@ -53,8 +56,8 @@ MAX_FRAMES_BY_MODEL = {
 # Longest length with a confirmed owner log; shown nowhere as a limit.
 VERIFIED_FRAMES = 401
 # Catalogue admission is not DT+ verification. Wan 2.2 A14B expert pairs still need refiner wiring.
-# Start-image support is gated separately to checkpoint-level evidence.
-SUPPORTED_VIDEO_MODELS = frozenset(
+# Start-image support is gated separately to checkpoint evidence or an explicit ChronoEdit probe.
+SUPPORTED_VIDEO_MODELS = CHRONOEDIT_PROBES | frozenset(
     {
         "ltx_2.3_22b_dev_f16.ckpt",
         "ltx_2.3_22b_dev_q6p.ckpt",
@@ -90,7 +93,7 @@ SUPPORTED_VIDEO_MODELS = frozenset(
         "wan_v2.2_5b_ti2v_q8p.ckpt",
     }
 )
-START_IMAGE_REQUIRED = frozenset({"wan_v2.1_14b_i2v_480p_q8p.ckpt"})
+START_IMAGE_REQUIRED = CHRONOEDIT_PROBES | frozenset({"wan_v2.1_14b_i2v_480p_q8p.ckpt"})
 START_IMAGE_EVIDENCE = {
     "ltx_2.3_22b_distilled_1.1_q6p.ckpt": "video-poc-523",
     "ltx_2.3_22b_distilled_q8p.ckpt": "video-windows-527",
@@ -115,7 +118,7 @@ def supported_video_model(model_id: str) -> bool:
 
 
 def accepts_start_image(model_id: str) -> bool:
-    return model_id in START_IMAGE_EVIDENCE
+    return model_id in START_IMAGE_EVIDENCE or model_id in CHRONOEDIT_PROBES
 
 
 def requires_start_image(model_id: str) -> bool:
@@ -129,6 +132,8 @@ def snap_side(value: int) -> int:
 
 def max_frames(model_id: str) -> int:
     """The largest frame count accepted for this exact checkpoint (a safety ceiling, see ``MAX_FRAMES_BY_MODEL``)."""
+    if model_id in CHRONOEDIT_PROBES:
+        return CHRONOEDIT_FRAMES[-1]
     return MAX_FRAMES_BY_MODEL.get(model_id, DEFAULT_MAX_FRAMES)
 
 
@@ -137,6 +142,8 @@ def valid_frames(model_id: str, frames: int) -> int:
     family = family_of(model_id)
     if family is None:
         return frames
+    if model_id in CHRONOEDIT_PROBES:
+        return CHRONOEDIT_FRAMES[-1] if frames >= CHRONOEDIT_FRAMES[-1] else CHRONOEDIT_FRAMES[0]
     frames = max(MIN_FRAMES, min(max_frames(model_id), frames))
     return (frames - 1) // family.frame_step * family.frame_step + 1
 
@@ -144,13 +151,17 @@ def valid_frames(model_id: str, frames: int) -> int:
 def frames_for_duration(model_id: str, seconds: float) -> int:
     """The valid frame count for a requested duration: the playback rate times the seconds, rounded down to the
     family's frame rule. The same function feeds the displayed value and the submitted request."""
-    return valid_frames(model_id, int(seconds * playback_fps(model_id) + 1e-6))
+    fps = playback_fps(model_id)
+    if model_id in CHRONOEDIT_PROBES and seconds >= round(CHRONOEDIT_FRAMES[-1] / fps, 2):
+        return CHRONOEDIT_FRAMES[-1]
+    return valid_frames(model_id, int(seconds * fps + 1e-6))
 
 
 def duration_limits(model_id: str) -> tuple[float, float]:
     """The shortest and longest duration (seconds) the frame bounds allow at the model's playback rate."""
     fps = playback_fps(model_id)
-    return MIN_FRAMES / fps, max_frames(model_id) / fps
+    minimum = CHRONOEDIT_FRAMES[0] if model_id in CHRONOEDIT_PROBES else MIN_FRAMES
+    return minimum / fps, max_frames(model_id) / fps
 
 
 def effective_text(model_id: str, seconds: float) -> str:
@@ -165,6 +176,8 @@ def frame_problem(model_id: str, frames: int) -> str | None:
     family = family_of(model_id)
     if family is None:
         return None
+    if model_id in CHRONOEDIT_PROBES:
+        return None if frames in CHRONOEDIT_FRAMES else "ChronoEdit supports 5 or 29 frames in this probe."
     if not MIN_FRAMES <= frames <= max_frames(model_id):
         return f"frames must be in {MIN_FRAMES}..{max_frames(model_id)}."
     if (frames - 1) % family.frame_step:

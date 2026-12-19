@@ -91,7 +91,7 @@ from dtflow.ui.generation_presenter import (
     values_from_request,
 )
 from dtflow.ui.generation_grid import GenerationGrid
-from dtflow.ui.inline_feedback import InlineNotice, edit_text
+from dtflow.ui.inline_feedback import InlineNotice, confirm_action, edit_text
 from dtflow.ui.progress_model import SOLO_QUEUE, ItemProgress, ProgressModel, ProgressSnapshot, QueueTotals
 from dtflow.core.advanced import check_first_pass, first_pass_size, unsupported_fields
 from dtflow.ui.advanced_panel import FIELD_WIDGETS as ADVANCED_FIELD_WIDGETS, AdvancedPanel
@@ -1318,10 +1318,15 @@ class GenerationPage:
             reason = video.blocker()
             button.setEnabled(not blocked and not no_model and not reason)
             button.setToolTip(reason)
-            self.page.queueGenerateButton.setEnabled(not self._busy and not no_model and not reason)
+            probe = video.model in rules.CHRONOEDIT_PROBES
+            self.page.queueGenerateButton.setEnabled(not self._busy and not no_model and not reason and not probe)
             self.page.queueGenerateButton.setToolTip(
                 reason
-                or "Queue this video: Repeat uses these settings; Plan uses the independent Queue draft. Start may use credits."
+                or (
+                    "ChronoEdit probes require individual confirmation in Generate."
+                    if probe
+                    else "Queue this video: Repeat uses these settings; Plan uses the independent Queue draft. Start may use credits."
+                )
             )
             return
         if hasattr(self, "inpaint"):
@@ -1596,6 +1601,8 @@ class GenerationPage:
         if edit is not None and request.batch_size * request.batch_count != 1:
             self._status(Presentation("error", "Invalid request", "Edit image and Controlnet run one image at a time."))
             return False
+        if request.model_id in rules.CHRONOEDIT_PROBES:
+            return self._confirm_chronoedit(request, name, endpoint, note)
         self._reuse_source_identity = None
         self._submit(
             request,
@@ -1609,6 +1616,30 @@ class GenerationPage:
             manual=queued,
         )
         return True
+
+    def _confirm_chronoedit(self, request, name, endpoint, note) -> bool:
+        if name != "cloud" or self._activity.dispatching or self._generating:
+            self._status(Presentation("warning", "ChronoEdit not started", "Use DT+ Cloud when no generation is running."))
+            return False
+        prefix, simulation = self.page.triggerPrefixCheck.isChecked(), self.simulation()
+
+        def run():
+            if self._busy or self._generating or self._activity.dispatching or self._backend() != (name, endpoint):
+                self._status(
+                    Presentation("warning", "ChronoEdit not started", "Connection or activity changed. Try again.")
+                )
+                return
+            self._reuse_source_identity = None
+            self._submit(request, name, endpoint, (), prefix, simulation, None, note, video_probe=True)
+
+        confirm_action(
+            self.page,
+            self.page.generateButton,
+            "Try ChronoEdit on DT+?",
+            f"Send one start image to DT+ with {request.model_id}. This unverified run may use credits.",
+            run,
+        )
+        return False
 
     def _video_item(self) -> ItemProgress | None:
         """The running video's record: the queue's shared one for a queued click, else this page's own."""
@@ -1672,6 +1703,8 @@ class GenerationPage:
                 ("retry.of_request", request.request_id),
             ),
         )
+        if retried.model_id in rules.CHRONOEDIT_PROBES:
+            return self._confirm_chronoedit(retried, name, endpoint, None)
         diagnostic_event(log, "generation.retry", level=logging.INFO, data={"backend": name})
         if self._last_manual and self.queue_run is not None:
             # A queued click reruns its own queue item in place: same settings, seed and staged inputs, a new attempt.
@@ -1699,7 +1732,9 @@ class GenerationPage:
         self._submit(retried, name, endpoint, asset_ids, prefix, simulation, edit, None)
         return True
 
-    def _submit(self, request, name, endpoint, asset_ids, prefix, simulation, edit, note, manual=False) -> None:
+    def _submit(
+        self, request, name, endpoint, asset_ids, prefix, simulation, edit, note, manual=False, *, video_probe=False
+    ) -> None:
         """Send one validated request snapshot; Generate and Retry both end here.
 
         ``manual`` hands a single image to the Queues page (#558): True creates its one-item queue, a queue id reruns
@@ -1786,7 +1821,7 @@ class GenerationPage:
             if edit is not None
             else self._generate
         )
-        extra = (edit,) if edit is not None else ()
+        extra = (video_probe,) if self._run_video else (edit,) if edit is not None else ()
         self._future = self._runner.submit(
             run(name, endpoint, request, self._saved(), asset_ids, prefix, simulation, *extra),
             self._generated,
@@ -1823,7 +1858,7 @@ class GenerationPage:
             selection, self._state, request, prefix=prefix, saved=saved, on_event=self._relay, asset_ids=asset_ids
         )
 
-    async def _generate_video(self, name, endpoint, request, saved, asset_ids, prefix, simulation):
+    async def _generate_video(self, name, endpoint, request, saved, asset_ids, prefix, simulation, video_probe=False):
         """One video: the clip takes minutes, so the image deadline does not apply (it ran up to 243 s at small sizes)."""
         selection = await asyncio.to_thread(selection_for, name, endpoint, self._state, **simulation)
         return await generate_once(
@@ -1835,6 +1870,7 @@ class GenerationPage:
             on_event=self._relay,
             asset_ids=asset_ids,
             timeouts=TimeoutPolicy(total=VIDEO_TOTAL_TIMEOUT),
+            allow_video_probe=video_probe,
         )
 
     async def _generate_pose(self, name, endpoint, request, saved, asset_ids, prefix, simulation, job):

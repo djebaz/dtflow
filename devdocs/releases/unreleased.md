@@ -6,6 +6,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
+- Try ChronoEdit 14B from Generate with one start image and per-run confirmation. Choose a short 5- or 29-frame edit. The checkpoint remains unverified on DT+, and probes cannot run in queues.
+
 - Video generation exposes **Shift** and **Auto Shift** below Sampler. Leave them unchanged to use the checkpoint defaults, or turn off Auto Shift to use a fixed value. Named video presets remember both controls.
 
 - Plan a LoRA refinement grid at weights 0, 0.2, 0.5, 0.8, and 1. The pilot reuses exact-context images and sends only missing weights in one confirmed DT+ queue.

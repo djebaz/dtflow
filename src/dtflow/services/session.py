@@ -533,6 +533,7 @@ async def generate_once(
     saved: CredentialProvider | None = None,
     on_event: EventSink | None = None,
     asset_ids: tuple[str, ...] = (),
+    allow_video_probe: bool = False,
 ) -> GenerationOutcome:
     """One self-contained generation: the desktop's entry point (the CLI composes the same two functions).
 
@@ -542,7 +543,7 @@ async def generate_once(
         raise ValidationError(
             "Use the explicit permit-scoped image-generation entry; generic dispatch is txt2img-only."
         )
-    video_permits = video_start_permits(selection, (request,))
+    video_permits = video_start_permits(selection, (request,), allow_probe=allow_video_probe)
 
     async def run(timeline: GenerationTimeline) -> GenerationOutcome:
         sink = timeline.sink
@@ -557,6 +558,7 @@ async def generate_once(
             saved=saved,
             timeline=timeline,
             image_permits=video_permits,
+            allow_image_probe=allow_video_probe,
         ) as service:
             _preparation_event(sink, bound, "session_ready")
             return await run_generation(service, bound, prefix=prefix, on_event=sink, timeline=timeline)
@@ -564,26 +566,37 @@ async def generate_once(
     return await _timed(selection, on_event, run)
 
 
-def video_start_permits(selection: BackendSelection, requests) -> tuple[ImageOperationPermit, ...]:
-    """Identical exact-file, owner-verified permits for interactive and queued start-image video."""
-    from dtflow.core.video import START_IMAGE_EVIDENCE
+def video_start_permits(
+    selection: BackendSelection, requests, *, allow_probe: bool = False
+) -> tuple[ImageOperationPermit, ...]:
+    """Reuse exact-file permits; permit ChronoEdit only for an explicitly authorized standalone probe."""
+    from dtflow.core.video import CHRONOEDIT_PROBE_EVIDENCE, CHRONOEDIT_PROBES, START_IMAGE_EVIDENCE
 
     models = {request.model_id for request in requests if request.num_frames is not None and request.start_image}
-    if models and (selection.name != "cloud" or not models <= START_IMAGE_EVIDENCE.keys()):
-        raise ValidationError("Start-image video requires an owner-verified exact DT+ checkpoint.")
-    return tuple(
-        ImageOperationPermit(
-            backend_id="drawthings-cloud",
-            endpoint=image_endpoint_label(selection),
-            model_id=model,
-            operation="img2img",
-            evidence_id=START_IMAGE_EVIDENCE[model],
-            status="owner_verified",
-            # Never borrow a sibling checkpoint's model description.
-            model_description_sha256=None,
-        )
-        for model in sorted(models)
-    )
+    if models and selection.name != "cloud":
+        raise ValidationError("Start-image video requires DT+ Cloud.")
+    permits = []
+    for model in sorted(models):
+        if model in CHRONOEDIT_PROBES:
+            if not allow_probe:
+                raise ValidationError("ChronoEdit requires an individual confirmed probe in Generate.")
+            permit = owner_probe_permit(selection, model, "img2img", CHRONOEDIT_PROBE_EVIDENCE)
+            if permit.model_description_sha256 is None:
+                raise ValidationError("ChronoEdit requires the exact published checkpoint description.")
+        elif model in START_IMAGE_EVIDENCE:
+            permit = ImageOperationPermit(
+                backend_id="drawthings-cloud",
+                endpoint=image_endpoint_label(selection),
+                model_id=model,
+                operation="img2img",
+                evidence_id=START_IMAGE_EVIDENCE[model],
+                status="owner_verified",
+                model_description_sha256=None,
+            )
+        else:
+            raise ValidationError("Start-image video requires an owner-verified exact DT+ checkpoint.")
+        permits.append(permit)
+    return tuple(permits)
 
 
 def pose_request(

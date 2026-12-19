@@ -42,7 +42,15 @@ from dtflow.core.models import (
 )
 from dtflow.core.png import encode_png
 from dtflow.core.tasks import settle
-from dtflow.core.video import START_IMAGE_EVIDENCE, VIDEO_TOTAL_TIMEOUT, audio_rate, playback_fps, video_profile
+from dtflow.core.video import (
+    CHRONOEDIT_PROBE_EVIDENCE,
+    CHRONOEDIT_PROBES,
+    START_IMAGE_EVIDENCE,
+    VIDEO_TOTAL_TIMEOUT,
+    audio_rate,
+    playback_fps,
+    video_profile,
+)
 from dtflow.diagnostics import api_error_data, event as diagnostic_event
 from dtflow.services import video_encode
 from dtflow.services.video_resources import (
@@ -190,19 +198,18 @@ async def generate_video(backend, request: ResolvedGenerationRequest, on_event) 
     if tools is None:
         raise error(ErrorCategory.VALIDATION, "ffmpeg_missing", video_encode.tools_problem(), request.request_id)
     ffmpeg, ffprobe = tools
+    permit_status = "not_required"
     if request.start_image is not None:
-        # The common img2img permit establishes exact backend, endpoint, checkpoint and
-        # bundled-description identity; the video path still uses the txt2img wire.
+        # The exact start image scope is independent of the txt2img operation used on the wire.
+        probe = request.model_id in CHRONOEDIT_PROBES
+        evidence = CHRONOEDIT_PROBE_EVIDENCE if probe else START_IMAGE_EVIDENCE.get(request.model_id)
+        permit_status = "owner_probe" if probe else "owner_verified"
         permit = backend._image_permits.get((request.model_id, "img2img"))
-        if (
-            permit is None
-            or permit.evidence_id != START_IMAGE_EVIDENCE.get(request.model_id)
-            or permit.status != "owner_verified"
-        ):
+        if permit is None or permit.evidence_id != evidence or permit.status != permit_status:
             raise error(
                 ErrorCategory.VALIDATION,
                 "video_start_permit_missing",
-                "The selected checkpoint has no exact owner-verified start-image permit.",
+                "The selected checkpoint has no exact start-image authorization.",
                 request.request_id,
             )
         try:
@@ -211,6 +218,7 @@ async def generate_video(backend, request: ResolvedGenerationRequest, on_event) 
                 backend.endpoint.label,
                 request.model_id,
                 "img2img",
+                allow_probe=probe and backend._allow_image_probe,
             )
         except ValueError:
             raise error(
@@ -278,7 +286,7 @@ async def generate_video(backend, request: ResolvedGenerationRequest, on_event) 
         audio_rate_hz=audio_rate(request.model_id),
         profile_available=video_profile(request.model_id) is not None,
         start_image_present=request.start_image is not None,
-        start_image_permit="owner_verified" if request.start_image else "not_required",
+        start_image_permit=permit_status,
         ffmpeg_available=True,
         ffprobe_available=True,
     )

@@ -1,7 +1,7 @@
 {
  "schema": "dtflow.model-profiles",
  "version": 1,
- "source": "Draw Things community configs.json plus documented DTFlow SD 1.x suggestions",
+ "source": "Draw Things community configs.json plus documented DTFlow SD 1.x and NVIDIA ChronoEdit suggestions",
  "samplers_inferred": true,
  "families": {
   "cosmos2.5_2b": {
@@ -557,6 +557,19 @@
   }
  },
  "models": {
+  "chronoedit_14b": {
+   "name": "ChronoEdit 14B (NVIDIA baseline)",
+   "sampler": "unipc",
+   "steps": 50,
+   "guidance": 5,
+   "extras": {
+    "shift": 5,
+    "resolution_dependent_shift": false
+   },
+   "samplers": [
+    "unipc"
+   ]
+  },
   "anima_aesthetic_1.1": {
    "name": "Anima Aesthetic 1.1",
    "sampler": "ddim_trailing",
