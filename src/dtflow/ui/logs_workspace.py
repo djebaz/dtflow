@@ -72,6 +72,7 @@ from dtflow.logging_setup import LOGGER
 from dtflow.ui.activity_strip import activity_strip
 from dtflow.ui.combo_sizing import styled_combo_width
 from dtflow.ui.desktop_open import open_local_path
+from dtflow.ui.live_control_fx import LiveFollowFx, live_dot_icon
 from dtflow.ui.logs_delegate import LogCellDelegate, LogHeaderView
 from dtflow.ui.theme import load_tokens
 
@@ -534,14 +535,19 @@ class LogsWorkspace(QObject):
         )
         self.form.logsFollowButton.toggled.connect(self._toggle_follow)
         icons = Path(__file__).parents[1] / "resources" / "images" / "gallery"
-        for button, icon in (
-            (self.form.logsRefreshButton, "refresh.svg"),
-            (self.form.logsFollowButton, "arrow-up-to-line.svg"),
-        ):
-            button.setIcon(QIcon(str(icons / icon)))
-            button.setIconSize(QSize(16, 16))
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            button.setText(ICON_GAP + button.text().strip())
+        refresh = self.form.logsRefreshButton
+        refresh.setIcon(QIcon(str(icons / "refresh.svg")))
+        refresh.setIconSize(QSize(16, 16))
+        refresh.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        refresh.setText(ICON_GAP + refresh.text().strip())
+        live = self.form.logsFollowButton
+        live.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        live.setIconSize(QSize(10, 10))
+        tokens = load_tokens()
+        focus, secondary = QColor(tokens["color.focus"]), QColor(tokens["color.secondary"])
+        self._live_icons = {on: live_dot_icon(on, focus, secondary) for on in (False, True)}
+        self._live_fx = LiveFollowFx(live, focus)
+        self._sync_live_button()
         # The Refresh icon turns while a page read is running (Follow refreshes included).
         self._refresh_icon = QIcon(str(icons / "refresh.svg"))
         self._spin_angle = 0
@@ -790,8 +796,8 @@ class LogsWorkspace(QObject):
             follow = saved.get("follow", True) and self.form.logsSortCombo.currentIndex() == 0
             self.form.logsFollowButton.blockSignals(True)
             self.form.logsFollowButton.setChecked(follow)
-            self.form.logsFollowButton.setText(ICON_GAP + ("Follow: On" if follow else "Follow: Off"))
             self.form.logsFollowButton.blockSignals(False)
+            self._sync_live_button()
             self._show_advanced(saved.get("advanced", False))
             self.form.logsCompactButton.blockSignals(True)
             self.form.logsCompactButton.setChecked(saved.get("compact", False))
@@ -1030,7 +1036,16 @@ class LogsWorkspace(QObject):
         with QSignalBlocker(button), QSignalBlocker(sort):
             button.setChecked(True)
             sort.setCurrentIndex(0)
-        button.setText(ICON_GAP + "Follow: On")
+        self._sync_live_button()
+
+    def _sync_live_button(self):
+        button = self.form.logsFollowButton
+        enabled = button.isChecked()
+        button.setIcon(self._live_icons[enabled])
+        button.setToolTip(
+            "Live logs on. Click to pause." if enabled else "Live logs paused. Click to follow the newest records."
+        )
+        self._live_fx.apply(None, "following" if enabled else "off")
 
     def _refresh_live(self):
         """The explicit Refresh action returns to the newest matches and refreshes the facets."""
@@ -1042,7 +1057,7 @@ class LogsWorkspace(QObject):
             self._enable_follow()
             self.refresh()
         else:
-            self.form.logsFollowButton.setText(ICON_GAP + "Follow: Off")
+            self._sync_live_button()
 
     def _scroll_action(self, _action):
         # Qt emits actionTriggered after the slider position changes but before publishing its value.
@@ -1059,6 +1074,7 @@ class LogsWorkspace(QObject):
         bar = self.form.logsTable.verticalScrollBar()
         if bar.value() > bar.minimum() and bar.sliderPosition() == bar.minimum():
             self.form.logsFollowButton.setChecked(True)
+            self._live_fx.apply("paused", "following")
 
     def _scrolled(self, value):
         # Scrolling away from the newest rows is inspection: pause Follow so new rows do not pull the view.

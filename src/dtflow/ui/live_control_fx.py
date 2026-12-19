@@ -4,7 +4,7 @@ import sys
 
 from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRect, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QPushButton
+from PySide6.QtWidgets import QAbstractButton, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect
 
 HALO_MS = 320  # halo fade
 RING_MS = 600  # one resume ring
@@ -46,7 +46,7 @@ def live_dot_icon(on: bool, focus: QColor, secondary: QColor, size: int = 10) ->
 class LiveFollowFx(QObject):
     """Animates the Follow button: halo while following, one ring when following resumes."""
 
-    def __init__(self, button: QPushButton, focus_color: QColor):
+    def __init__(self, button: QAbstractButton, focus_color: QColor):
         super().__init__(button)
         self.button = button
         self.color = QColor(focus_color)
@@ -91,7 +91,7 @@ class LiveFollowFx(QObject):
         self.ring_opacity.setOpacity(0.9 * (1 - t))
 
     def apply(self, previous: str | None, state: str) -> None:
-        """Call from GalleryPage._sync_live_text whenever the drawn state changes."""
+        """Update the halo whenever the visible follow state changes."""
         lit = state == "following"
         if lit != self._lit:
             self._lit = lit

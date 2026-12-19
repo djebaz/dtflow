@@ -2234,8 +2234,14 @@ QToolButton#logsMoreFiltersButton[role="logsAction"] {
 #logsCloseButton { color: ${color.dangerText}; background-color: ${color.dangerSurface}; border-color: ${color.dangerBorder}; font-size: 18px; padding: 0px; min-width: 32px; max-width: 32px; }
 #logsCloseButton:hover { background-color: ${color.dangerSurface}; border-color: ${color.error}; }
 #logsStatusButton:checked { background: ${color.selection}; border: 1px solid ${color.selectionBorder}; border-radius: 3px; }
-#logsFollowButton:checked { background-color: ${color.accent}; border-color: ${color.accentEdge}; color: ${color.onAccent}; }
-#logsFollowButton:checked:hover { background-color: ${color.accentHover}; }
+#LogsWorkspace QToolButton#logsFollowButton:checked {
+  background-color: ${color.selection};
+  border-color: ${color.focus};
+  color: ${color.selectionText};
+}
+#LogsWorkspace QToolButton#logsFollowButton:checked:hover {
+  background-color: ${color.selectionHover};
+}
 #logsRefreshButton[pending="true"] { border-color: ${color.accent}; }
 #logsCounter { color: ${color.text}; }
 #logsEmpty { background: ${color.surface}; color: ${color.secondary}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.radius}; padding: 24px; }
