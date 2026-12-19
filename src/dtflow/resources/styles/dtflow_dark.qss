@@ -2218,9 +2218,12 @@ QPushButton#galleryLoadingRetryButton:focus {
 /* Logs workspace: one shared stylesheet; no per-widget Qt stylesheets. */
 #LogsWorkspace { background: ${color.background}; color: ${color.text}; }
 /* Logs actions are standard bordered buttons, matching the workspace mockup and QPushButton tokens. */
-#LogsWorkspace QToolButton[role="logsAction"] { font-weight: ${type.weightLabel}; background-color: ${color.button}; border: 1px solid ${color.buttonBorder}; border-radius: ${size.radius}; color: ${color.buttonText}; min-height: 22px; padding: ${size.radius} 10px; }
-#LogsWorkspace QToolButton[role="logsAction"]:hover { background-color: ${color.buttonHover}; border-color: ${color.buttonBorderHover}; }
-#LogsWorkspace QToolButton[role="logsAction"]:pressed { background-color: ${color.buttonPressed}; }
+#LogsWorkspace QToolButton[role="logsAction"],
+#LogsWorkspace QPushButton#logsFollowButton { font-weight: ${type.weightLabel}; background-color: ${color.button}; border: 1px solid ${color.buttonBorder}; border-radius: ${size.radius}; color: ${color.buttonText}; min-height: 22px; padding: ${size.radius} 10px; }
+#LogsWorkspace QToolButton[role="logsAction"]:hover,
+#LogsWorkspace QPushButton#logsFollowButton:hover { background-color: ${color.buttonHover}; border-color: ${color.buttonBorderHover}; }
+#LogsWorkspace QToolButton[role="logsAction"]:pressed,
+#LogsWorkspace QPushButton#logsFollowButton:pressed { background-color: ${color.buttonPressed}; }
 QToolButton#logsMoreFiltersButton[role="logsAction"] {
   min-height: ${size.comboToolbarContent};
   padding: 0 10px;
@@ -2234,13 +2237,16 @@ QToolButton#logsMoreFiltersButton[role="logsAction"] {
 #logsCloseButton { color: ${color.dangerText}; background-color: ${color.dangerSurface}; border-color: ${color.dangerBorder}; font-size: 18px; padding: 0px; min-width: 32px; max-width: 32px; }
 #logsCloseButton:hover { background-color: ${color.dangerSurface}; border-color: ${color.error}; }
 #logsStatusButton:checked { background: ${color.selection}; border: 1px solid ${color.selectionBorder}; border-radius: 3px; }
-#LogsWorkspace QToolButton#logsFollowButton:checked {
+#LogsWorkspace QPushButton#logsFollowButton:checked {
   background-color: ${color.selection};
   border-color: ${color.focus};
   color: ${color.selectionText};
 }
-#LogsWorkspace QToolButton#logsFollowButton:checked:hover {
+#LogsWorkspace QPushButton#logsFollowButton:checked:hover {
   background-color: ${color.selectionHover};
+}
+#LogsWorkspace QPushButton#logsFollowButton:focus {
+  border-color: ${color.focus};
 }
 #logsRefreshButton[pending="true"] { border-color: ${color.accent}; }
 #logsCounter { color: ${color.text}; }

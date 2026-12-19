@@ -541,7 +541,6 @@ class LogsWorkspace(QObject):
         refresh.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         refresh.setText(ICON_GAP + refresh.text().strip())
         live = self.form.logsFollowButton
-        live.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         live.setIconSize(QSize(10, 10))
         tokens = load_tokens()
         focus, secondary = QColor(tokens["color.focus"]), QColor(tokens["color.secondary"])
