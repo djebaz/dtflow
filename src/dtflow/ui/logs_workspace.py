@@ -698,8 +698,6 @@ class LogsWorkspace(QObject):
         is_session = combo is self.form.logsSessionCombo
         cap = SESSION_WIDTH_CAP if is_session else FACET_WIDTH_CAP
         width = styled_combo_width(combo, (combo.itemText(i) for i in range(combo.count())), max_width_px=cap)
-        if is_session:
-            width = max(250, width)
         # Keep a generous cap for full labels, but let the layout shrink controls on resize.
         width = max(combo.minimumWidth(), width)
         combo.setMaximumWidth(width)
