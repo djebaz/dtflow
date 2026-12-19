@@ -1,7 +1,7 @@
 {
  "schema": "dtflow.model-profiles",
  "version": 1,
- "source": "Draw Things community configs.json plus documented DTFlow SD 1.x and upstream ChronoEdit / FusionX suggestions",
+ "source": "Draw Things community configs.json plus documented DTFlow SD 1.x and upstream ChronoEdit / FusionX / SkyReels suggestions",
  "samplers_inferred": true,
  "families": {
   "cosmos2.5_2b": {
@@ -557,6 +557,26 @@
   }
  },
  "models": {
+  "skyreels_v2_t2v_14b_540p": {
+   "name": "SkyReels v2 T2V 14B 540p (Skywork starting point)",
+   "sampler": "unipc",
+   "steps": 30,
+   "guidance": 6,
+   "extras": {},
+   "samplers": [
+    "unipc"
+   ]
+  },
+  "skyreels_v2_t2v_14b_720p": {
+   "name": "SkyReels v2 T2V 14B 720p (Skywork starting point)",
+   "sampler": "unipc",
+   "steps": 30,
+   "guidance": 6,
+   "extras": {},
+   "samplers": [
+    "unipc"
+   ]
+  },
   "wan_2.1_14b_t2v_fusionx": {
    "name": "Wan 2.1 14B FusionX T2V (upstream starting point)",
    "sampler": "unipc_trailing",
