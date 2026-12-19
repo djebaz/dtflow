@@ -577,6 +577,16 @@
     "unipc"
    ]
   },
+  "wan_2.1_14b_i2v_fusionx": {
+   "name": "Wan 2.1 14B FusionX I2V (DTFlow starting point, no Beta scheduler)",
+   "sampler": "dpmpp_sde_trailing",
+   "steps": 8,
+   "guidance": 1,
+   "extras": {},
+   "samplers": [
+    "dpmpp_sde_trailing"
+   ]
+  },
   "wan_2.1_14b_t2v_fusionx": {
    "name": "Wan 2.1 14B FusionX T2V (upstream starting point)",
    "sampler": "unipc_trailing",
