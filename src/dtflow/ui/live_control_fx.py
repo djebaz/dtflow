@@ -4,7 +4,7 @@ import sys
 
 from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRect, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QPushButton
+from PySide6.QtWidgets import QAbstractButton, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect
 
 HALO_MS = 320  # halo fade
 RING_MS = 600  # one resume ring
@@ -23,22 +23,26 @@ def animations_enabled() -> bool:
     return bool(flag.value) if ok else True
 
 
-def live_dot_icon(on: bool, focus: QColor, secondary: QColor, size: int = 10) -> QIcon:
-    """10 px status dot: filled with the focus colour when Live is on, a hollow 2 px ring when off."""
+def live_dot_icon(
+    on: bool, focus: QColor, secondary: QColor, size: int = 10, *, padding: int = 0, vertical_offset: int = 0
+) -> QIcon:
+    """Filled or hollow status dot in a logical-pixel icon canvas."""
     ratio = 2
-    pixmap = QPixmap(size * ratio, size * ratio)
+    extent = size + 2 * padding
+    pixmap = QPixmap(extent * ratio, extent * ratio)
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    center = QPointF(extent / 2, extent / 2 + vertical_offset)
     if on:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(focus)
-        painter.drawEllipse(QPointF(size / 2, size / 2), size / 2, size / 2)
+        painter.drawEllipse(center, size / 2, size / 2)
     else:
         painter.setPen(QPen(secondary, 2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(QPointF(size / 2, size / 2), size / 2 - 1, size / 2 - 1)
+        painter.drawEllipse(center, size / 2 - 1, size / 2 - 1)
     painter.end()
     return QIcon(pixmap)
 
@@ -46,7 +50,7 @@ def live_dot_icon(on: bool, focus: QColor, secondary: QColor, size: int = 10) ->
 class LiveFollowFx(QObject):
     """Animates the Follow button: halo while following, one ring when following resumes."""
 
-    def __init__(self, button: QPushButton, focus_color: QColor):
+    def __init__(self, button: QAbstractButton, focus_color: QColor):
         super().__init__(button)
         self.button = button
         self.color = QColor(focus_color)
@@ -91,7 +95,7 @@ class LiveFollowFx(QObject):
         self.ring_opacity.setOpacity(0.9 * (1 - t))
 
     def apply(self, previous: str | None, state: str) -> None:
-        """Call from GalleryPage._sync_live_text whenever the drawn state changes."""
+        """Update the halo whenever the visible follow state changes."""
         lit = state == "following"
         if lit != self._lit:
             self._lit = lit

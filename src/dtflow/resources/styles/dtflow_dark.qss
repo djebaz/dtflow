@@ -1228,6 +1228,7 @@ QWidget#GalleryDetailPage QLineEdit:disabled {
   border-color: ${color.disabledBorder};
 }
 /* Live control: two attached buttons. State is the liveState property set by GalleryPage._sync_live_text. */
+#LogsWorkspace QPushButton#logsFollowButton,
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton,
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton {
   background: ${color.surface};
@@ -1239,14 +1240,22 @@ QWidget#GalleryDetailPage QPushButton#galleryFollowButton {
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
+}
+#LogsWorkspace QPushButton#logsFollowButton,
+QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton {
   padding: 0 10px;
   text-align: left;
+}
+#LogsWorkspace QPushButton#logsFollowButton {
+  min-width: 62px;
+  min-height: 34px;
 }
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton {
   border-left-width: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
+#LogsWorkspace QPushButton#logsFollowButton:checked,
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton[liveState="live"],
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton[liveState="following"],
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton[liveState="paused"] {
@@ -1264,6 +1273,7 @@ QWidget#GalleryDetailPage QPushButton#galleryFollowButton[liveState="following"]
   border: 1px solid ${color.focus};
   color: ${color.selectionText};
 }
+#LogsWorkspace QPushButton#logsFollowButton:hover,
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton:hover,
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton:hover {
   border-color: ${color.inputBorderHover};
@@ -1271,10 +1281,12 @@ QWidget#GalleryDetailPage QPushButton#galleryFollowButton:hover {
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton[liveState="following"]:hover {
   border-color: ${color.focus};
 }
+#LogsWorkspace QPushButton#logsFollowButton[keyboardFocus="true"],
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton[keyboardFocus="true"],
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton[keyboardFocus="true"] {
   border: 1px dashed ${color.focus};
 }
+#LogsWorkspace QPushButton#logsFollowButton:disabled,
 QWidget#GalleryDetailPage QPushButton#galleryAutoRefreshButton:disabled,
 QWidget#GalleryDetailPage QPushButton#galleryFollowButton:disabled {
   background: ${color.surface};
@@ -2234,8 +2246,6 @@ QToolButton#logsMoreFiltersButton[role="logsAction"] {
 #logsCloseButton { color: ${color.dangerText}; background-color: ${color.dangerSurface}; border-color: ${color.dangerBorder}; font-size: 18px; padding: 0px; min-width: 32px; max-width: 32px; }
 #logsCloseButton:hover { background-color: ${color.dangerSurface}; border-color: ${color.error}; }
 #logsStatusButton:checked { background: ${color.selection}; border: 1px solid ${color.selectionBorder}; border-radius: 3px; }
-#logsFollowButton:checked { background-color: ${color.accent}; border-color: ${color.accentEdge}; color: ${color.onAccent}; }
-#logsFollowButton:checked:hover { background-color: ${color.accentHover}; }
 #logsRefreshButton[pending="true"] { border-color: ${color.accent}; }
 #logsCounter { color: ${color.text}; }
 #logsEmpty { background: ${color.surface}; color: ${color.secondary}; border: 1px solid ${color.sectionBorder}; border-radius: ${size.radius}; padding: 24px; }
