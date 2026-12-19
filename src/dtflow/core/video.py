@@ -31,6 +31,7 @@ FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily("ltx_2.3", "LTX-2.3", 8, 121, 25, 48000, (320, 320)),
     VideoFamily("ltx_2", "LTX-2", 8, 121, 25, 24000, (320, 320)),
     VideoFamily("ltx", "LTX", 8, 121, 25, 24000, (320, 320)),
+    VideoFamily("skyreels_v2_t2v", "SkyReels v2", 4, 81, 24, None, (480, 320)),
     VideoFamily("wan_v2.2", "Wan 2.2", 4, 81, 24, None, (480, 320)),
     VideoFamily("wan_v2.1", "Wan 2.1", 4, 81, 16, None, (480, 320)),
     VideoFamily("wan", "Wan", 4, 81, 16, None, (480, 320)),
@@ -49,8 +50,8 @@ MAX_FRAMES_BY_MODEL = {
 }
 # Longest length with a confirmed owner log; shown nowhere as a limit.
 VERIFIED_FRAMES = 401
-# Bundled LTX checkpoints are admitted for text-to-video; this is not DT+ verification.
-# Start images stay gated separately to checkpoint-level evidence.
+# Catalogue admission is not DT+ verification. Wan 2.2 A14B expert pairs still need refiner wiring.
+# Start-image support is gated separately to checkpoint-level evidence.
 SUPPORTED_VIDEO_MODELS = frozenset(
     {
         "ltx_2.3_22b_dev_f16.ckpt",
@@ -66,11 +67,32 @@ SUPPORTED_VIDEO_MODELS = frozenset(
         "ltx_2_19b_dev_q8p.ckpt",
         "ltx_2_19b_distilled_q6p.ckpt",
         "ltx_2_19b_distilled_q8p.ckpt",
+        "skyreels_v2_t2v_14b_540p_q6p_svd.ckpt",
+        "skyreels_v2_t2v_14b_540p_q8p.ckpt",
+        "skyreels_v2_t2v_14b_720p_q6p_svd.ckpt",
+        "skyreels_v2_t2v_14b_720p_q8p.ckpt",
+        "wan_2.1_14b_t2v_fusionx_q6p_svd.ckpt",
+        "wan_2.1_14b_t2v_fusionx_q8p.ckpt",
+        "wan_v2.1_1.3b_480p_f16.ckpt",
+        "wan_v2.1_1.3b_480p_q8p.ckpt",
+        "wan_v2.1_1.3b_vace_480p_f16.ckpt",
+        "wan_v2.1_1.3b_vace_480p_q8p.ckpt",
+        "wan_v2.1_14b_720p_f16.ckpt",
+        "wan_v2.1_14b_720p_q5p_svd.ckpt",
+        "wan_v2.1_14b_720p_q6p_svd.ckpt",
+        "wan_v2.1_14b_720p_q8p.ckpt",
+        "wan_v2.1_14b_i2v_480p_q8p.ckpt",
+        "wan_v2.1_14b_vace_720p_f16.ckpt",
+        "wan_v2.1_14b_vace_720p_q8p.ckpt",
+        "wan_v2.2_5b_ti2v_f16.ckpt",
+        "wan_v2.2_5b_ti2v_q8p.ckpt",
     }
 )
+START_IMAGE_REQUIRED = frozenset({"wan_v2.1_14b_i2v_480p_q8p.ckpt"})
 START_IMAGE_EVIDENCE = {
     "ltx_2.3_22b_distilled_1.1_q6p.ckpt": "video-poc-523",
     "ltx_2.3_22b_distilled_q8p.ckpt": "video-windows-527",
+    "wan_v2.1_14b_i2v_480p_q8p.ckpt": "video-poc-523",
 }
 # Real runs took up to 243 s at small sizes; the image default of 600 s is not enough for a bigger clip.
 VIDEO_TOTAL_TIMEOUT = 1800.0
@@ -92,6 +114,10 @@ def supported_video_model(model_id: str) -> bool:
 
 def accepts_start_image(model_id: str) -> bool:
     return model_id in START_IMAGE_EVIDENCE
+
+
+def requires_start_image(model_id: str) -> bool:
+    return model_id in START_IMAGE_REQUIRED
 
 
 def snap_side(value: int) -> int:
@@ -190,6 +216,8 @@ def check_request_fields(model_id: str, frames: int, start_image: str | None) ->
     problem = frame_problem(model_id, frames)
     if problem:
         raise ValidationError(f"num_frames: {problem}")
+    if start_image is None and requires_start_image(model_id):
+        raise ValidationError("This video model requires a start image.")
     if start_image is not None and not accepts_start_image(model_id):
         raise ValidationError("This video model is not verified for a start image; use text-to-video.")
 

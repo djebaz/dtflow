@@ -22,7 +22,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
-- Generate can send text-to-video requests with all bundled LTX‑2 and LTX‑2.3 checkpoints. Start images still require a separately verified checkpoint (#532).
+- Generate supports all bundled LTX-2 and LTX-2.3 checkpoints for text-to-video, plus single-checkpoint Wan text-to-video models, including FusionX and SkyReels v2. Wan 2.1 14B I2V 480p Q8P requires a start image. Other start-image models remain gated unless separately verified (#532).
 
 - **Live** in Logs automatically follows the current session when you open it. Scroll back to the top of the newest page or click **Refresh** to resume following. Older sessions stay in manual-refresh mode (#704).
 

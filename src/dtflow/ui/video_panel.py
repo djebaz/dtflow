@@ -300,9 +300,11 @@ class VideoPanel(QObject):
                 "to inspect the full source and output crop. Click to replace."
             )
             if self._start is not None and self._start_info is not None
+            else "Click to choose the required start image."
+            if rules.requires_start_image(self.model)
             else "Click to choose a start image; leave empty for text to video."
             if accepts
-            else "A start image is only verified with LTX-2.3 (LTX-2 froze on it)."
+            else "This checkpoint does not support a start image in DTFlow."
         )
         self._sync_crop_preview()
         self.clear.setVisible(self._start is not None or self._loading)
@@ -333,6 +335,13 @@ class VideoPanel(QObject):
                 f"This checkpoint supports {low:.2f}–{high:.2f} s; the {duration:.2f} s draft is preserved. "
                 "Choose a compatible checkpoint or edit Duration."
             )
+        if (
+            rules.requires_start_image(self.model)
+            and self._start is None
+            and not self._loading
+            and not self._restore_pending
+        ):
+            return "Choose a start image for this checkpoint."
         if self._start is not None and not rules.accepts_start_image(self.model):
             return "This checkpoint cannot use a start image. Your image is preserved; choose a compatible checkpoint."
         return ""
