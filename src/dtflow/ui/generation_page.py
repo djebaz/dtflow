@@ -1528,7 +1528,8 @@ class GenerationPage:
 
     def generate(self, edit: EditJob | None = None) -> bool:
         """Start one single run; returns whether it started. Refused while another run or service call is active."""
-        if edit is None and feedback(self.page).commit(self.page.generateButton):
+        button = self.page.generateButton
+        if edit is None and button.property("confirmationPending") and feedback(self.page).commit(button):
             return self._generating
         if self.inpaint.active and edit is None:
             self.inpaint.generate()
