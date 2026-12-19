@@ -187,7 +187,7 @@ jobs:
 
       - name: Setup uv (cache enabled)
         if: steps.changes.outputs.run == 'true'
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
