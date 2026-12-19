@@ -5,8 +5,8 @@ from collections.abc import Iterable
 from PySide6.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox
 
 
-def styled_combo_width(combo: QComboBox, labels: Iterable[str]) -> int:
-    """Fit the supplied closed labels without setting a popup width."""
+def styled_combo_width(combo: QComboBox, labels: Iterable[str], *, max_width_px: int | None = None) -> int:
+    """Fit closed labels, with an optional cap in Qt logical pixels; leave the popup alone."""
     combo.ensurePolished()
     option = QStyleOptionComboBox()
     combo.initStyleOption(option)
@@ -15,4 +15,5 @@ def styled_combo_width(combo: QComboBox, labels: Iterable[str]) -> int:
     field = combo.style().subControlRect(
         QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, combo
     )
-    return option.rect.width() + max(0, text_width - field.width())
+    width = option.rect.width() + max(0, text_width - field.width())
+    return width if max_width_px is None else min(width, max(1, max_width_px))
