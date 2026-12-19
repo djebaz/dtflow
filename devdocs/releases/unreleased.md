@@ -22,6 +22,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- **Live** in Logs automatically follows the current session when you open it. Scroll back to the top of the newest page or click **Refresh** to resume following. Older sessions stay in manual-refresh mode (#704).
+
 - Generate now repeats a fixed seed across Images and Quick Repeat by default. Enable **Increment seed per item** under Seed for successive seeds. Named presets remember their own choice; seed 0 and the independent Queues composer keep their existing behavior (#698).
 
 - Images Detail keeps your zoom and framing as you browse. Switching between Cover, 100%, and Custom keeps the relative scroll position, while the mouse wheel zooms around the cursor. Fit recenters the image temporarily; leaving it brings back your framing (#699).
@@ -62,5 +64,5 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Release audit
 
-- PRs: #664, #666, #671, #673, #674, #675, #687.
-- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, centralized descriptive LoRA metadata with legacy migration, and discovery estimates, blind refinement, and DT+ generation with progress and manual retries in the private LoRA stack pilot.
+- PRs: #664, #666, #671, #673, #674, #675, #687, #704.
+- Scope: Changes since 6.6.1: rating shortcuts, bounded F6 New playback, expanded Civitai browsing, SD 1.x catalogue/profile corrections, chronological LoRA picker sorting, centralized descriptive LoRA metadata with legacy migration, and discovery estimates, blind refinement, and DT+ generation with progress and manual retries in the private LoRA stack pilot, and Live following for the current Logs session.
