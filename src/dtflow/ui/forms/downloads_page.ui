@@ -114,18 +114,18 @@
         <property name="accessibleName"><string>Search Civitai LoRAs</string></property>
        </widget></item>
        <item row="0" column="1"><widget class="QComboBox" name="gallerySortCombo">
-        <property name="comboVariant" stdset="0"><string notr="true">toolbar</string></property>
+        <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
         <property name="sizePolicy"><sizepolicy hsizetype="Fixed" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy></property>
         <property name="accessibleName"><string>Sort Civitai LoRAs</string></property>
        </widget></item>
        <item row="0" column="2"><widget class="QComboBox" name="galleryFamilyCombo">
-        <property name="comboVariant" stdset="0"><string notr="true">toolbar</string></property>
+        <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
         <property name="sizePolicy"><sizepolicy hsizetype="Fixed" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy></property>
         <property name="accessibleName"><string>Filter Civitai LoRAs by family</string></property>
         <property name="toolTip"><string>Choose several supported families. All families clears the selection.</string></property>
        </widget></item>
        <item row="0" column="3"><widget class="QComboBox" name="galleryPeriodCombo">
-        <property name="comboVariant" stdset="0"><string notr="true">toolbar</string></property>
+        <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
         <property name="sizePolicy"><sizepolicy hsizetype="Fixed" vsizetype="Fixed"><horstretch>0</horstretch><verstretch>0</verstretch></sizepolicy></property>
         <property name="accessibleName"><string>Filter Civitai LoRAs by period</string></property>
         <property name="toolTip"><string>The period the sort order counts.</string></property>

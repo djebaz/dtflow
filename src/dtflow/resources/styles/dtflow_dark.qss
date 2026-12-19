@@ -2249,6 +2249,38 @@ ValueChips[invalid="true"] QPushButton#valueChipsAddButton {
   border-color: ${color.error};
 }
 
+/* Browse's three form combos need an explicit frame on native Windows. Keep dimensions in the variant. */
+QWidget#browseTab QComboBox[comboVariant="form"] {
+  background: ${color.input};
+  border: ${size.comboBorder} solid ${color.border};
+  border-radius: ${size.inputRadius};
+}
+QWidget#browseTab QComboBox[comboVariant="form"]:hover:enabled {
+  border-color: ${color.inputBorderHover};
+}
+QWidget#browseTab QComboBox[comboVariant="form"]:focus:enabled,
+QWidget#browseTab QComboBox[comboVariant="form"]:on:enabled,
+QWidget#browseTab QComboBox[comboVariant="form"][menuOpen="true"]:enabled {
+  border-color: ${color.focus};
+}
+QWidget#browseTab QComboBox[comboVariant="form"]:disabled {
+  border-color: ${color.disabledBorder};
+}
+
+/* Families uses a QWidgetAction with checkboxes, not the native combo's item view. */
+QMenu#civitaiFamilyMenu {
+  background: ${color.input};
+  border: 1px solid ${color.focus};
+  border-radius: ${size.inputRadius};
+  padding: 0;
+}
+QWidget#civitaiFamilies,
+QWidget#civitaiFamilies QScrollArea#familiesScroll,
+QWidget#civitaiFamilies QWidget#familiesBody {
+  background: ${color.input};
+  border: 0;
+}
+
 /* Browse Civitai: align the tag adder and removable chips to the same compact height. */
 ValueChips#galleryTagValueChips QLineEdit#valueChipsInput {
   min-height: 0;

@@ -1003,6 +1003,7 @@ class GalleryTab(QObject):
         if self._family_popup is not None:
             return
         menu = QMenu(combo)
+        menu.setObjectName("civitaiFamilyMenu")
         self._family_popup = menu
         # The checkbox menu is a separate QMenu, so QComboBox:on never activates.
         # Preserve the full focus border while that menu owns keyboard focus.
