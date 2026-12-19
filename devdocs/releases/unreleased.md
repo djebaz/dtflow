@@ -22,6 +22,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- Images Detail keeps your zoom and framing as you browse. Choose Fit, Cover, 100%, or Custom and see the actual zoom next to the slider. Switching to Fit recenters the image without losing your last Custom framing (#699).
+
 - The LoRA pilot can persist a searchable checklist of LoRAs to test. Excluded LoRAs remove their stacks from Discovery and Refine and their prior votes from active calculations, without deleting evidence.
 
 - Discovery explores diverse LoRAs, companion stacks and image contexts before repeating a subject, using informative blind evidence to guide priorities. Stack comparisons prioritize saved one- and two-LoRA removals over additions and swaps. Ranking refreshes in the background after batches of five completed comparisons, preserving opened cases and the next five prepared slots. Previously opened comparisons retain their original comparison kind, shared stack and answers even if candidate selection changes. Seed, sampler and canvas dimensions no longer split comparable saved images in Discovery or fixed-stack Refine. Startup reuses ranking reasons and reports separate scan, case selection and queue preparation timings (#694).

@@ -1245,59 +1245,39 @@ No generation or saved output</string>
                    <number>4</number>
                   </property>
                   <item>
-                   <widget class="QPushButton" name="galleryFitButton">
+                   <widget class="QComboBox" name="galleryViewModeCombo">
                     <property name="accessibleName">
-                     <string>Fit</string>
-                    </property>
-                    <property name="text">
-                     <string>Fit</string>
-                    </property>
-                    <property name="enabled">
-                     <bool>false</bool>
+                     <string>Detail view mode</string>
                     </property>
                     <property name="toolTip">
-                     <string>Fit the whole image</string>
+                     <string>Fit the whole image, cover the viewport, show actual size, or restore your custom framing</string>
                     </property>
                     <property name="minimumSize">
                      <size>
-                      <width>36</width>
+                      <width>92</width>
                       <height>28</height>
                      </size>
                     </property>
-                    <property name="maximumSize">
-                     <size>
-                      <width>36</width>
-                      <height>28</height>
-                     </size>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QPushButton" name="galleryActualSizeButton">
-                    <property name="accessibleName">
-                     <string>ActualSize</string>
-                    </property>
-                    <property name="text">
-                     <string>100%</string>
-                    </property>
-                    <property name="enabled">
-                     <bool>false</bool>
-                    </property>
-                    <property name="toolTip">
-                     <string>Available when the current Images context supports this action.</string>
-                    </property>
-                    <property name="minimumSize">
-                     <size>
-                      <width>46</width>
-                      <height>28</height>
-                     </size>
-                    </property>
-                    <property name="maximumSize">
-                     <size>
-                      <width>46</width>
-                      <height>28</height>
-                     </size>
-                    </property>
+                    <item>
+                     <property name="text">
+                      <string>Fit</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>Cover</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>100%</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>Custom</string>
+                     </property>
+                    </item>
                    </widget>
                   </item>
                   <item>
@@ -1359,6 +1339,19 @@ No generation or saved output</string>
                       <width>70</width>
                       <height>28</height>
                      </size>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QLabel" name="galleryZoomValue">
+                    <property name="accessibleName">
+                     <string>Displayed zoom</string>
+                    </property>
+                    <property name="text">
+                     <string>—</string>
+                    </property>
+                    <property name="alignment">
+                     <set>Qt::AlignCenter</set>
                     </property>
                    </widget>
                   </item>

@@ -451,7 +451,7 @@ Press **F5** from any workspace to open Images, enable Live + Follow and return 
 
 Images has paired **Live** and **Follow** controls. Live toggles automatic refresh; Follow enables Live and newest-image following with the newest-first sort. The remembered modes remain Off, Auto and Follow. Under Follow:
 when new images arrive while the view is on the newest one (scrolled to the top in Grid/List,
-showing the newest in Detail, so Detail zoom/pan resets), it moves to the new image. Selecting an
+showing the newest in Detail), it moves to the new image. Selecting an
 older image or scrolling away pauses it; the Follow icon dims and its tooltip/accessibility label explains the paused state until you return to the
 newest; clicking the paused Follow control resumes at the newest image. Other sorts never follow. Generation or
 queue progress in this window schedules a debounced metadata check (250 ms); changes made by other
@@ -463,10 +463,9 @@ neutral colors when Off; it is 196 px wide to fit its state label.
 Hover and mouse activation keep the On colors; the blue dashed focus outline is
 reserved for keyboard navigation, matching Connection.
 
-Click a Grid tile or List row to open Detail. Detail defaults to Fit, with Cover
-available when you prefer a filled canvas. It also provides true 100%, zoom/pan,
-previous/next through the current filtered order, keyboard navigation and
-two independent viewing modes. **F11** toggles window fullscreen on any page. The **optimized Images layout** icon (beside Refresh in every view; also in the Detail image toolbar) or **Escape** hides/restores the filter row, selection bar and metadata/prompt panels without changing window fullscreen or maximization. Escape toggles optimization outside text editors, selection popups and active inline feedback, which keep their normal dismissal behavior. Additional details include the negative prompt, resolved
+Click a Grid tile or List row to open Detail. The preview starts in **Fit** (whole image). Choose **Cover** to fill the viewport, **100%** for actual size, or **Custom** to return to your last manual framing. The slider, mouse wheel and zoom buttons switch to Custom; dragging only pans. The percentage beside the slider reports the displayed scale. Previous/Next and other image selections keep the mode. Custom compares the same relative point at the same scale: if a new image cannot center on that point, only its displayed position is constrained, so the original framing returns when you go back. Selecting Fit recenters without discarding Custom. This does not change thumbnail zoom or carry over across application restarts.
+
+**F11** toggles window fullscreen on any page. The **optimized Images layout** icon (beside Refresh in every view; also in the Detail image toolbar) or **Escape** hides/restores the filter row, selection bar and metadata/prompt panels without changing window fullscreen or maximization. Escape toggles optimization outside text editors, selection popups and active inline feedback, which keep their normal dismissal behavior. Additional details include the negative prompt, resolved
 seed when recorded, provider, file size/path and file actions. Raw metadata is
 bounded and sanitized; unavailable evidence is shown as `Not recorded` or
 `Unknown`, not inferred.
