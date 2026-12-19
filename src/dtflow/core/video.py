@@ -31,6 +31,8 @@ FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily("ltx_2.3", "LTX-2.3", 8, 121, 25, 48000, (320, 320)),
     VideoFamily("ltx_2", "LTX-2", 8, 121, 25, 24000, (320, 320)),
     VideoFamily("ltx", "LTX", 8, 121, 25, 24000, (320, 320)),
+    # Recognize the catalogue model as video without admitting its image-edit request path.
+    VideoFamily("chronoedit_14b", "ChronoEdit", 4, 29, 16, None, (480, 320)),
     VideoFamily("skyreels_v2_t2v", "SkyReels v2", 4, 81, 24, None, (480, 320)),
     VideoFamily("wan_v2.2", "Wan 2.2", 4, 81, 24, None, (480, 320)),
     VideoFamily("wan_v2.1", "Wan 2.1", 4, 81, 16, None, (480, 320)),
