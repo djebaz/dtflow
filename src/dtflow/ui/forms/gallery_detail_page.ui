@@ -1274,7 +1274,7 @@ No generation or saved output</string>
                     </item>
                    </widget>
                   </item>
-                  <item>
+                  <item alignment="Qt::AlignVCenter">
                    <widget class="QPushButton" name="galleryZoomOutButton">
                     <property name="accessibleName">
                      <string>ZoomOut</string>
@@ -1302,7 +1302,7 @@ No generation or saved output</string>
                     </property>
                    </widget>
                   </item>
-                  <item>
+                  <item alignment="Qt::AlignVCenter">
                    <widget class="QSlider" name="galleryZoomSlider">
                     <property name="accessibleName">
                      <string>Preview zoom percentage</string>
@@ -1349,7 +1349,7 @@ No generation or saved output</string>
                     </property>
                    </widget>
                   </item>
-                  <item>
+                  <item alignment="Qt::AlignVCenter">
                    <widget class="QPushButton" name="galleryZoomInButton">
                     <property name="accessibleName">
                      <string>ZoomIn</string>
@@ -1377,7 +1377,7 @@ No generation or saved output</string>
                     </property>
                    </widget>
                   </item>
-                  <item>
+                  <item alignment="Qt::AlignVCenter">
                    <widget class="QPushButton" name="galleryFullscreenButton">
                     <property name="accessibleName">
                      <string>Toggle optimized Images layout</string>
@@ -1412,13 +1412,13 @@ No generation or saved output</string>
                  <property name="minimumSize">
                   <size>
                    <width>284</width>
-                   <height>36</height>
+                   <height>40</height>
                   </size>
                  </property>
                  <property name="maximumSize">
                   <size>
                    <width>16777215</width>
-                   <height>36</height>
+                   <height>40</height>
                   </size>
                  </property>
                 </widget>

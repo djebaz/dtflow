@@ -1361,9 +1361,10 @@ QFrame#galleryImageToolbar QPushButton {
   padding: 4px 7px;
   min-height: 20px;
 }
-/* Override the gallery inputs' 34px content minimum inside the 36px toolbar. */
+/* Keep the Detail selector compact without inheriting the gallery inputs' 34px content minimum. */
 QFrame#galleryImageToolbar QComboBox#galleryViewModeCombo {
   min-height: ${size.controlContent};
+  padding: 2px 10px;
 }
 QScrollArea#galleryMetadataScroll,
 QWidget#galleryMetadataScrollContents,
