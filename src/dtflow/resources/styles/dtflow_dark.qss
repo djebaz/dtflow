@@ -2221,6 +2221,10 @@ QPushButton#galleryLoadingRetryButton:focus {
 #LogsWorkspace QToolButton[role="logsAction"] { font-weight: ${type.weightLabel}; background-color: ${color.button}; border: 1px solid ${color.buttonBorder}; border-radius: ${size.radius}; color: ${color.buttonText}; min-height: 22px; padding: ${size.radius} 10px; }
 #LogsWorkspace QToolButton[role="logsAction"]:hover { background-color: ${color.buttonHover}; border-color: ${color.buttonBorderHover}; }
 #LogsWorkspace QToolButton[role="logsAction"]:pressed { background-color: ${color.buttonPressed}; }
+QToolButton#logsMoreFiltersButton {
+  min-height: ${size.comboToolbarContent};
+  padding: 0 10px;
+}
 #logsNotice { background: ${color.logNoticeSurface}; color: ${color.warning}; border: 1px solid ${color.statusWarningBorder}; border-radius: ${size.radius}; padding: 6px; }
 #logsTable { background: ${color.surface}; alternate-background-color: ${color.itemSurface}; border: 1px solid ${color.sectionBorder}; gridline-color: ${color.sectionBorder}; selection-background-color: ${color.selection}; selection-color: ${color.selectionText}; }
 #logsTable::item:hover { background: ${color.logRowHover}; }
