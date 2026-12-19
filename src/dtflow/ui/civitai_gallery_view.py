@@ -46,7 +46,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QStyle,
     QStyledItemDelegate,
-    QStyleOptionComboBox,
     QToolTip,
     QTableWidgetItem,
     QVBoxLayout,
@@ -60,6 +59,7 @@ from dtflow.services import civitai
 from dtflow.services import civitai_catalogue
 from dtflow.services import civitai_gallery as gallery
 from dtflow.services.downloads import DOWNLOAD_ONLY_TEXT
+from dtflow.ui.combo_sizing import styled_combo_width
 from dtflow.ui.gallery_loading import _SpinningRing
 from dtflow.ui.lora_details import LoraDetailsPopup
 from dtflow.ui.queue_composer import ValueChips
@@ -904,18 +904,8 @@ class GalleryTab(QObject):
             ),
             ("All time", "This year", "This month", "This week", "Today"),
         )
-        # Measure the styled label area, not guessed QSS padding: Qt's combo style
-        # also reserves native label/arrow insets inside the stylesheet box.
         for combo, options in zip((sort, families, period), labels, strict=True):
-            combo.ensurePolished()
-            option = QStyleOptionComboBox()
-            combo.initStyleOption(option)
-            text_width = max(option.fontMetrics.horizontalAdvance(label) for label in options) + 8
-            option.rect.setWidth(max(combo.sizeHint().width(), text_width))
-            field = combo.style().subControlRect(
-                QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, combo
-            )
-            combo.setFixedWidth(option.rect.width() + max(0, text_width - field.width()))
+            combo.setFixedWidth(styled_combo_width(combo, options))
 
         row = form.gallerySearchRow
         spacing = row.horizontalSpacing()

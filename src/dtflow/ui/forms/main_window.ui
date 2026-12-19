@@ -196,6 +196,7 @@
                  </item>
                  <item row="0" column="1">
                   <widget class="QComboBox" name="backendCombo">
+                   <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
                    <property name="accessibleName">
                     <string>Generation provider</string>
                    </property>
@@ -370,6 +371,7 @@
                  </item>
                  <item>
                   <widget class="QComboBox" name="keySelectCombo">
+                   <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
                    <property name="toolTip"><string>Keys are saved securely in Windows Credential Manager. The selected key is used for all DT+ work; the DRAWTHINGS_API_KEY variable is read at launch and used only when nothing is saved or when selected here.</string></property>
                    <property name="accessibleName">
                     <string>Active DT plus API key</string>

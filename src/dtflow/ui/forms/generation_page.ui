@@ -149,6 +149,7 @@
             </item>
             <item row="0" column="1">
              <widget class="QComboBox" name="generationBackendCombo">
+              <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
               <property name="accessibleName">
                <string>Generation provider</string>
               </property>
@@ -166,6 +167,7 @@
             </item>
             <item row="1" column="1">
              <widget class="QComboBox" name="generationDomainCombo">
+              <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
               <property name="accessibleName">
                <string>Generation type</string>
               </property>
@@ -183,6 +185,7 @@
             </item>
             <item row="2" column="1">
              <widget class="QComboBox" name="baseModelCombo">
+              <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
               <property name="accessibleName">
                <string>Base model family</string>
               </property>
@@ -315,6 +318,7 @@
                   </property>
                   <item>
                    <widget class="SearchableComboBox" name="modelCombo">
+                    <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
                     <property name="sizePolicy">
                      <sizepolicy hsizetype="Expanding" vsizetype="Fixed"/>
                     </property>
@@ -722,7 +726,7 @@
              </widget>
             </item>
             <item row="6" column="1">
-             <widget class="QComboBox" name="samplerCombo" />
+             <widget class="QComboBox" name="samplerCombo"><property name="comboVariant" stdset="0"><string notr="true">form</string></property></widget>
             </item>
             <item row="7" column="0" colspan="2">
              <widget class="QLabel" name="suggestionLabel">
@@ -875,6 +879,7 @@
             </item>
             <item row="0" column="1">
              <widget class="QComboBox" name="simulationScenarioCombo">
+              <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
               <property name="accessibleName">
                <string>Simulated outcome</string>
               </property>
@@ -1034,6 +1039,7 @@
            <layout class="QVBoxLayout" name="configurationLayout">
             <item>
              <widget class="QComboBox" name="configurationCombo">
+              <property name="comboVariant" stdset="0"><string notr="true">form</string></property>
               <property name="placeholderText">
                <string>Current values</string>
               </property>

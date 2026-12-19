@@ -183,7 +183,7 @@ Toolbar, action hint and the collapsed Plan card keep natural height; the items 
 ### Known limits
 
 - Segoe UI and Consolas are system fonts and not bundled; **Noto Sans / Noto Sans Mono** (Google Fonts, `tokens/fonts.css`) are the flagged fallback. Send font files to replace them.
-- `SpinBox` arrows and the `ComboBox` popup are browser-native; Qt draws its own.
+- `SpinBox` arrows and the `ComboBox` popup are browser-native; Qt draws its own. The kit is a visual reference, not the desktop geometry source. See the [runtime Qt ComboBox variants and sizing contract](../architecture/qt-design-tokens.md#dropdown-variants-and-sizing).
 - The legacy group-box title is replaced by `SectionCard` and not built separately.
 
 Component CSS lives in `components/components.css` (imported by `styles.css`) and mirrors `dtflow_dark.qss`.
