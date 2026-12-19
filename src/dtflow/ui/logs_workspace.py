@@ -70,6 +70,7 @@ from dtflow.diagnostic_projection import characteristic_order, characteristics, 
 from dtflow.persistence.settings import SettingsError, load_logs_preferences, save_logs_preferences
 from dtflow.logging_setup import LOGGER
 from dtflow.ui.activity_strip import activity_strip
+from dtflow.ui.button_focus import KeyboardFocusGuard
 from dtflow.ui.combo_sizing import styled_combo_width
 from dtflow.ui.desktop_open import open_local_path
 from dtflow.ui.live_control_fx import LiveFollowFx, live_dot_icon
@@ -541,10 +542,13 @@ class LogsWorkspace(QObject):
         refresh.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         refresh.setText(ICON_GAP + refresh.text().strip())
         live = self.form.logsFollowButton
-        live.setIconSize(QSize(10, 10))
+        live.installEventFilter(KeyboardFocusGuard(live))
+        live.setIconSize(QSize(14, 14))
         tokens = load_tokens()
         focus, secondary = QColor(tokens["color.focus"]), QColor(tokens["color.secondary"])
-        self._live_icons = {on: live_dot_icon(on, focus, secondary) for on in (False, True)}
+        self._live_icons = {
+            on: live_dot_icon(on, focus, secondary, padding=2, vertical_offset=1) for on in (False, True)
+        }
         self._live_fx = LiveFollowFx(live, focus)
         self._sync_live_button()
         # The Refresh icon turns while a page read is running (Follow refreshes included).

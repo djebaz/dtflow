@@ -23,22 +23,26 @@ def animations_enabled() -> bool:
     return bool(flag.value) if ok else True
 
 
-def live_dot_icon(on: bool, focus: QColor, secondary: QColor, size: int = 10) -> QIcon:
-    """10 px status dot: filled with the focus colour when Live is on, a hollow 2 px ring when off."""
+def live_dot_icon(
+    on: bool, focus: QColor, secondary: QColor, size: int = 10, *, padding: int = 0, vertical_offset: int = 0
+) -> QIcon:
+    """Filled or hollow status dot in a logical-pixel icon canvas."""
     ratio = 2
-    pixmap = QPixmap(size * ratio, size * ratio)
+    extent = size + 2 * padding
+    pixmap = QPixmap(extent * ratio, extent * ratio)
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    center = QPointF(extent / 2, extent / 2 + vertical_offset)
     if on:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(focus)
-        painter.drawEllipse(QPointF(size / 2, size / 2), size / 2, size / 2)
+        painter.drawEllipse(center, size / 2, size / 2)
     else:
         painter.setPen(QPen(secondary, 2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(QPointF(size / 2, size / 2), size / 2 - 1, size / 2 - 1)
+        painter.drawEllipse(center, size / 2 - 1, size / 2 - 1)
     painter.end()
     return QIcon(pixmap)
 
