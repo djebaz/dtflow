@@ -1252,12 +1252,6 @@ No generation or saved output</string>
                     <property name="toolTip">
                      <string>Fit the whole image, cover the viewport, show actual size, or restore your custom framing</string>
                     </property>
-                    <property name="minimumSize">
-                     <size>
-                      <width>92</width>
-                      <height>28</height>
-                     </size>
-                    </property>
                     <item>
                      <property name="text">
                       <string>Fit</string>
@@ -1423,7 +1417,7 @@ No generation or saved output</string>
                  </property>
                  <property name="maximumSize">
                   <size>
-                   <width>284</width>
+                   <width>16777215</width>
                    <height>36</height>
                   </size>
                  </property>

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStyle,
+    QStyleOptionComboBox,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableWidgetItem,
@@ -538,7 +539,17 @@ def apply_gallery(page, assets=ASSETS, sample=False):
             button.setIconSize(placeholder.size())
 
     slider.valueChanged.connect(resize_strip)
-    view_mode = get("galleryViewModeCombo")
+    view_mode = page.findChild(QComboBox, "galleryViewModeCombo")
+    view_mode.ensurePolished()
+    option = QStyleOptionComboBox()
+    view_mode.initStyleOption(option)
+    # As in the Civitai filters, include Qt's extra label insets by measuring the styled field.
+    text_width = max(option.fontMetrics.horizontalAdvance(view_mode.itemText(i)) for i in range(view_mode.count())) + 8
+    option.rect.setWidth(max(view_mode.sizeHint().width(), text_width))
+    field = view_mode.style().subControlRect(
+        QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, view_mode
+    )
+    view_mode.setFixedWidth(option.rect.width() + max(0, text_width - field.width()))
     zoom_slider = get("galleryZoomSlider")
     zoom_value = get("galleryZoomValue")
     zoom_out = get("galleryZoomOutButton")
