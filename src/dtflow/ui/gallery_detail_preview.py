@@ -286,10 +286,17 @@ class DetailPainter(CoverPainter):
         self.on_view_changed()
 
     def set_mode(self, mode):
+        _, _, center = self._view()
         if mode == "Fit":
             self._center = (0.5, 0.5)
-        elif mode == "Custom" and self._custom is None:
-            self._custom = (self.displayed_scale() or 1.0, self._center)
+        elif mode == "Custom":
+            if self._custom is None:
+                self._custom = (self.displayed_scale() or 1.0, center)
+            elif self.mode != "Fit":
+                # Keep the saved Custom scale, but carry the current intended center.
+                self._custom = (self._custom[0], center)
+        else:
+            self._center = center
         self.mode = mode
         self.on_view_changed()
         self.widget.update()

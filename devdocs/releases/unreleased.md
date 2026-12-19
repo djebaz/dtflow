@@ -22,7 +22,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
-- Images Detail keeps your zoom and framing as you browse. Choose Fit, Cover, 100%, or Custom and see the actual zoom next to the slider. Switching to Fit recenters the image without losing your last Custom framing (#699).
+- Images Detail keeps your zoom and framing as you browse. Switch between Cover, 100%, and Custom without losing your point of interest, and see the actual zoom next to the slider. Fit recenters the image; switching directly back to Custom restores your last Custom framing (#699).
 
 - The LoRA pilot can persist a searchable checklist of LoRAs to test. Excluded LoRAs remove their stacks from Discovery and Refine and their prior votes from active calculations, without deleting evidence.
 
