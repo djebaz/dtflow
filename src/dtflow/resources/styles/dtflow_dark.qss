@@ -151,10 +151,14 @@ QTableView:focus {
   border-color: ${color.accentHover};
 }
 QLineEdit:disabled,
-QComboBox:disabled,
 QSpinBox:disabled,
 QDoubleSpinBox:disabled {
   background-color: ${color.surface};
+  border-color: ${color.disabledBorder};
+  color: ${color.disabled};
+}
+QComboBox:disabled {
+  background-color: ${color.input};
   border-color: ${color.disabledBorder};
   color: ${color.disabled};
 }
@@ -166,6 +170,7 @@ QComboBox {
 /* Designer selects the variant; outer height is content + vertical padding + both borders. */
 QComboBox[comboVariant="form"],
 QComboBox[comboVariant="toolbar"] {
+  background-color: ${color.input};
   border-width: ${size.comboBorder};
 }
 QComboBox[comboVariant="form"] {
@@ -193,8 +198,8 @@ QComboBox::down-arrow {
   width: ${size.comboChevronIcon};
   height: ${size.comboChevronIcon};
 }
-QComboBox:hover:enabled {
-  background-color: ${color.surface};
+QComboBox::down-arrow:disabled {
+  image: url(../images/controls/chevron-down-disabled.svg);
 }
 QComboBox:hover::drop-down {
   background: transparent;

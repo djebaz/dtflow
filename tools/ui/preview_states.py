@@ -598,6 +598,14 @@ def _capture_downloads_lora_details(shell, out):
             shell._show_downloads()
             shell._downloads_form.downloadsTabs.setCurrentWidget(shell._downloads_form.browseTab)
             QApplication.processEvents()
+            if category_selected(Path("lora-downloads-filter-states.png")):
+                browse = shell._downloads_form
+                browse.galleryFamilyCombo.setFocus(Qt.FocusReason.TabFocusReason)
+                QTest.mouseMove(browse.gallerySortCombo, browse.gallerySortCombo.rect().center())
+                QApplication.processEvents()
+                save(shell.form, out, "lora-downloads-filter-states")
+            if not category_selected(Path("lora-downloads-details.png")):
+                return
             popup.open_card(card, next(iter(photos.values())))
             deadline = time.monotonic() + 5
             viewport = popup._scroll.viewport()
@@ -923,7 +931,7 @@ def render_lora_prepare_states(shell, out):
     )
     shell.lora_metadata_overlay.close()
     shell.form.customLorasDisclosure.setChecked(False)
-    if category_selected(Path("lora-downloads-details.png")):
+    if any(category_selected(Path(f"{name}.png")) for name in ("lora-downloads-details", "lora-downloads-filter-states")):
         _capture_downloads_lora_details(shell, out)
 
 

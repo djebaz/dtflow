@@ -202,7 +202,7 @@ Blue marks primary action, focus and active selection. The four charcoal depths 
 
 - **Accent:** primary actions at rest, brighter on hover and deeper while pressed. Focus is a separate lighter blue and must remain visible on both neutral and selected controls.
 - **Selection:** muted navy with light text, shared by selected navigation, lists and tables. It is not the primary-action fill.
-- **Selects:** use the standard form variant in forms and the compact toolbar variant in dense toolbars. Both keep one shared chevron segment and a complete focus/open border. Designer chooses the variant rather than fixing the height. See the [Qt dropdown contract](devdocs/architecture/qt-design-tokens.md#dropdown-variants-and-sizing).
+- **Selects:** use the standard form variant in forms and the compact toolbar variant in dense toolbars. Both keep the dark input fill and one chevron; hover changes the border, focus and open use blue, and disabled labels and chevrons are muted. Designer chooses the variant rather than fixing the height. See the [Qt dropdown contract](devdocs/architecture/qt-design-tokens.md#dropdown-variants-and-sizing).
 - **Status:** success, warning and error have distinct semantic colors. Unknown uses neutral secondary text and an explicit label; it is not treated as failure or success.
 - **Disabled:** muted text and surfaces without a blue or destructive accent. An unavailable file action must look unavailable over an image as well as over an empty canvas.
 
