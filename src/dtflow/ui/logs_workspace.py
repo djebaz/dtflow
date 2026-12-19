@@ -683,9 +683,11 @@ class LogsWorkspace(QObject):
         metrics = field.fontMetrics()
         margins = field.textMargins()
         label_width = metrics.horizontalAdvance(UTC_WIDTH_EXAMPLE) + margins.left() + margins.right() + 8
-        return field.style().sizeFromContents(
-            QStyle.ContentsType.CT_LineEdit, option, QSize(label_width, metrics.height()), field
-        ).width()
+        return (
+            field.style()
+            .sizeFromContents(QStyle.ContentsType.CT_LineEdit, option, QSize(label_width, metrics.height()), field)
+            .width()
+        )
 
     def _measure_primary_filter(self, combo):
         cap = SESSION_WIDTH_CAP if combo is self.form.logsSessionCombo else FACET_WIDTH_CAP
