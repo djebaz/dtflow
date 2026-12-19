@@ -2881,6 +2881,8 @@ class GenerationPage:
         current.update(application.values)
         values = form_from_document(current)
         self._apply(values)
+        if rules.is_video_model(values.model):
+            self.video.restore_shift(application.values)
         self.page.incrementSeedCheck.setChecked(
             application.values.get("increment_seed", self.increment_seed_preference)
         )
@@ -3002,14 +3004,18 @@ class GenerationPage:
             try:
                 values = self._draft_values()
                 save_preset(
-                    self._state, name, form_to_document(values), increment_seed=self.page.incrementSeedCheck.isChecked()
+                    self._state,
+                    name,
+                    form_to_document(values),
+                    increment_seed=self.page.incrementSeedCheck.isChecked(),
+                    video_shift=self.video.shift_settings(values.model) if rules.is_video_model(values.model) else None,
                 )
             except (ValidationError, OSError, ValueError) as exc:
                 self._status(Presentation("error", "Preset not saved", str(exc)))
                 return
             detail = f"{name.strip()} is available in the Draw Things preset library."
             if values.advanced is not None:
-                detail += " Advanced settings are not stored in presets; the preset keeps its own."
+                detail += " Other Advanced settings are not stored in presets and stay on this page."
             self._status(Presentation("ok", "Preset saved", detail))
             self._scan_configs()
 

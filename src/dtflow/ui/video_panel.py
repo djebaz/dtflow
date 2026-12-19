@@ -200,16 +200,24 @@ class VideoPanel(QObject):
         self._activate_saved_source()
         self._sync()
 
+    def shift_settings(self, model: str) -> dict:
+        """Snapshot both video controls, including inherited defaults, for a named preset."""
+        profile = rules.video_profile(model)
+        extras = dict(profile.extras) if profile is not None else {}
+        return {
+            "shift": self._shift if self._shift is not None else float(extras.get("shift", 1.0)),
+            "resolution_dependent_shift": (
+                self._auto_shift if self._auto_shift is not None else bool(extras.get("resolution_dependent_shift", True))
+            ),
+        }
+
     def _sync_shift_controls(self) -> None:
         if not self.active:
             return
-        profile = rules.video_profile(self.model)
-        extras = dict(profile.extras) if profile is not None else {}
-        base = extras.get("shift", 1.0)
-        auto = extras.get("resolution_dependent_shift", True)
+        settings = self.shift_settings(self.model)
         with QSignalBlocker(self.shift), QSignalBlocker(self.auto_shift):
-            self.shift.setValue(self._shift if self._shift is not None else float(base))
-            self.auto_shift.setChecked(self._auto_shift if self._auto_shift is not None else bool(auto))
+            self.shift.setValue(settings["shift"])
+            self.auto_shift.setChecked(settings["resolution_dependent_shift"])
 
     def _shift_changed(self, value: float) -> None:
         self._shift = value
@@ -235,19 +243,22 @@ class VideoPanel(QObject):
             "start_image_sha256": self._sha or None,
         }
 
-    def restore(self, document: object) -> None:
-        """Restore a saved video draft without resetting it for the current checkpoint."""
-        if not isinstance(document, dict):
-            self._shift = self._auto_shift = None
-            self._sync_shift_controls()
-            return
-        shift = document.get("shift")
+    def restore_shift(self, document: object) -> None:
+        """Restore only the video Shift controls; absent values inherit checkpoint defaults."""
+        settings = document if isinstance(document, dict) else {}
+        shift = settings.get("shift")
         self._shift = (
             float(shift) if type(shift) in (float, int) and VIDEO_SHIFT_MIN <= shift <= VIDEO_SHIFT_MAX else None
         )
-        auto = document.get("resolution_dependent_shift")
+        auto = settings.get("resolution_dependent_shift")
         self._auto_shift = auto if type(auto) is bool else None
         self._sync_shift_controls()
+
+    def restore(self, document: object) -> None:
+        """Restore a saved video draft without resetting it for the current checkpoint."""
+        self.restore_shift(document)
+        if not isinstance(document, dict):
+            return
         self._clear()
         duration = document.get("duration_seconds")
         if (

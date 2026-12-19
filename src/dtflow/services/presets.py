@@ -15,7 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from dtflow.core.advanced import VIDEO_SHIFT_MAX, VIDEO_SHIFT_MIN, AdvancedSettings
 from dtflow.core.models import LoRASelection, ValidationError, is_finite_number
+from dtflow.core.video import is_video_model
 
 PRESETS_DIR = "presets"
 PRESETS_FILE = "custom_configs.json"
@@ -131,7 +133,14 @@ def export_presets(state: Path, target: Path) -> int:
     return len(presets)
 
 
-def save_preset(state: Path, name: str, values: dict, *, increment_seed: bool | None = None) -> None:
+def save_preset(
+    state: Path,
+    name: str,
+    values: dict,
+    *,
+    increment_seed: bool | None = None,
+    video_shift: dict | None = None,
+) -> None:
     name = name.strip()
     if not name:
         raise ValidationError("Preset name is required.")
@@ -152,6 +161,15 @@ def save_preset(state: Path, name: str, values: dict, *, increment_seed: bool | 
     }
     if increment_seed is not None:
         configuration["dtflowIncrementSeed"] = increment_seed
+    if video_shift is not None and is_video_model(values["model"]):
+        options = AdvancedSettings(
+            shift=video_shift.get("shift"),
+            resolution_dependent_shift=video_shift.get("resolution_dependent_shift"),
+        )
+        if options.shift is not None:
+            configuration["shift"] = options.shift
+        if options.resolution_dependent_shift is not None:
+            configuration["resolutionDependentShift"] = options.resolution_dependent_shift
     with _PRESET_WRITES:
         presets = list(load_presets(state))
         replacement = {"name": name, "configuration": configuration}
@@ -207,6 +225,12 @@ def apply_preset(preset: dict) -> PresetApplication:
             applied.append(key)
 
     take("model", "model", str)
+    if is_video_model(values.get("model", "")):
+        shift = configuration.get("shift")
+        if is_finite_number(shift) and VIDEO_SHIFT_MIN <= shift <= VIDEO_SHIFT_MAX:
+            values["shift"] = float(shift)
+            applied.append("shift")
+        take("resolutionDependentShift", "resolution_dependent_shift", bool)
     take("width", "width", int)
     take("height", "height", int)
     take("steps", "steps", int)
