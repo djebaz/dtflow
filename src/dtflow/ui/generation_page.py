@@ -166,6 +166,8 @@ WIRED_CONTROLS = (
     "heightSpinBox",
     "guidanceSpinBox",
     "samplerCombo",
+    "videoShiftSpinBox",
+    "videoAutoShiftCheck",
     "suggestionLabel",
     "applySuggestionButton",
     "generationDomainCombo",
