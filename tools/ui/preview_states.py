@@ -3308,7 +3308,7 @@ def render_gallery_composition_states(shell, state, out):
         gallery._widget("galleryAdditionalButton", QPushButton).setChecked(False)
         snap("images-62-detail-loras")
         present(item)
-        gallery._widget("galleryActualSizeButton", QPushButton).click()
+        gallery.surface_painter.set_mode("100%")
         snap("images-63-detail-zoom-native")
         gallery._unselect_all()
         gallery.show_view("Grid")

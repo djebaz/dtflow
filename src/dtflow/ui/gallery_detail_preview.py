@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dtflow.ui.gallery_selection_check import GallerySelectionCheck
 
-from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QRectF, QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStyle,
+    QStyleOptionComboBox,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableWidgetItem,
@@ -70,7 +71,6 @@ class CoverPainter(QObject):
         self.zoom = 1.0
         self.offset = [0.0, 0.0]
         self.drag = None
-        self.on_zoom = None  # called after the wheel changes zoom, so a slider can follow
         widget.installEventFilter(self)
         widget.setMouseTracking(True)
 
@@ -86,11 +86,9 @@ class CoverPainter(QObject):
 
     def set_pixmap(self, pixmap: QPixmap, *, fade_ms: int = 0, fade_fps: int = 60) -> None:
         outgoing = QPixmap(self.pixmap)
-        view = (self.mode, self.zoom, tuple(self.offset))
+        view = self._view()
         self.finish_transition()
         self.pixmap = pixmap
-        if fade_ms:
-            self.zoom, self.offset = 1.0, [0.0, 0.0]
         if fade_ms and not outgoing.isNull() and not pixmap.isNull():
             self._previous_pixmap = outgoing
             self._previous_view = view
@@ -122,15 +120,21 @@ class CoverPainter(QObject):
         next_frame = int(elapsed * self._fade_fps / 1000) + 1
         self._fade.start(max(1, math.ceil(next_frame * 1000 / self._fade_fps - elapsed)))
 
-    def _paint_pixmap(self, painter, rect, pixmap, mode, zoom, offset, opacity, *, matte: bool = False) -> None:
-        if pixmap.isNull():
-            return
+    def _view(self):
+        return self.mode, self.zoom, tuple(self.offset)
+
+    def _destination(self, rect, pixmap, mode, zoom, offset):
         sx, sy = rect.width() / pixmap.width(), rect.height() / pixmap.height()
         scale = (min(sx, sy) if mode == "Fit" else max(sx, sy)) * zoom
         if mode == "100%":
             scale = zoom
         w, h = pixmap.width() * scale, pixmap.height() * scale
-        dest = QRectF((rect.width() - w) / 2 + offset[0], (rect.height() - h) / 2 + offset[1], w, h)
+        return QRectF((rect.width() - w) / 2 + offset[0], (rect.height() - h) / 2 + offset[1], w, h)
+
+    def _paint_pixmap(self, painter, rect, pixmap, mode, zoom, offset, opacity, *, matte: bool = False) -> None:
+        if pixmap.isNull():
+            return
+        dest = self._destination(rect, pixmap, mode, zoom, offset)
         painter.setOpacity(opacity)
         if matte:
             # Reveal the incoming frame's letterbox area with the same opacity, not a hard cut at completion.
@@ -165,9 +169,7 @@ class CoverPainter(QObject):
                     painter,
                     rect,
                     self.pixmap,
-                    self.mode,
-                    self.zoom,
-                    self.offset,
+                    *self._view(),
                     self._blend,
                     matte=self._previous_view is not None,
                 )
@@ -233,11 +235,221 @@ class CoverPainter(QObject):
                 self.drag = None
             if event.type() == QEvent.Wheel:
                 self.zoom = max(0.1, min(8, self.zoom * (1.1 if event.angleDelta().y() > 0 else 1 / 1.1)))
-                if self.on_zoom is not None:
-                    self.on_zoom()
                 obj.update()
                 return True
         return False
+
+
+class DetailPainter(CoverPainter):
+    """Keep the intended center in image coordinates, independent of display clamping."""
+
+    def __init__(self, widget, path):
+        super().__init__(widget, path)
+        self.mode = "Fit"
+        self._center = (0.5, 0.5)
+        self._custom = None
+        self._mode_scroll = (None, None)
+        self._fit_return = None
+        self.video_poster = False
+        self.on_view_changed = lambda: None
+
+    @property
+    def displayed_mode(self):
+        return "Fit" if self.video_poster else self.mode
+
+    def _view(self):
+        if self.displayed_mode == "Fit":
+            return "Fit", 1.0, (0.5, 0.5)
+        if self.mode == "Custom" and self._custom is not None:
+            scale, center = self._custom
+            return self.mode, scale, center
+        return self.mode, 1.0, self._center
+
+    @staticmethod
+    def _scale(rect, pixmap, mode, scale):
+        if mode in ("Fit", "Cover"):
+            sx, sy = rect.width() / pixmap.width(), rect.height() / pixmap.height()
+            return min(sx, sy) if mode == "Fit" else max(sx, sy)
+        return scale
+
+    def _destination(self, rect, pixmap, mode, zoom, center):
+        scale = self._scale(rect, pixmap, mode, zoom)
+        width, height = pixmap.width() * scale, pixmap.height() * scale
+
+        def origin(visible, extent, target):
+            middle = (visible - extent) / 2
+            return middle if extent <= visible else min(0.0, max(2 * middle, visible / 2 - target * extent))
+
+        return QRectF(origin(rect.width(), width, center[0]), origin(rect.height(), height, center[1]), width, height)
+
+    def displayed_scale(self):
+        rect = self.widget.rect()
+        if self.pixmap.isNull() or rect.isEmpty():
+            return None
+        mode, scale, _ = self._view()
+        return self._scale(rect, self.pixmap, mode, scale)
+
+    def set_pixmap(self, pixmap, *, fade_ms=0, fade_fps=60, video_poster=False):
+        self.drag = None
+        # Another image keeps the intended image center, not the previous image's scroll position.
+        self._mode_scroll = (None, None)
+        self._fit_return = None
+        # Snapshot the outgoing frame with its own view before presenting the new poster or photo.
+        super().set_pixmap(pixmap, fade_ms=fade_ms, fade_fps=fade_fps)
+        self.video_poster = video_poster
+        self.on_view_changed()
+
+    @staticmethod
+    def _scroll_fraction(visible, extent, origin, remembered):
+        travel = extent - visible
+        return min(1.0, max(0.0, -origin / travel)) if travel > 0 else remembered
+
+    def _center_for_mode(self, mode, zoom):
+        """Translate the painted scroll fraction on each axis into a new image center."""
+        if self.mode == "Fit" and self._fit_return is None:
+            return self._center
+        old_mode, old_zoom, center = self._fit_return if self.mode == "Fit" else self._view()
+        rect = QRectF(self.widget.rect())
+        if self.pixmap.isNull() or rect.isEmpty():
+            return center
+        current = self._destination(rect, self.pixmap, old_mode, old_zoom, center)
+        scale = self._scale(rect, self.pixmap, mode, zoom)
+
+        def axis(visible, extent, origin, new_extent, intended, remembered):
+            fraction = self._scroll_fraction(visible, extent, origin, remembered)
+            if fraction is None or new_extent <= visible or math.isclose(new_extent, extent):
+                return intended, fraction
+            return (visible / 2 + fraction * (new_extent - visible)) / new_extent, fraction
+
+        x, sx = axis(
+            rect.width(), current.width(), current.x(), self.pixmap.width() * scale, center[0], self._mode_scroll[0]
+        )
+        y, sy = axis(
+            rect.height(), current.height(), current.y(), self.pixmap.height() * scale, center[1], self._mode_scroll[1]
+        )
+        self._mode_scroll = (sx, sy)
+        return x, y
+
+    def set_mode(self, mode):
+        if self.video_poster:
+            return
+        if mode != self.mode:
+            if mode == "Fit":
+                # Fit is a centered presentation; keep the non-Fit framing for when it ends.
+                self._fit_return = self._view()
+                self._center = self._fit_return[2]
+            elif mode == "Custom":
+                zoom = self._custom[0] if self._custom is not None else (self.displayed_scale() or 1.0)
+                if self.mode != "Fit" or self._custom is None:
+                    self._custom = (zoom, self._center_for_mode(mode, zoom))
+            else:
+                self._center = self._center_for_mode(mode, 1.0)
+        self._show_mode(mode)
+
+    def _show_mode(self, mode):
+        if mode != "Fit":
+            self._fit_return = None
+        self.mode = mode
+        self.on_view_changed()
+        self.widget.update()
+
+    def set_zoom(self, scale, *, anchor=None):
+        if self.video_poster:
+            return
+        current = self.displayed_scale()
+        if current is None:
+            return
+        scale = max(min(0.01, current), min(max(8.0, current), scale))
+        if math.isclose(scale, current):
+            return
+        mode, zoom, center = self._view()
+        if anchor is not None:
+            rect = QRectF(self.widget.rect())
+            dest = self._destination(rect, self.pixmap, mode, zoom, center)
+
+            def axis(pointer, visible, origin, extent, new_extent, intended):
+                if new_extent <= visible:
+                    return intended
+                point = min(1.0, max(0.0, (pointer - origin) / extent))
+                target = point + (visible / 2 - pointer) / new_extent
+                return min(1.0, max(0.0, target))
+
+            width, height = self.pixmap.width() * scale, self.pixmap.height() * scale
+            x = axis(anchor.x(), rect.width(), dest.x(), dest.width(), width, center[0])
+            y = axis(anchor.y(), rect.height(), dest.y(), dest.height(), height, center[1])
+
+            def wheel_scroll(visible, extent, origin, new_extent, target, remembered):
+                # If zooming out removes travel, keep the position just before it disappeared.
+                prior = self._scroll_fraction(visible, extent, origin, remembered)
+                return self._scroll_fraction(visible, new_extent, visible / 2 - target * new_extent, prior)
+
+            self._mode_scroll = (
+                wheel_scroll(rect.width(), dest.width(), dest.x(), width, x, self._mode_scroll[0]),
+                wheel_scroll(rect.height(), dest.height(), dest.y(), height, y, self._mode_scroll[1]),
+            )
+            center = (x, y)
+        self._custom = (scale, center)
+        self._show_mode("Custom")
+
+    def zoom_by(self, factor, *, anchor=None):
+        scale = self.displayed_scale()
+        if scale is not None:
+            self.set_zoom(scale * factor, anchor=anchor)
+
+    def _pan(self, delta):
+        rect = QRectF(self.widget.rect())
+        mode, scale, center = self._view()
+        dest = self._destination(rect, self.pixmap, mode, scale, center)
+
+        def target(visible, extent, origin, movement, intended):
+            if extent <= visible or not movement:
+                return intended
+            moved = min(0.0, max(visible - extent, origin + movement))
+            return intended if moved == origin else (visible / 2 - moved) / extent
+
+        moved_center = (
+            target(rect.width(), dest.width(), dest.x(), delta.x(), center[0]),
+            target(rect.height(), dest.height(), dest.y(), delta.y(), center[1]),
+        )
+        self._mode_scroll = tuple(
+            self._scroll_fraction(visible, extent, visible / 2 - new * extent, remembered) if new != old else remembered
+            for visible, extent, new, old, remembered in zip(
+                (rect.width(), rect.height()),
+                (dest.width(), dest.height()),
+                moved_center,
+                center,
+                self._mode_scroll,
+                strict=True,
+            )
+        )
+        if mode == "Custom":
+            self._custom = (scale, moved_center)
+        else:
+            self._center = moved_center
+        self.widget.update()
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QEvent.Resize:
+            self.on_view_changed()
+        if kind == QEvent.MouseButtonRelease:
+            self.drag = None
+            return False
+        if kind in (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.Wheel):
+            if self.hide_image or self.video_poster or self.displayed_scale() is None:
+                return False
+            if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self.drag = event.position()
+                return True
+            if kind == QEvent.MouseMove and self.drag is not None:
+                self._pan(event.position() - self.drag)
+                self.drag = event.position()
+                return True
+            if kind == QEvent.Wheel and (delta := event.angleDelta().y()):
+                self.zoom_by(1.1 if delta > 0 else 1 / 1.1, anchor=event.position())
+                return True
+            return False
+        return super().eventFilter(obj, event)
 
 
 class RowHoverDelegate(QStyledItemDelegate):
@@ -391,8 +603,7 @@ def apply_gallery(page, assets=ASSETS, sample=False):
     apply_gallery_button_icons(page, assets)
     surface = get("galleryImageSurface")
     surface.setText("")
-    paint = CoverPainter(surface, assets / "portrait.jpg")
-    paint.mode = "Fit"
+    paint = DetailPainter(surface, assets / "portrait.jpg")
     painters.append(paint)
     surface.setToolTip("Illustrative artwork — not a saved generation")
     get("galleryAdditionalScroll").hide()
@@ -425,47 +636,45 @@ def apply_gallery(page, assets=ASSETS, sample=False):
             button.setIconSize(placeholder.size())
 
     slider.valueChanged.connect(resize_strip)
-    get("galleryFitButton").setEnabled(True)
-    get("galleryFitButton").clicked.connect(lambda: set_view("Fit"))
-    get("galleryZoomOutButton").setToolTip("Zoom out")
-    get("galleryZoomInButton").setToolTip("Zoom in")
-    get("galleryActualSizeButton").setToolTip("Actual size")
-
+    view_mode = page.findChild(QComboBox, "galleryViewModeCombo")
+    view_mode.ensurePolished()
+    option = QStyleOptionComboBox()
+    view_mode.initStyleOption(option)
+    # As in the Civitai filters, include Qt's extra label insets by measuring the styled field.
+    text_width = max(option.fontMetrics.horizontalAdvance(view_mode.itemText(i)) for i in range(view_mode.count())) + 8
+    option.rect.setWidth(max(view_mode.sizeHint().width(), text_width))
+    field = view_mode.style().subControlRect(
+        QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, view_mode
+    )
+    view_mode.setFixedWidth(option.rect.width() + max(0, text_width - field.width()))
     zoom_slider = get("galleryZoomSlider")
+    zoom_value = get("galleryZoomValue")
+    zoom_out = get("galleryZoomOutButton")
+    zoom_in = get("galleryZoomInButton")
 
-    def sync_slider():
-        zoom_slider.blockSignals(True)
-        zoom_slider.setValue(round(paint.zoom * 100))
-        zoom_slider.blockSignals(False)
-        zoom_slider.setToolTip(f"{round(paint.zoom * 100)}%")
+    def sync_view():
+        scale = paint.displayed_scale()
+        view_mode.setEnabled(not paint.video_poster)
+        for control in (zoom_slider, zoom_out, zoom_in):
+            control.setEnabled(scale is not None and not paint.video_poster)
+        with QSignalBlocker(view_mode), QSignalBlocker(zoom_slider):
+            view_mode.setCurrentText(paint.displayed_mode)
+            if scale is not None:
+                ticks = round(scale * 100)
+                zoom_slider.setRange(min(1, ticks), max(800, ticks))
+                zoom_slider.setValue(ticks)
+        percentage = "—" if scale is None else f"{scale * 100:.2f}".rstrip("0").rstrip(".") + "%"
+        zoom_value.setText(percentage)
+        zoom_slider.setToolTip(percentage)
 
-    def slider_zoomed(value):
-        paint.zoom = value / 100
-        zoom_slider.setToolTip(f"{value}%")
-        surface.update()
-
-    paint.on_zoom = sync_slider
-    zoom_slider.setEnabled(True)
-    zoom_slider.valueChanged.connect(slider_zoomed)
-
-    def set_view(mode):
-        paint.mode = mode
-        paint.zoom = 1
-        paint.offset = [0, 0]
-        sync_slider()
-        surface.update()
-
-    for name, factor in [("galleryZoomInButton", 1.1), ("galleryZoomOutButton", 1 / 1.1)]:
-        get(name).setEnabled(True)
-        get(name).clicked.connect(lambda checked=False, f=factor: zoom(f))
-
-    def zoom(factor):
-        paint.zoom = max(0.1, min(8, paint.zoom * factor))
-        sync_slider()
-        surface.update()
-
-    get("galleryActualSizeButton").setEnabled(True)
-    get("galleryActualSizeButton").clicked.connect(lambda: set_view("100%"))
+    paint.on_view_changed = sync_view
+    view_mode.textActivated.connect(paint.set_mode)
+    zoom_slider.valueChanged.connect(lambda value: paint.set_zoom(value / 100))
+    zoom_in.setToolTip("Zoom in")
+    zoom_out.setToolTip("Zoom out")
+    zoom_in.clicked.connect(lambda: paint.zoom_by(1.1))
+    zoom_out.clicked.connect(lambda: paint.zoom_by(1 / 1.1))
+    sync_view()
     page._focus_escape = _EscapeLeavesFocus(page)
     # First event-loop turn, like WheelGuard: keys cannot arrive earlier, and an application-wide
     # Python filter would otherwise run for every event while the window is still being built.
@@ -492,12 +701,9 @@ def apply_gallery(page, assets=ASSETS, sample=False):
 
     def select(index):
         get(f"galleryThumbnail{index}").setChecked(True)
-        paint.pixmap = QPixmap(str(assets / "portrait.jpg" if index == 1 else paths[index - 1]))
+        paint.set_pixmap(QPixmap(str(assets / "portrait.jpg" if index == 1 else paths[index - 1])))
         get("galleryPositionOverlay").setText(f"{index} / 6")
         get("galleryDimensionsOverlay").setText(f"{paint.pixmap.width()} × {paint.pixmap.height()}")
-        paint.zoom = 1
-        paint.offset = [0, 0]
-        sync_slider()
         filename = assets / "portrait.jpg" if index == 1 else paths[index - 1]
         get("galleryAdditionalFilenameValue").setText(f"{filename.name} (illustrative fixture)")
         get("galleryAdditionalFileSizeValue").setText(f"{filename.stat().st_size / 1024:.0f} KB (fixture file)")

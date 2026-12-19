@@ -428,10 +428,9 @@ conversion is a presentation detail and must not leak into the control
 label. Grid keeps uniform aspect-fit tiles; List has metadata columns and
 row-wide hover. Original shipped viewer behavior was single-focus browsing; Phase 8E's draft branch adds checkboxes and a checked-image selection layer without changing Detail focus or tile geometry.
 
-Detail defaults to Fit so the complete saved image is visible on entry. The
-image toolbar uses the Generate preview's controls and styling (Fit, 100%, −, zoom slider, + in the shared toolbar frame, floating top left; the
-Cover/Fit select is gone) and the position/size labels sit bottom left; 100%, zoom, pan, previous/next,
-independent window fullscreen (F11), optimized layout (Images icon/Escape) and the right-hand filmstrip remain available. Optimization only collapses/restores the filter row, selection bar and metadata/prompt panels; it never calls native window show/state methods. Escape toggles it outside text editors, popups and active inline feedback. The filmstrip
+Detail starts in Fit so the complete saved image is visible. Its floating top-left toolbar has one view-mode dropdown (Fit, Cover, 100%, Custom), zoom buttons, a slider and a live percentage of actual size. Manual zoom selects Custom; the wheel zooms around the pointer where bounds permit, and dragging pans without changing modes. Dropdown changes between Cover, 100% and Custom keep the fraction of scroll travel independently on each axis, remembering it on the current image if the next mode has no travel on that axis. Custom reuses its saved scale. Fit recenters temporarily: leaving it for Cover or 100% resumes the previous framing, while Fit → Custom restores the saved Custom scale and center. Navigation keeps the mode, recalculates Fit/Cover and preserves Custom's absolute scale and normalized intended center, not the scroll fraction. Clamp the painted position without writing back to the intended center. This is Detail-only session state and does not change thumbnail zoom or the Generate preview.
+
+The position/size labels sit bottom left. Previous/next, independent window fullscreen (F11), optimized layout (Images icon/Escape) and the right-hand filmstrip remain available. Optimization only collapses/restores the filter row, selection bar and metadata/prompt panels; it never calls native window show/state methods. Escape toggles it outside text editors, popups and active inline feedback. The filmstrip
 spans the content height beside the preview and its metadata/prompt/disclosure
 panels. Image overlays have a separate 10 px interior inset.
 

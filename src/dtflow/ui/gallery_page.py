@@ -560,7 +560,7 @@ class GalleryPage(QObject):
 
         self._presentation_painters = apply_gallery(page, sample=False)
         self.surface_painter = self._presentation_painters[0]
-        self.surface_painter.pixmap = QPixmap()
+        self.surface_painter.set_pixmap(QPixmap())
         self.surface = self._widget("galleryImageSurface", QLabel)
         self.video_player = VideoPlayer(
             self.surface,
@@ -3502,7 +3502,6 @@ class GalleryPage(QObject):
         self.detail_check.setText("Select video" if clip else "Select image")
         if clip:
             self.video_player.allow_keyboard_start()
-            self.surface_painter.mode = "Fit"
         self._widget("galleryDimensionsOverlay", QLabel).setText(
             self._dimensions(item) + (f" · Video {clip[0]}" if clip else "")
         )
@@ -3597,10 +3596,7 @@ class GalleryPage(QObject):
             self.external_button.setEnabled(available)
             self.surface.setToolTip(item.issue or "")
             if not self.slideshow.active:
-                self.surface_painter.finish_transition()
-                self.surface_painter.pixmap = QPixmap()
-                self.surface_painter.zoom = 1.0
-                self.surface_painter.offset = [0.0, 0.0]
+                self.surface_painter.set_pixmap(QPixmap())
             missing = item.issue == MISSING_ISSUE
             self.surface_painter.placeholder = "File missing" if missing else "Image unavailable" if item.issue else ""
             self.surface_painter.placeholder_icon = _missing_icon() if missing else QIcon()
@@ -3736,8 +3732,7 @@ class GalleryPage(QObject):
                     },
                 )
             issue = "decode failed" if error is not None or not result else result[1] or "decode failed"
-            self.surface_painter.finish_transition()
-            self.surface_painter.pixmap = QPixmap()
+            self.surface_painter.set_pixmap(QPixmap())
             if self.slideshow.active:
                 self.hover_card.set_item(self._selected())
             if issue == "Original temporarily busy":
@@ -3752,7 +3747,13 @@ class GalleryPage(QObject):
             self.surface.update()
             return
         fade_ms, fade_fps = self.slideshow.transition_timing() if self.slideshow.active else (0, 60)
-        self.surface_painter.set_pixmap(QPixmap.fromImage(result[0]), fade_ms=fade_ms, fade_fps=fade_fps)
+        item = self._selected()
+        self.surface_painter.set_pixmap(
+            QPixmap.fromImage(result[0]),
+            fade_ms=fade_ms,
+            fade_fps=fade_fps,
+            video_poster=item is not None and clip_summary(self._request(item)) is not None,
+        )
         self.slideshow.image_ready()
         if self._ratings is not None:
             self._ratings.image_ready(identity)
@@ -4883,13 +4884,12 @@ class GalleryPage(QObject):
         self._cancel_pending_load()
         self.surface_painter.hide_image = False
         self.video_player.show_for_video(False)
-        self.surface_painter.finish_transition()
         self._image_pending = False
         self._presented_item = None
         self.hover_card.set_item(None)
         self._image_generation += 1
         self._detail_generation += 1
-        self.surface_painter.pixmap = QPixmap()
+        self.surface_painter.set_pixmap(QPixmap())
         self.surface_painter.placeholder = ""
         self.surface.update()
         self._widget("galleryPositionOverlay", QLabel).setText("0 / 0")
