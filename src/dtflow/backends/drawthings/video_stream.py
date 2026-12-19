@@ -43,9 +43,8 @@ from dtflow.core.models import (
 from dtflow.core.png import encode_png
 from dtflow.core.tasks import settle
 from dtflow.core.video import (
-    CHRONOEDIT_PROBE_EVIDENCE,
-    CHRONOEDIT_PROBES,
     START_IMAGE_EVIDENCE,
+    START_IMAGE_PROBES,
     VIDEO_TOTAL_TIMEOUT,
     audio_rate,
     playback_fps,
@@ -201,8 +200,8 @@ async def generate_video(backend, request: ResolvedGenerationRequest, on_event) 
     permit_status = "not_required"
     if request.start_image is not None:
         # The exact start image scope is independent of the txt2img operation used on the wire.
-        probe = request.model_id in CHRONOEDIT_PROBES
-        evidence = CHRONOEDIT_PROBE_EVIDENCE if probe else START_IMAGE_EVIDENCE.get(request.model_id)
+        probe = request.model_id in START_IMAGE_PROBES
+        evidence = (START_IMAGE_PROBES if probe else START_IMAGE_EVIDENCE).get(request.model_id)
         permit_status = "owner_probe" if probe else "owner_verified"
         permit = backend._image_permits.get((request.model_id, "img2img"))
         if permit is None or permit.evidence_id != evidence or permit.status != permit_status:

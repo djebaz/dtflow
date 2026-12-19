@@ -1,7 +1,7 @@
 {
  "schema": "dtflow.model-profiles",
  "version": 1,
- "source": "Draw Things community configs.json plus documented DTFlow SD 1.x and NVIDIA ChronoEdit suggestions",
+ "source": "Draw Things community configs.json plus documented DTFlow SD 1.x and upstream ChronoEdit / FusionX suggestions",
  "samplers_inferred": true,
  "families": {
   "cosmos2.5_2b": {
@@ -557,6 +557,17 @@
   }
  },
  "models": {
+  "wan_2.1_14b_t2v_fusionx": {
+   "name": "Wan 2.1 14B FusionX T2V (upstream starting point)",
+   "sampler": "unipc_trailing",
+   "steps": 8,
+   "guidance": 1,
+   "extras": {},
+   "samplers": [
+    "unipc",
+    "unipc_trailing"
+   ]
+  },
   "chronoedit_14b": {
    "name": "ChronoEdit 14B (NVIDIA baseline)",
    "sampler": "unipc",

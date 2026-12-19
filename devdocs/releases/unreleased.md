@@ -6,7 +6,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
-- Try ChronoEdit 14B from Generate with one start image and per-run confirmation. Choose a short 5- or 29-frame edit. The checkpoint remains unverified on DT+, and probes cannot run in queues.
+- Try ChronoEdit 14B or FusionX I2V from Generate with one start image and per-run confirmation. ChronoEdit supports short 5- or 29-frame probes. These checkpoints remain unverified on DT+, and probes cannot run in queues.
+- The Video model filter includes admitted checkpoints without **Include niche models**. FusionX T2V has a starting suggestion of 8 steps, UniPC Trailing and guidance 1; individual quantizations may behave differently.
 
 - Video generation exposes **Shift** and **Auto Shift** below Sampler. Leave them unchanged to use the checkpoint defaults, or turn off Auto Shift to use a fixed value. Named video presets remember both controls.
 

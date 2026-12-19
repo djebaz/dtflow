@@ -1318,12 +1318,12 @@ class GenerationPage:
             reason = video.blocker()
             button.setEnabled(not blocked and not no_model and not reason)
             button.setToolTip(reason)
-            probe = video.model in rules.CHRONOEDIT_PROBES
+            probe = video.model in rules.START_IMAGE_PROBES
             self.page.queueGenerateButton.setEnabled(not self._busy and not no_model and not reason and not probe)
             self.page.queueGenerateButton.setToolTip(
                 reason
                 or (
-                    "ChronoEdit probes require individual confirmation in Generate."
+                    "This video checkpoint requires individual confirmation in Generate."
                     if probe
                     else "Queue this video: Repeat uses these settings; Plan uses the independent Queue draft. Start may use credits."
                 )
@@ -1601,8 +1601,8 @@ class GenerationPage:
         if edit is not None and request.batch_size * request.batch_count != 1:
             self._status(Presentation("error", "Invalid request", "Edit image and Controlnet run one image at a time."))
             return False
-        if request.model_id in rules.CHRONOEDIT_PROBES:
-            return self._confirm_chronoedit(request, name, endpoint, note)
+        if request.model_id in rules.START_IMAGE_PROBES:
+            return self._confirm_video_probe(request, name, endpoint, note)
         self._reuse_source_identity = None
         self._submit(
             request,
@@ -1617,16 +1617,16 @@ class GenerationPage:
         )
         return True
 
-    def _confirm_chronoedit(self, request, name, endpoint, note) -> bool:
+    def _confirm_video_probe(self, request, name, endpoint, note) -> bool:
         if name != "cloud" or self._activity.dispatching or self._generating:
-            self._status(Presentation("warning", "ChronoEdit not started", "Use DT+ Cloud when no generation is running."))
+            self._status(Presentation("warning", "Video probe not started", "Use DT+ Cloud when no generation is running."))
             return False
         prefix, simulation = self.page.triggerPrefixCheck.isChecked(), self.simulation()
 
         def run():
             if self._busy or self._generating or self._activity.dispatching or self._backend() != (name, endpoint):
                 self._status(
-                    Presentation("warning", "ChronoEdit not started", "Connection or activity changed. Try again.")
+                    Presentation("warning", "Video probe not started", "Connection or activity changed. Try again.")
                 )
                 return
             self._reuse_source_identity = None
@@ -1635,7 +1635,7 @@ class GenerationPage:
         confirm_action(
             self.page,
             self.page.generateButton,
-            "Try ChronoEdit on DT+?",
+            "Try this video checkpoint on DT+?",
             f"Send one start image to DT+ with {request.model_id}. This unverified run may use credits.",
             run,
         )
@@ -1703,8 +1703,8 @@ class GenerationPage:
                 ("retry.of_request", request.request_id),
             ),
         )
-        if retried.model_id in rules.CHRONOEDIT_PROBES:
-            return self._confirm_chronoedit(retried, name, endpoint, None)
+        if retried.model_id in rules.START_IMAGE_PROBES:
+            return self._confirm_video_probe(retried, name, endpoint, None)
         diagnostic_event(log, "generation.retry", level=logging.INFO, data={"backend": name})
         if self._last_manual and self.queue_run is not None:
             # A queued click reruns its own queue item in place: same settings, seed and staged inputs, a new attempt.

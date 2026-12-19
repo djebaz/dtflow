@@ -58,7 +58,9 @@ def read_choices(
 ) -> CatalogueChoices:
     catalogue = Catalogue.read_snapshot(state_dir, inventory)
     preferred = catalogue.checkpoint(checkpoint) if checkpoint else None
-    include_niche = include_niche or bool(restore_niche and preferred and preferred.tier == "niche")
+    include_niche = include_niche or bool(
+        restore_niche and preferred and not catalogue.default_checkpoint_tier(preferred, domain)
+    )
     families = catalogue.families(domain=domain, include_niche=include_niche, include_unavailable=include_cloud)
     unclassified = set(catalogue.view().unclassified_checkpoints)
     if unclassified:
