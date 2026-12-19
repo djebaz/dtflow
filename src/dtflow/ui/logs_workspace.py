@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QModelIndex,
     QObject,
     QRunnable,
+    QSignalBlocker,
     QSize,
     Qt,
     QThreadPool,
@@ -525,7 +526,7 @@ class LogsWorkspace(QObject):
         self.form.logsCompactButton.setCheckable(True)
         self.form.logsCompactButton.toggled.connect(self._compact_changed)
         self.form.logsCloseButton.clicked.connect(on_close)
-        self.form.logsRefreshButton.clicked.connect(lambda: self.refresh(facets=True))
+        self.form.logsRefreshButton.clicked.connect(self._refresh_live)
         self.form.logsPreviousButton.clicked.connect(lambda: self._navigate_page(before=True))
         self.form.logsNextButton.clicked.connect(lambda: self._navigate_page(before=False))
         self.form.logsMoreFiltersButton.clicked.connect(
@@ -590,7 +591,9 @@ class LogsWorkspace(QObject):
             self.form.logsOperator,
         ):
             control.currentIndexChanged.connect(self._filtered)
-        self.form.logsTable.verticalScrollBar().valueChanged.connect(self._scrolled)
+        scrollbar = self.form.logsTable.verticalScrollBar()
+        scrollbar.valueChanged.connect(self._scrolled)
+        scrollbar.actionTriggered.connect(self._scroll_action)
         self.form.logsTable.selectionModel().selectionChanged.connect(self._selection_changed)
         self.token = 0
         self._tokens = {}
@@ -884,7 +887,10 @@ class LogsWorkspace(QObject):
         return self.form.logsSessionCombo.currentData() or ""
 
     def open(self):
+        arriving = not self.active
         self.active = True
+        if arriving:
+            self._enable_follow()
         sessions = discover(self.directory)
         chosen = self._session()
         # UUID-based session names are not chronological. Prefer the session
@@ -1018,13 +1024,41 @@ class LogsWorkspace(QObject):
             self.form.logsFollowButton.setChecked(False)
         self.refresh()
 
+    def _enable_follow(self):
+        """Set the live view mode without scheduling a second page read."""
+        button, sort = self.form.logsFollowButton, self.form.logsSortCombo
+        with QSignalBlocker(button), QSignalBlocker(sort):
+            button.setChecked(True)
+            sort.setCurrentIndex(0)
+        button.setText(ICON_GAP + "Follow: On")
+
+    def _refresh_live(self):
+        """The explicit Refresh action returns to the newest matches and refreshes the facets."""
+        self._enable_follow()
+        self.refresh(facets=True)
+
     def _toggle_follow(self, enabled):
-        self.form.logsFollowButton.setText(ICON_GAP + ("Follow: On" if enabled else "Follow: Off"))
         if enabled:
-            self.form.logsSortCombo.blockSignals(True)
-            self.form.logsSortCombo.setCurrentIndex(0)
-            self.form.logsSortCombo.blockSignals(False)
+            self._enable_follow()
             self.refresh()
+        else:
+            self.form.logsFollowButton.setText(ICON_GAP + "Follow: Off")
+
+    def _scroll_action(self, _action):
+        # Qt emits actionTriggered after the slider position changes but before publishing its value.
+        # Plain setValue from a render, selection, or layout change must not resume Follow.
+        if (
+            not self.active
+            or self._programmatic
+            or self._query_busy
+            or self._page_number != 0
+            or self.form.logsSortCombo.currentIndex() != 0
+            or self.form.logsFollowButton.isChecked()
+        ):
+            return
+        bar = self.form.logsTable.verticalScrollBar()
+        if bar.value() > bar.minimum() and bar.sliderPosition() == bar.minimum():
+            self.form.logsFollowButton.setChecked(True)
 
     def _scrolled(self, value):
         # Scrolling away from the newest rows is inspection: pause Follow so new rows do not pull the view.
