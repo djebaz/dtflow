@@ -158,7 +158,6 @@ QDoubleSpinBox:disabled {
   color: ${color.disabled};
 }
 QComboBox:disabled {
-  background-color: ${color.input};
   border-color: ${color.disabledBorder};
   color: ${color.disabled};
 }
@@ -191,7 +190,6 @@ QComboBox::drop-down {
   border-left: 1px solid ${color.border};
   border-top-right-radius: ${size.inputRadius};
   border-bottom-right-radius: ${size.inputRadius};
-  background: transparent;
 }
 QComboBox::down-arrow {
   image: url(../images/controls/chevron-down.svg);
@@ -202,15 +200,12 @@ QComboBox::down-arrow:disabled {
   image: url(../images/controls/chevron-down-disabled.svg);
 }
 QComboBox:hover::drop-down {
-  background: transparent;
   border-left-color: ${color.inputBorderHover};
 }
 QComboBox:on::drop-down {
-  background: transparent;
   border-left-color: ${color.focus};
 }
 QComboBox:disabled::drop-down {
-  background: transparent;
   border-left-color: ${color.disabledBorder};
 }
 QComboBox QAbstractItemView {
