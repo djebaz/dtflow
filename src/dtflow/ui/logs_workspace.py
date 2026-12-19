@@ -80,6 +80,7 @@ from dtflow.ui.theme import load_tokens
 # Distinct filter choices kept per session; a pathological session cannot grow the combo lists without bound.
 FACET_LIMIT = 1000
 SESSION_WIDTH_CAP = 320
+SESSION_WIDTH_FLOOR = 250
 FACET_WIDTH_CAP = 250
 UTC_WIDTH_EXAMPLE = "2088-08-28T08:08:08.888+00:00"
 
@@ -698,10 +699,13 @@ class LogsWorkspace(QObject):
         is_session = combo is self.form.logsSessionCombo
         cap = SESSION_WIDTH_CAP if is_session else FACET_WIDTH_CAP
         width = styled_combo_width(combo, (combo.itemText(i) for i in range(combo.count())), max_width_px=cap)
-        # Keep a generous cap for full labels, but let the layout shrink controls on resize.
-        width = max(combo.minimumWidth(), width)
-        combo.setMaximumWidth(width)
-        self._fit_filter_popup(combo, closed_width=width)
+        if is_session:
+            # Reserve the measured label width when sessions load, not on resize.
+            combo.setMaximumWidth(SESSION_WIDTH_CAP)
+            combo.setMinimumWidth(max(SESSION_WIDTH_FLOOR, width))
+        else:
+            combo.setMaximumWidth(max(combo.minimumWidth(), width))
+        self._fit_filter_popup(combo, closed_width=combo.maximumWidth())
 
     def _preferences(self):
         """Collect user-chosen Logs filters and view mode, not diagnostic session content."""
