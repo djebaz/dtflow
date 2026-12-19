@@ -27,7 +27,7 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
-- Generate supports all bundled LTX-2 and LTX-2.3 checkpoints for text-to-video, plus single-checkpoint Wan text-to-video models, including FusionX and SkyReels v2. FusionX I2V and SkyReels v2 I2V support normal Generate and Queues with one required start image, as does the verified Wan 2.1 14B I2V 480p Q8P. Catalogue admission does not imply a verified DT+ run for every quantization (#532).
+- Generate supports all bundled LTX-2 and LTX-2.3 checkpoints for text-to-video, plus single-checkpoint Wan text-to-video models, including FusionX and SkyReels v2. FusionX I2V and SkyReels v2 I2V support normal Generate and Queues with one required start image, as does the verified Wan 2.1 14B I2V 480p Q8P. LTX-2.3 Distilled 1.1 Q8P and Distilled Q6P also accept an optional start image when listed by DT+. Catalogue admission does not imply a verified DT+ run for every quantization (#532).
 
 - **Live** in Logs automatically follows the current session when you open it. Scroll back to the top of the newest page or click **Refresh** to resume following. Older sessions stay in manual-refresh mode (#704).
 

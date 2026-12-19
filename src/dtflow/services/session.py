@@ -570,13 +570,20 @@ def video_start_permits(
     selection: BackendSelection, requests, *, allow_probe: bool = False
 ) -> tuple[ImageOperationPermit, ...]:
     """Prepare exact permits for verified checkpoints and individually confirmed probes."""
-    from dtflow.core.video import CATALOGUE_START_IMAGE_MODELS, START_IMAGE_EVIDENCE, START_IMAGE_PROBES
+    from dtflow.core.video import (
+        CATALOGUE_START_IMAGE_MODELS,
+        INVENTORY_START_IMAGE_MODELS,
+        START_IMAGE_EVIDENCE,
+        START_IMAGE_PROBES,
+    )
 
     models = {request.model_id for request in requests if request.num_frames is not None and request.start_image}
     if models and selection.name != "cloud":
         raise ValidationError("Start-image video requires DT+ Cloud.")
     permits = []
     for model in sorted(models):
+        if model in INVENTORY_START_IMAGE_MODELS:
+            continue  # the selected DT+ endpoint must list the exact LTX checkpoint at submission
         if model in CATALOGUE_START_IMAGE_MODELS:
             if exact_model_description_digest(model) is None:
                 raise ValidationError("This video checkpoint requires its exact published catalogue description.")

@@ -65,6 +65,13 @@ MAX_FRAMES_BY_MODEL = {
     "ltx_2.3_22b_distilled_1.1_q6p.ckpt": 1500,
     "ltx_2.3_22b_distilled_q8p.ckpt": 1500,
 }
+# These built-in LTX variants need to be listed by DT+ for start-image requests; no community override is bundled.
+INVENTORY_START_IMAGE_MODELS = frozenset(
+    {
+        "ltx_2.3_22b_distilled_1.1_q8p.ckpt",
+        "ltx_2.3_22b_distilled_q6p.ckpt",
+    }
+)
 # Longest length with a confirmed owner log; shown nowhere as a limit.
 VERIFIED_FRAMES = 401
 # Catalogue admission is not DT+ verification. Wan 2.2 A14B expert pairs still need refiner wiring.
@@ -137,7 +144,10 @@ def supported_video_model(model_id: str) -> bool:
 
 def accepts_start_image(model_id: str) -> bool:
     return (
-        model_id in START_IMAGE_EVIDENCE or model_id in START_IMAGE_PROBES or model_id in CATALOGUE_START_IMAGE_MODELS
+        model_id in START_IMAGE_EVIDENCE
+        or model_id in START_IMAGE_PROBES
+        or model_id in CATALOGUE_START_IMAGE_MODELS
+        or model_id in INVENTORY_START_IMAGE_MODELS
     )
 
 

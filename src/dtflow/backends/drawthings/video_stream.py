@@ -45,6 +45,7 @@ from dtflow.core.png import encode_png
 from dtflow.core.tasks import settle
 from dtflow.core.video import (
     CATALOGUE_START_IMAGE_MODELS,
+    INVENTORY_START_IMAGE_MODELS,
     START_IMAGE_EVIDENCE,
     START_IMAGE_PROBES,
     VIDEO_TOTAL_TIMEOUT,
@@ -200,7 +201,16 @@ async def generate_video(backend, request: ResolvedGenerationRequest, on_event) 
         raise error(ErrorCategory.VALIDATION, "ffmpeg_missing", video_encode.tools_problem(), request.request_id)
     ffmpeg, ffprobe = tools
     permit_status = "not_required"
-    if request.start_image is not None and request.model_id in CATALOGUE_START_IMAGE_MODELS:
+    if request.start_image is not None and request.model_id in INVENTORY_START_IMAGE_MODELS:
+        if backend.backend_id != "drawthings-cloud" or request.model_id not in backend.capabilities.model_ids:
+            raise error(
+                ErrorCategory.VALIDATION,
+                "video_start_model_not_listed",
+                "This start-image video requires the exact LTX checkpoint listed by DT+ Cloud.",
+                request.request_id,
+            )
+        permit_status = "inventory_admitted"
+    elif request.start_image is not None and request.model_id in CATALOGUE_START_IMAGE_MODELS:
         # This admission is limited to start-image video on DT+ and the exact published checkpoint.
         catalogue_spec = exact_model_spec(request.model_id)
         if backend.backend_id != "drawthings-cloud" or catalogue_spec is None:
