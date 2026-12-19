@@ -306,6 +306,7 @@ class QueuePage:
         state_dir: Path,
         request_source: Callable,
         activity: Activity,
+        generate_increment_seed: Callable[[], bool] = lambda: True,
         simulation_source: Callable[[], dict] = dict,
         edit_source: Callable = lambda: None,
         editing_source: Callable[[], bool] = lambda: False,
@@ -323,6 +324,7 @@ class QueuePage:
         self._dispatch_auth = OwnerCloudAuth()
         runner.on_shutdown(self._dispatch_auth.aclose)
         self._state, self._request_source, self._activity = Path(state_dir), request_source, activity
+        self._generate_increment_seed = generate_increment_seed
         self._simulation, self._created_hook = simulation_source, created_hook
         self._live_choices, self._generate_hook = choices_source, generate_hook
         self._live_models = models_source  # every known model, read on each use: not narrowed to Generate's family
@@ -2535,6 +2537,11 @@ class QueuePage:
                     return
                 plan, _table = planned
         source_form = PlanForm("Repeat") if quick and count is not None else self._plan_form()
+        increment_seed = (
+            not (from_generate and quick and count is not None)
+            or self._generate_increment_seed()
+            or any(key == "seed.resolved" for key, _ in request.resolution_evidence)
+        )
         count = count or self.page.queueCountSpinBox.value()
         backend = {"name": name, "endpoint": endpoint, "scenario": "success", **self._simulation()}
         job = self._edit_source() if quick and source_form.mode == "Repeat" else self._draft_job
@@ -2545,6 +2552,8 @@ class QueuePage:
             "count": count,
             "asset_ids": list(asset_ids),
         }
+        if not increment_seed and count > 1:
+            composer_source["repeat_increment_seed"] = False
         # Add to queue during a single generation: remember the intent now, since the generation may end before the
         # new queue is saved (nothing then runs to follow, but the user still asked for it to start by itself).
         after_generation = quick and action == "add" and self._activity.generating
@@ -2567,6 +2576,7 @@ class QueuePage:
                 drawn,
                 job,
                 up_next=action == "add",
+                increment_seed=increment_seed,
                 composer_source=composer_source,
                 origin=MANUAL_ORIGIN if generate_batch else None,
             )
@@ -3106,6 +3116,7 @@ class QueuePage:
         job=None,
         *,
         up_next: bool = False,
+        increment_seed: bool = True,
         composer_source=None,
         origin: str | None = None,
         queue_id: str | None = None,
@@ -3151,6 +3162,7 @@ class QueuePage:
                 saved=self._saved(),
                 plan=plan,
                 count=count,
+                increment_seed=increment_seed,
                 up_next=up_next,
                 receipts=receipts,
                 composer_source=composer_source,
@@ -3197,13 +3209,18 @@ class QueuePage:
                 preserve_outside=job.keep_outside,
                 plan=plan,
                 count=count,
+                increment_seed=increment_seed,
                 up_next=up_next,
                 receipts=receipts,
                 composer_source=composer_source,
                 origin=origin,
                 queue_id=queue_id,
             )
-        items = expand_plan(request, plan, receipts=receipts) if plan is not None else expand_items(request, count)
+        items = (
+            expand_plan(request, plan, receipts=receipts)
+            if plan is not None
+            else expand_items(request, count, increment_seed=increment_seed)
+        )
         return await create_queue(
             self._state,
             backend,

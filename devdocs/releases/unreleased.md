@@ -22,6 +22,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Changed
 
+- Generate now repeats a fixed seed across Images and Quick Repeat by default. Enable **Increment seed per item** under Seed for successive seeds. Named presets remember their own choice; seed 0 and the independent Queues composer keep their existing behavior (#698).
+
 - Images Detail keeps your zoom and framing as you browse. Switching between Cover, 100%, and Custom keeps the relative scroll position, while the mouse wheel zooms around the cursor. Fit recenters the image temporarily; leaving it brings back your framing (#699).
 
 - The LoRA pilot can persist a searchable checklist of LoRAs to test. Excluded LoRAs remove their stacks from Discovery and Refine and their prior votes from active calculations, without deleting evidence.
