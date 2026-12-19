@@ -207,7 +207,9 @@ class VideoPanel(QObject):
         return {
             "shift": self._shift if self._shift is not None else float(extras.get("shift", 1.0)),
             "resolution_dependent_shift": (
-                self._auto_shift if self._auto_shift is not None else bool(extras.get("resolution_dependent_shift", True))
+                self._auto_shift
+                if self._auto_shift is not None
+                else bool(extras.get("resolution_dependent_shift", True))
             ),
         }
 

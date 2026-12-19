@@ -76,42 +76,46 @@ INVENTORY_START_IMAGE_MODELS = frozenset(
 VERIFIED_FRAMES = 401
 # Catalogue admission is not DT+ verification. Wan 2.2 A14B expert pairs still need refiner wiring.
 # Start-image support is gated separately to checkpoint evidence or an explicit ChronoEdit probe.
-SUPPORTED_VIDEO_MODELS = frozenset(START_IMAGE_PROBES) | CATALOGUE_START_IMAGE_MODELS | frozenset(
-    {
-        "ltx_2.3_22b_dev_f16.ckpt",
-        "ltx_2.3_22b_dev_q6p.ckpt",
-        "ltx_2.3_22b_dev_q8p.ckpt",
-        "ltx_2.3_22b_distilled_1.1_f16.ckpt",
-        "ltx_2.3_22b_distilled_1.1_q6p.ckpt",
-        "ltx_2.3_22b_distilled_1.1_q8p.ckpt",
-        "ltx_2.3_22b_distilled_f16.ckpt",
-        "ltx_2.3_22b_distilled_q6p.ckpt",
-        "ltx_2.3_22b_distilled_q8p.ckpt",
-        "ltx_2_19b_dev_q6p.ckpt",
-        "ltx_2_19b_dev_q8p.ckpt",
-        "ltx_2_19b_distilled_q6p.ckpt",
-        "ltx_2_19b_distilled_q8p.ckpt",
-        "skyreels_v2_t2v_14b_540p_q6p_svd.ckpt",
-        "skyreels_v2_t2v_14b_540p_q8p.ckpt",
-        "skyreels_v2_t2v_14b_720p_q6p_svd.ckpt",
-        "skyreels_v2_t2v_14b_720p_q8p.ckpt",
-        "wan_2.1_14b_i2v_fusionx_q8p.ckpt",
-        "wan_2.1_14b_t2v_fusionx_q6p_svd.ckpt",
-        "wan_2.1_14b_t2v_fusionx_q8p.ckpt",
-        "wan_v2.1_1.3b_480p_f16.ckpt",
-        "wan_v2.1_1.3b_480p_q8p.ckpt",
-        "wan_v2.1_1.3b_vace_480p_f16.ckpt",
-        "wan_v2.1_1.3b_vace_480p_q8p.ckpt",
-        "wan_v2.1_14b_720p_f16.ckpt",
-        "wan_v2.1_14b_720p_q5p_svd.ckpt",
-        "wan_v2.1_14b_720p_q6p_svd.ckpt",
-        "wan_v2.1_14b_720p_q8p.ckpt",
-        "wan_v2.1_14b_i2v_480p_q8p.ckpt",
-        "wan_v2.1_14b_vace_720p_f16.ckpt",
-        "wan_v2.1_14b_vace_720p_q8p.ckpt",
-        "wan_v2.2_5b_ti2v_f16.ckpt",
-        "wan_v2.2_5b_ti2v_q8p.ckpt",
-    }
+SUPPORTED_VIDEO_MODELS = (
+    frozenset(START_IMAGE_PROBES)
+    | CATALOGUE_START_IMAGE_MODELS
+    | frozenset(
+        {
+            "ltx_2.3_22b_dev_f16.ckpt",
+            "ltx_2.3_22b_dev_q6p.ckpt",
+            "ltx_2.3_22b_dev_q8p.ckpt",
+            "ltx_2.3_22b_distilled_1.1_f16.ckpt",
+            "ltx_2.3_22b_distilled_1.1_q6p.ckpt",
+            "ltx_2.3_22b_distilled_1.1_q8p.ckpt",
+            "ltx_2.3_22b_distilled_f16.ckpt",
+            "ltx_2.3_22b_distilled_q6p.ckpt",
+            "ltx_2.3_22b_distilled_q8p.ckpt",
+            "ltx_2_19b_dev_q6p.ckpt",
+            "ltx_2_19b_dev_q8p.ckpt",
+            "ltx_2_19b_distilled_q6p.ckpt",
+            "ltx_2_19b_distilled_q8p.ckpt",
+            "skyreels_v2_t2v_14b_540p_q6p_svd.ckpt",
+            "skyreels_v2_t2v_14b_540p_q8p.ckpt",
+            "skyreels_v2_t2v_14b_720p_q6p_svd.ckpt",
+            "skyreels_v2_t2v_14b_720p_q8p.ckpt",
+            "wan_2.1_14b_i2v_fusionx_q8p.ckpt",
+            "wan_2.1_14b_t2v_fusionx_q6p_svd.ckpt",
+            "wan_2.1_14b_t2v_fusionx_q8p.ckpt",
+            "wan_v2.1_1.3b_480p_f16.ckpt",
+            "wan_v2.1_1.3b_480p_q8p.ckpt",
+            "wan_v2.1_1.3b_vace_480p_f16.ckpt",
+            "wan_v2.1_1.3b_vace_480p_q8p.ckpt",
+            "wan_v2.1_14b_720p_f16.ckpt",
+            "wan_v2.1_14b_720p_q5p_svd.ckpt",
+            "wan_v2.1_14b_720p_q6p_svd.ckpt",
+            "wan_v2.1_14b_720p_q8p.ckpt",
+            "wan_v2.1_14b_i2v_480p_q8p.ckpt",
+            "wan_v2.1_14b_vace_720p_f16.ckpt",
+            "wan_v2.1_14b_vace_720p_q8p.ckpt",
+            "wan_v2.2_5b_ti2v_f16.ckpt",
+            "wan_v2.2_5b_ti2v_q8p.ckpt",
+        }
+    )
 )
 START_IMAGE_REQUIRED = (
     frozenset(START_IMAGE_PROBES)

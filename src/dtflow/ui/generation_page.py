@@ -1622,7 +1622,9 @@ class GenerationPage:
 
     def _confirm_video_probe(self, request, name, endpoint, note) -> bool:
         if name != "cloud" or self._activity.dispatching or self._generating:
-            self._status(Presentation("warning", "Video probe not started", "Use DT+ Cloud when no generation is running."))
+            self._status(
+                Presentation("warning", "Video probe not started", "Use DT+ Cloud when no generation is running.")
+            )
             return False
         prefix, simulation = self.page.triggerPrefixCheck.isChecked(), self.simulation()
 
