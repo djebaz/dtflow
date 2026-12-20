@@ -2883,15 +2883,15 @@ def serve_gallery(
         worker.start()
         return {"batch": batch}
 
-    def batch_progress(*, include_history=False):
+    def batch_progress(*, include_history=False, awaited_batch=None):
         from dtflow.core.models import BackendEvent
         from dtflow.persistence.queues import QueueError, read_queues
         from dtflow.ui.progress_model import totals_from_view
         from dtflow.ui.progress_text import aggregate_text
 
-        def verified(source, base, index, variant, records):
+        def verified(source, base, index, variant, records, saved_attempts):
             if name := variant.get("config"):
-                return reconcile(source, base, index, variant, name) is not None
+                return reconcile(source, base, index, variant, name, saved_attempts=saved_attempts) is not None
             output = variant["output"]
             if saved := by_output.get(output):
                 return local_path(saved.image) == saved.image and saved.image.is_file()
@@ -2902,7 +2902,9 @@ def serve_gallery(
             for record in records.values():
                 for linked in record.get("linked", []):
                     if linked["output"] == output and linked["weight"] == variant["weight"]:
-                        found = reconcile(source, base, index, linked, linked["config"])
+                        found = reconcile(
+                            source, base, index, linked, linked["config"], saved_attempts=saved_attempts
+                        )
                         if found and not found[1]:
                             return True
             return False
@@ -2938,12 +2940,15 @@ def serve_gallery(
 
         # Release the review snapshot before reading other databases or verifying image files.
         with closing(attempts_connection()) as source:
-            for position, (batch, data, cap, outcome) in enumerate(batch_rows):
-                entries = json.loads(data)
-                ready, checked, counts = {}, {}, dict.fromkeys(("queued", "running", "saved", "failed", "unknown"), 0)
+            rows = [(batch, json.loads(data), cap, outcome) for batch, data, cap, outcome in batch_rows]
+            verified_by_pair = {}
+            saved_attempts = None
+            for position, (batch, entries, cap, outcome) in enumerate(rows):
+                ready, counts = {}, dict.fromkeys(("queued", "running", "saved", "failed", "unknown"), 0)
                 active = batch in workers and workers[batch].is_alive()
                 has_pending_pair = any(entry["pair"] in plans for entry in entries)
-                if not include_history and position and not active and not has_pending_pair and outcome is not None:
+                show_batch = include_history or batch == awaited_batch or not position or has_pending_pair
+                if not show_batch and not active and outcome is not None:
                     has_history = True
                     continue
                 try:
@@ -2954,7 +2959,7 @@ def serve_gallery(
                 active = active or can_cancel
                 if not active:
                     has_history = True
-                    if not include_history and position and not has_pending_pair:
+                    if not show_batch:
                         continue
                 items = {item["request_id"]: item for item in view["items"]}
                 by_item = {item["item_id"]: item for item in view["items"]}
@@ -3012,17 +3017,39 @@ def serve_gallery(
                     plan, item = plans.get(pair), items.get(entry["request_id"], {})
                     current, message = item.get("state"), ""
                     voted = context is not None and pending_criterion(records[context], pair) is None
-                    if plan and context is not None and pair not in checked:
-                        checked[pair] = [
-                            verified(source, base, index, variant, records[context]) for variant in plan["variants"]
-                        ]
-                        if all(checked[pair]) and eligible_plan(plan) and useful_plan(plan, records[context]):
-                            ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     grid = entry.get("grid")
+                    if saved_attempts is None and (plan and context is not None or grid and current == "succeeded"):
+                        names = {
+                            variant["config"]
+                            for pending in plans.values()
+                            for variant in pending["variants"]
+                            if variant.get("config")
+                        }
+                        names.update(
+                            linked["config"]
+                            for context_records in records.values()
+                            for record in context_records.values()
+                            for linked in record.get("linked", [])
+                        )
+                        names.update(
+                            slot["grid"]["config"] for _, slots, _, _ in rows for slot in slots if slot.get("grid")
+                        )
+                        saved_attempts = successful_attempts_by_config(source, names)
+                    if plan and context is not None:
+                        if pair not in verified_by_pair:
+                            verified_by_pair[pair] = [
+                                verified(source, base, index, variant, records[context], saved_attempts)
+                                for variant in plan["variants"]
+                            ]
+                        if all(verified_by_pair[pair]) and eligible_plan(plan) and useful_plan(plan, records[context]):
+                            ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     grid_saved = (
-                        grid and current == "succeeded" and base is not None and grid_output(source, base, index, entry)
+                        grid
+                        and current == "succeeded"
+                        and base is not None
+                        and grid_output(source, base, index, entry, saved_attempts=saved_attempts)
                     )
-                    verified_slots = checked.get(pair, ())
+                    verified_slots = verified_by_pair.get(pair, ())
                     slot_saved = 0 <= slot < len(verified_slots) and verified_slots[slot]
                     if grid_saved or (not grid and (voted or slot_saved)):
                         status = "saved"
@@ -3366,15 +3393,21 @@ def serve_gallery(
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
                 else:
                     self.reply(200, **summary)
-            elif self.path in ("/refinement-batches", "/refinement-batches?history=1"):
+            elif (route := re.fullmatch(r"/refinement-batches(?:\?(history=1|batch=([0-9a-f]{32})))?", self.path)):
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
                     return
                 try:
-                    self.reply(200, **batch_progress(include_history=self.path.endswith("?history=1")))
+                    payload = batch_progress(include_history=route[1] == "history=1", awaited_batch=route[2])
                 except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
                     record_failure("http.failed", exc, method="GET", route="/refinement-batches", status=500)
-                    self.reply(500, error="Could not read the saved batch. No generation request was sent.")
+                    status, payload = 500, {"error": "Could not read batch status. No work was resubmitted."}
+                else:
+                    status = 200
+                try:
+                    self.reply(status, **payload)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    return  # the polling client left before its status response arrived
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")

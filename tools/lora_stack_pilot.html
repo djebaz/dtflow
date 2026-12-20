@@ -891,7 +891,8 @@
     try {
       const includeHistory = batchHistory.open;
       const expectedBatch = awaitingBatch;
-      const data = await request(batchRoute + (includeHistory || expectedBatch ? "?history=1" : ""));
+      const scope = includeHistory ? "?history=1" : expectedBatch ? "?batch=" + encodeURIComponent(expectedBatch) : "";
+      const data = await request(batchRoute + scope);
       if (document.hidden) return;
       const settled = data.batches.filter(batch => !batch.active &&
         (batch.id === expectedBatch || batches.some(previous => previous.id === batch.id && previous.active)));
@@ -926,7 +927,7 @@
     } catch {
       failed = true;
       if (batchHistory.open && !historyLoaded) historyStatus.textContent = "Could not read batch history. Still trying.";
-      if (batches.length) {
+      if (awaitingBatch || batches.length) {
         generationSummary.textContent = "Could not read the batch status. Still watching; no work was resubmitted.";
       }
     } finally {
