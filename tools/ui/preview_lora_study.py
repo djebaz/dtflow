@@ -90,7 +90,6 @@ def preview_lora_study(shell, out, state_names, capture):
             widget(QLabel, "questionNumber").setText(f"Question {2 if effect or companions else 1} of 2")
             if effect:
                 context = ("Target LoRA:", "demo-paper-grain", "Fixed companions (not rated):", "demo-ink-outline")
-                widget(QLabel, "blindBadge").setText("Positive weights hidden")
             elif companions:
                 context = ("Other LoRAs:", "demo-ink-outline · demo-soft-glow", "Target LoRA:", "demo-paper-grain")
             else:

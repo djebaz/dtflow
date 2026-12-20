@@ -13,7 +13,7 @@
       <item><widget class="QWidget" name="caseHeader">
        <property name="minimumSize"><size><width>0</width><height>44</height></size></property>
        <property name="maximumSize"><size><width>16777215</width><height>44</height></size></property>
-       <layout class="QHBoxLayout" name="caseNavigation" stretch="0,0,1,0,0,0,0,0">
+       <layout class="QHBoxLayout" name="caseNavigation" stretch="0,0,1,0,0,0,0">
        <property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property>
        <property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property>
        <item><widget class="QLabel" name="caseStatus"><property name="textRole" stdset="0"><string>caption</string></property></widget></item>
@@ -21,11 +21,6 @@
        <item><widget class="QLabel" name="voteQuestion">
         <property name="textRole" stdset="0"><string>section</string></property>
         <property name="wordWrap"><bool>true</bool></property>
-       </widget></item>
-       <item><widget class="QLabel" name="blindBadge">
-        <property name="role" stdset="0"><string>statusChip</string></property>
-        <property name="state" stdset="0"><string>secondary</string></property>
-        <property name="text"><string>Blind comparison</string></property>
        </widget></item>
        <item><spacer name="caseSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
        <item><widget class="QPushButton" name="previousCase"><property name="text"><string>Previous</string></property></widget></item>
