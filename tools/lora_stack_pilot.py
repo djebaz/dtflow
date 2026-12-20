@@ -2902,9 +2902,7 @@ def serve_gallery(
             for record in records.values():
                 for linked in record.get("linked", []):
                     if linked["output"] == output and linked["weight"] == variant["weight"]:
-                        found = reconcile(
-                            source, base, index, linked, linked["config"], saved_attempts=saved_attempts
-                        )
+                        found = reconcile(source, base, index, linked, linked["config"], saved_attempts=saved_attempts)
                         if found and not found[1]:
                             return True
             return False
@@ -3393,7 +3391,7 @@ def serve_gallery(
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
                 else:
                     self.reply(200, **summary)
-            elif (route := re.fullmatch(r"/refinement-batches(?:\?(history=1|batch=([0-9a-f]{32})))?", self.path)):
+            elif route := re.fullmatch(r"/refinement-batches(?:\?(history=1|batch=([0-9a-f]{32})))?", self.path):
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
                     return
