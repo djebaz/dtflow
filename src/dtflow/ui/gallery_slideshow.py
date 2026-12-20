@@ -250,6 +250,9 @@ class GallerySlideshow(QObject):
             gallery.hover_card.layout().removeWidget(rating_form)
             rating_form.setParent(self._rating_home)
             gallery.page.galleryRatingsHost.addWidget(rating_form)
+            item = gallery._selected()
+            if item is not None:
+                gallery._sync_ratings(item, clip_summary(gallery._request(item)))
         gallery.hover_card.set_dock(None)
         self.info_scroll.hide()
         gallery.film_scroll.setVisible(self._filmstrip_visible)

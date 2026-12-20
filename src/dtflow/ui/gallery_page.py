@@ -487,6 +487,7 @@ class GalleryPage(QObject):
         self._slideshow_position: int | None = None
         self._detail_generation = 0
         self._presented_item: GalleryItem | None = None
+        self._rateable_clip: str | None = None
         self._thumb_generation = 0
         self._thumb_versions: dict[str, int] = {}
         self._thumb_active = 0
@@ -572,6 +573,8 @@ class GalleryPage(QObject):
             on_playing=self._video_started_playing,
         )
         self.video_player.play_button.clicked.connect(self._play_video)
+        if self._ratings is not None:
+            self._ratings.reserves_key = self.video_player.reserves_rating_key
         self.hover_card = GalleryHoverCard(self.surface)
         self.slideshow = GallerySlideshow(self)
         self._widget("galleryFixtureOverlay").hide()
@@ -3488,6 +3491,7 @@ class GalleryPage(QObject):
         request = self._request(item)
         clip = clip_summary(request)
         if image_changed:
+            self._rateable_clip = None
             # A poster alone does not establish that its clip is available. A clip that will autoplay keeps the
             # stopped video panel on screen, so the video widget does not blink between two clips.
             will_autoplay = bool(
@@ -3650,7 +3654,10 @@ class GalleryPage(QObject):
 
     def _sync_ratings(self, item: GalleryItem, clip: tuple[str, str] | None) -> None:
         if self._ratings is not None:
-            eligible = not (clip or item.issue or self._snapshot_at)
+            eligible = not (item.issue or self._snapshot_at)
+            if clip is not None:
+                self._ratings.select(item.identity if eligible and self._rateable_clip == item.identity else None)
+                return
             ready = not self._image_pending and not self.surface_painter.pixmap.isNull()
             self._ratings.select(item.identity if eligible and (ready or self._image_pending) else None, ready=ready)
 
@@ -3681,6 +3688,10 @@ class GalleryPage(QObject):
         if self.runner.closed or generation != self._detail_generation or identity != self.selected_id:
             return
         available = error is None and bool(path)
+        self._rateable_clip = identity if available else None
+        item = self._selected()
+        if item is not None:
+            self._sync_ratings(item, clip_summary(self._request(item)))
         self.external_button.setEnabled(available)
         self.copy_button.setEnabled(available)
         if not available:
@@ -3740,7 +3751,8 @@ class GalleryPage(QObject):
                 return
             if not self.surface_painter.placeholder:
                 self.surface_painter.placeholder = "Image unavailable"
-            if self._ratings is not None:
+            item = self._selected()
+            if self._ratings is not None and (item is None or clip_summary(self._request(item)) is None):
                 self._ratings.select(None)
             self.surface.setToolTip(f"Image is corrupt or unreadable: {issue}")
             self.external_button.setEnabled(False)
@@ -4797,10 +4809,13 @@ class GalleryPage(QObject):
             # The strip above a clip is reserved for them, so show them with it; they hide again when it ends.
             self.slideshow._reveal_controls()
         if active:
+            inset_widgets = (
+                [*overlays, self._ratings.form] if self._ratings is not None and not self.slideshow.active else overlays
+            )
             origin = self.surface.mapToGlobal(QPoint(0, 0)).y()
             tops = [
                 label.mapToGlobal(QPoint(0, 0)).y() - origin
-                for label in overlays
+                for label in inset_widgets
                 if label.isVisibleTo(self.surface.window())
             ]
             if tops:
@@ -4886,6 +4901,7 @@ class GalleryPage(QObject):
         self.video_player.show_for_video(False)
         self._image_pending = False
         self._presented_item = None
+        self._rateable_clip = None
         self.hover_card.set_item(None)
         self._image_generation += 1
         self._detail_generation += 1

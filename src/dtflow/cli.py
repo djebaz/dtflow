@@ -226,7 +226,9 @@ def add_gallery_commands(commands) -> None:
     """Saved-output queries and explicit rating maintenance."""
     gallery = commands.add_parser("gallery", help="Browse saved outputs and maintain ratings offline; never generates.")
     actions = gallery.add_subparsers(dest="gallery_command", required=True)
-    clear = actions.add_parser("clear-ratings", help="Permanently clear all image ratings after confirmation.")
+    clear = actions.add_parser(
+        "clear-ratings", help="Permanently clear all image and video ratings after confirmation."
+    )
     clear.add_argument("-d", "--state", type=Path, default=Path(".dtflow"))
     for name in ("list", "show"):
         child = actions.add_parser(
@@ -263,7 +265,8 @@ async def run_gallery(args: argparse.Namespace) -> int:
         state = args.state.resolve()
         print(
             f"Permanently delete all fidelity, quality and legacy adherence ratings in {state / 'attempts.sqlite3'}? "
-            "Images and generation metadata will be kept. Close DTFlow before continuing. [y/N] ",
+            "This includes image and video ratings. Media and generation metadata will be kept. "
+            "Close DTFlow before continuing. [y/N] ",
             file=sys.stderr,
             end="",
             flush=True,

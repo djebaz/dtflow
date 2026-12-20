@@ -1,4 +1,4 @@
-"""Shared controls for rating the saved image currently being reviewed."""
+"""Shared controls for rating the saved image or clip currently being reviewed."""
 
 import asyncio
 import logging
@@ -119,7 +119,7 @@ class ImageRatings(QObject):
         # The visible rating panel owns shortcuts throughout the active review workspace.
         # Focus can sit on remounted Gallery chrome, a scroll viewport, or the window.
         panel = next((panel for panel in self._panels if panel.accepts_shortcuts()), None)
-        if panel is None:
+        if panel is None or (panel.reserves_key is not None and panel.reserves_key(event)):
             return False
         if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
             panel.press_key(key)
@@ -138,6 +138,7 @@ class RatingPanel(QObject):
     def __init__(self, owner, form):
         super().__init__(form)
         self.owner, self.form = owner, form
+        self.reserves_key = None
         self._identity = None
         self._selection = 0
         self._values: tuple[int | None, int | None] | None = None
@@ -266,7 +267,7 @@ class RatingPanel(QObject):
                 if error is None:
                     self.saved.emit(identity)
             if error is not None:
-                log.warning("Image rating save failed (%s).", type(error).__name__)
+                log.warning("Output rating save failed (%s).", type(error).__name__)
                 InlineNotice.warning(
                     self.form, "Rating not saved", "The change could not be confirmed. Please try again."
                 )

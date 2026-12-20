@@ -1,5 +1,9 @@
 # Current development status
 
+## In review: manual video ratings (#710; 2026-12-20)
+
+Saved clips use the existing Fidelity and Quality controls and share their Gallery output identity with the poster. Generate, Detail and F6 Rate accept clips, and Gallery filters include them without mixing video scores into still-image Analysis. See the [rating guide](guides/desktop.md#rate-a-saved-image-or-video); runtime acceptance uses saved clips and does not require generation.
+
 ## In preparation: 6.6.2 (2026-12-20)
 
 [6.6.2 release notes](releases/v6.6.2.md) consolidate the merged video catalogue, LoRA browsing and metadata, Gallery framing, seed, dropdown and Logs changes through main commit `12aa0c7ca`. Version preparation does not establish a published release or acceptance of a Windows executable.

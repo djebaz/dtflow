@@ -134,9 +134,7 @@ class GenerationGrid(QAbstractScrollArea):
     def apply(self, items: list[GridItem]) -> None:
         """The durable view of the batch: statuses and saved outputs, in queue order."""
         self._items = items
-        if self.rating_identity and not any(
-            item.identity == self.rating_identity and item.saved and not item.video for item in items
-        ):
+        if self.rating_identity and not any(item.identity == self.rating_identity and item.saved for item in items):
             self._select_rating(None)
         self._layout()
         self.viewport().update()
@@ -239,7 +237,7 @@ class GenerationGrid(QAbstractScrollArea):
                     Qt.AlignmentFlag.AlignVCenter,
                     "Saved" if item.saved else "Preview",
                 )
-            if item.saved and not item.video:
+            if item.saved:
                 selected = item.identity == self.rating_identity
                 badge = self._rating_badge(rect)
                 painter.fillRect(badge, self._colors["selection" if selected else "itemSurface"])
@@ -278,11 +276,11 @@ class GenerationGrid(QAbstractScrollArea):
             ):
                 self.ratingSelectionChanged.emit()
 
-    def rating_image_ready(self) -> bool:
+    def rating_ready(self) -> bool:
         if self.rating_identity is None:
             return False
         return any(
-            item.identity == self.rating_identity and item.saved and self._picture(item) is not None
+            item.identity == self.rating_identity and item.saved and (item.video or self._picture(item) is not None)
             for item in self._items
         )
 
@@ -336,7 +334,7 @@ class GenerationGrid(QAbstractScrollArea):
         if index is None or not self._items[index].saved:
             return None
         item = self._items[index]
-        return item.identity, not item.video and self._rating_badge(self._rect(index)).contains(point)
+        return item.identity, self._rating_badge(self._rect(index)).contains(point)
 
     def mousePressEvent(self, event) -> None:
         self._press = (
@@ -365,7 +363,7 @@ class GenerationGrid(QAbstractScrollArea):
         key = event.key()
         if event.modifiers() == Qt.KeyboardModifier.NoModifier:
             if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-                candidates = [i for i, item in enumerate(self._items) if item.saved and not item.video]
+                candidates = [i for i, item in enumerate(self._items) if item.saved]
                 if candidates:
                     current = next(
                         (
