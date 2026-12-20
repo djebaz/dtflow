@@ -1,5 +1,9 @@
 # Current development status
 
+## In review: LoRA Picker responsiveness (PR #713; 2026-12-20)
+
+Generate, Queues and Workflows display compatible LoRA rows progressively and reuse a window-scoped single-weight cache; Queue multi-weight controls have a separate cache. Both populate from the full provider catalogue without mounting incompatible rows in the current view. The owner verified Windows reuse for both modes and Apply/Cancel behavior. See the [desktop guide](guides/desktop.md#lora-picker-loading-and-reuse) and [performance diagnostics](guides/development.md#lora-picker-performance-diagnostics) for behavior and measurement details.
+
 ## In review: manual video ratings (#710; 2026-12-20)
 
 Saved clips use the existing Fidelity and Quality controls and share their Gallery output identity with the poster. Generate, Detail and F6 Rate accept clips, and Gallery filters include them without mixing video scores into still-image Analysis. See the [rating guide](guides/desktop.md#rate-a-saved-image-or-video); runtime acceptance uses saved clips and does not require generation.
