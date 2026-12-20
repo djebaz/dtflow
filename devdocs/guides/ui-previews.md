@@ -47,6 +47,8 @@ Timeout diagnostics retain individual events (`wait_timeout_events`), their tota
 
 The Preview Action no longer uses Drive secrets or offers upload-format inputs. Build/release Drive uploads and their shared legacy-named helper (`tools/ci/upload_ui_renders_to_drive.py`) remain unchanged and outside this migration.
 
+For a progressive editor, wait for the UI state the capture actually needs instead of assuming a click builds all rows synchronously. The Generate LoRA Picker previews wait up to eight seconds for their expected fixture rows to be visible before using a slider or saving the image. A missing row fails the capture with its identifier instead of producing an empty screenshot or an unexplained lookup error.
+
 ## Local commands and migration
 
 Only run captures when the owner explicitly requests them; normal development still forbids agent tests/renders and fixture additions. Use fresh ignored output directories so old PNGs cannot masquerade as current captures.

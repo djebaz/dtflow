@@ -42,6 +42,7 @@ class InlineFeedback(QObject):
         self._armed = None
         self._outside = False
         self._editor = None
+        self._retain_editor = False
         self._suspended_editor = None
         self._suspended_shortcuts = (False, False)
         self._editor_focus = None
@@ -173,10 +174,14 @@ class InlineFeedback(QObject):
             button.style().polish(button)
             if callback:
                 callback()
-        if self._editor is not None:
-            self.form.inlineEditorLayout.removeWidget(self._editor)
-            self._editor.deleteLater()
-            self._editor = None
+        editor, self._editor = self._editor, None
+        retain, self._retain_editor = self._retain_editor, False
+        if editor is not None:
+            if retain:
+                editor.hide()
+            else:
+                self.form.inlineEditorLayout.removeWidget(editor)
+                editor.deleteLater()
         self.form.inlineAcceptButton.hide()
         self.form.inlineEditorActions.hide()
         self.form.inlineDismissButton.show()
@@ -255,11 +260,24 @@ class InlineFeedback(QObject):
         if browser.height() != height:
             browser.setFixedHeight(height)
 
-    def editor(self, title, widget, accept, callback, *, primary=False, dismiss_text="Cancel", dismiss_tooltip=None):
+    def editor(
+        self,
+        title,
+        widget,
+        accept,
+        callback,
+        *,
+        primary=False,
+        dismiss_text="Cancel",
+        dismiss_tooltip=None,
+        retain=False,
+    ):
         self.show(title, "")
         self._editor = widget
+        self._retain_editor = retain
         self.escape.setEnabled(True)
-        self.form.inlineEditorLayout.addWidget(widget)
+        if self.form.inlineEditorLayout.indexOf(widget) < 0:
+            self.form.inlineEditorLayout.addWidget(widget)
         self.form.inlineDismissButton.hide()
         self.form.inlineEditorActions.show()
         dismiss = self.form.inlineEditorCancelButton

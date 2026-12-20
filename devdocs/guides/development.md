@@ -236,6 +236,32 @@ For F6 New at 1.6 s, compare these events during and after an owner-selected bur
 
 **Privacy:** gallery performance metrics exclude selected IDs; the explicitly requested `slideshow.image_ready` event includes only the saved output identity for correlation. Neither includes prompts, image/output/metadata paths, request JSON, SQLite parameters or credentials. Instrumentation does not change rendering, retry or billing behavior. A burst of `render_page` and `grid_layout` entries on unchanged polls is a useful signal of unnecessary repaints. Inspect timing patterns alongside visual smoke evidence rather than assuming every repaint is expensive.
 
+## Regenerate the LoRA Picker row form
+
+`src/dtflow/ui/forms/lora_selection_row.ui` remains the canonical Qt Designer form. The Picker instantiates the generated `src/dtflow/ui/_lora_selection_row_form.py` rather than reopening and parsing the `.ui` file for each row. This applies to Generate, Queues and Workflows. The enclosing Picker form is still loaded from Designer; this change only compiles the repeated row.
+
+After editing the row in Designer, regenerate the Python module from the repository root with the project's pinned PySide6 environment:
+
+```bash
+uv run --locked python tools/ci/qt_form_codegen.py --write
+```
+
+The script calls the locked `pyside6-uic --no-autoconnection` compiler and preserves the generated file's Ruff directives. Commit the `.ui` and regenerated module together. Make changes to the Designer form, not to the generated widget implementation.
+
+Fast and Full CI, as well as the local `uv run test` shortcut, run the script in check mode before pytest. It generates a temporary copy and fails on a diff without rewriting the checkout. Run it without `--write` for a standalone check.
+
+## LoRA Picker performance diagnostics
+
+Launch DTFlow with `-x -perf` (`-time` is not needed) and search the session log for `ui.lora_picker_`. The shared Picker emits these measurements under `dtflow.ui.lora_selection_editor` for Generate, Queues and Workflows:
+
+- `ui.lora_picker_open`: elapsed time to first viewport paint. It includes named phases and row-form construction time; Generate also records the preparation it does before calling the shared editor.
+- `ui.lora_picker_visible_ready`: the compatible rows for this opening are ready. This is separate from the first paint, which may show only the selected rows or an early batch.
+- `ui.lora_picker_pool_ready`: the full set of queued rows for that cache is ready, including catalogue rows outside the current offer. Closing early pauses preparation and may leave this event absent for that opening.
+
+Use `surface` and `weight_mode` to distinguish call sites and single- and multi-weight caches. `cache_hit` means the editor was reused, not that every compatible row was already built. `reused_rows` counts compatible rows present at reopening. Read `rows_built` at each event separately: background preparation can add to this count after the compatible list is ready. `cached_rows` includes rows outside the current offer. The measurements contain counts, timings and fixed labels, not LoRA names, prompts or credentials.
+
+For a Windows check, compare a first open with a close/reopen and a switch to another view using the single-weight cache. Inspect `visible_ready` separately from `pool_ready`; neither is a substitute for a visual check of row spacing or Apply/Cancel. The [desktop guide](desktop.md#lora-picker-loading-and-reuse) describes the user-facing behavior.
+
 ## Native Windows Images performance matrix (experimental PR #104)
 
 **PR #105 reader migration:** the tools now consume the shared JSONL reader; historical text/gallery CSV is not supported or converted. The current Grid contract at the top of this guide supersedes the chronological interim journey notes below. Native benchmark acceptance remains #107.

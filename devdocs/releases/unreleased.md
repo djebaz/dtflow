@@ -10,6 +10,8 @@ Changes through the 6.6.2 release candidate are consolidated in [DTFlow 6.6.2](v
 
 ## Changed
 
+- Speed up the LoRA Picker in Generate, Queues and Workflows: selected LoRAs are available to edit first, and reopening or switching model families reuses rows already prepared (PR #713).
+
 ## Fixed
 
 ## Upgrade and compatibility

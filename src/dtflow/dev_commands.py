@@ -48,4 +48,7 @@ def test() -> int:
         command.extend(["--durations=0", "--durations-min=0", *targets])
     env = dict(os.environ)
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    guard = subprocess.run([sys.executable, "tools/ci/qt_form_codegen.py"], cwd=root, env=env, check=False)
+    if guard.returncode:
+        return guard.returncode
     return subprocess.run(command, cwd=root, env=env).returncode

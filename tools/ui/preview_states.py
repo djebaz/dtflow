@@ -1427,17 +1427,38 @@ def render_generate_configuration_states(shell, out):
         clear()
         page.modelCombo.setCurrentText("offline-checkpoint.ckpt")
 
+        def wait_for_picker_rows(*identifiers):
+            editor = shell.inline._editor
+            rows = {}
+            expected = set(identifiers)
+
+            def rows_ready():
+                if editor is None or shell.inline._editor is not editor or not editor.isVisible():
+                    return False
+                rows.clear()
+                rows.update(
+                    (row.property("identifier"), row)
+                    for row in editor.findChildren(QWidget, "loraSelectionRow")
+                    if row.isVisible()
+                )
+                return expected <= rows.keys()
+
+            timeout = 8
+            if not wait_for(rows_ready, timeout=timeout):
+                missing = ", ".join(sorted(expected - rows.keys()))
+                raise TimeoutError(f"Generate LoRA picker preview: rows not visible after {timeout}s: {missing}")
+            return rows
+
         lora = controller.lora
         with patch.object(lora, "_candidates", [("offline-style.ckpt", 0.8), ("offline-detail.ckpt", None)]):
             page.addLoraButton.click()
-            editor = shell.inline._editor
-            rows = {r.property("identifier"): r for r in editor.findChildren(QWidget, "loraSelectionRow")}
+            rows = wait_for_picker_rows("offline-style.ckpt", "offline-detail.ckpt")
             rows["offline-style.ckpt"].findChild(QSlider, "loraSelectionSlider").setValue(16)  # 0.8; checks it too
             snap("generate-24-lora-selection-editor")
             clear()
         with patch.object(lora, "_candidates", [("offline-style.ckpt", 4.2)]):
             page.addLoraButton.click()
-            editor = shell.inline._editor
+            wait_for_picker_rows("offline-style.ckpt")
             snap("generate-25-lora-selection-single")
             clear()
         with patch.object(lora_ui, "edit_lora_selection", side_effect=reject_selection):

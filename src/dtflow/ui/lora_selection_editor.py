@@ -1,18 +1,26 @@
 """Edit the whole Generate LoRA selection in one inline editor: check, uncheck and weigh each LoRA."""
 
 import logging
+from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from datetime import datetime
+from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic_ns, thread_time_ns
 
-from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, Qt
+from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QLabel, QPushButton, QSlider, QWidget
+from PySide6.QtWidgets import QLabel, QLayout, QPushButton, QSlider, QWidget
+from shiboken6 import isValid
 
 from dtflow.core.models import LoRASelection
+from dtflow.diagnostics import measurement
+from dtflow.logging_setup import perf_enabled
 from dtflow.persistence.settings import SettingsError, load_lora_picker_sort, save_lora_picker_sort
 from dtflow.services.lora_naming import display_label
+from dtflow.ui._lora_selection_row_form import Ui_LoraSelectionRow
+from dtflow.ui.gallery_loading import _SpinningRing
 from dtflow.ui.inline_feedback import feedback
 from dtflow.ui.lora_hints import LoRAHover
 
@@ -38,7 +46,62 @@ WEIGHT_STEPS = 20  # slider ticks per 1.0 of weight: 0.05 per tick, per arrow ke
 DEFAULT_WEIGHT = 1.0
 CHIP_HEIGHT = 24
 MIN_LIST_HEIGHT = 220
+ROW_BATCH_SIZE = 20
 LIST_HEIGHT_SHARE = 0.55  # the list may take up to this share of the window height before it scrolls
+
+
+class PickerOpenTiming:
+    """One bounded breakdown per picker opening, only in performance mode."""
+
+    def __init__(self) -> None:
+        self.started_ns = self.previous_ns = monotonic_ns()
+        self.cpu_started_ns = thread_time_ns()
+        self.phases: dict[str, float] = {}
+        self.row_form_ns = 0
+        self.rows_built = 0
+        self.cache_hit = False
+        self.reused_rows = 0
+        self.surface = "other"
+        self.weight_mode = "single"
+
+    def context(self) -> dict[str, str | int]:
+        return {"surface": self.surface, "weight_mode": self.weight_mode, "reused_rows": self.reused_rows}
+
+    def mark(self, phase: str) -> None:
+        now = monotonic_ns()
+        self.phases[phase] = (now - self.previous_ns) / 1_000_000
+        self.previous_ns = now
+
+
+class _PickerFirstPaint(QObject):
+    def __init__(self, viewport: QWidget, timing: PickerOpenTiming, rows: int, cached_rows: int) -> None:
+        super().__init__(viewport)
+        self.timing = timing
+        self.rows = rows
+        self.cached_rows = cached_rows
+        viewport.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.Paint:
+            now = monotonic_ns()
+            timing = self.timing
+            watched.removeEventFilter(self)
+            measurement(
+                log,
+                "ui.lora_picker_open",
+                **timing.context(),
+                rows=self.rows,
+                cached_rows=self.cached_rows,
+                cache_hit=timing.cache_hit,
+                rows_built=timing.rows_built,
+                elapsed_ms=(now - timing.started_ns) / 1_000_000,
+                cpu_ms=(thread_time_ns() - timing.cpu_started_ns) / 1_000_000,
+                phases_ms=timing.phases,
+                row_form_ms=timing.row_form_ns / 1_000_000,
+                to_viewport_paint_ms=(now - timing.previous_ns) / 1_000_000,
+            )
+            self.deleteLater()
+        return False
 
 
 def _load(name: str, parent: QWidget | None) -> QWidget:
@@ -55,6 +118,14 @@ def _load(name: str, parent: QWidget | None) -> QWidget:
 
 
 _display_label = display_label  # one shared format for every LoRA picker and summary
+
+
+class _LoraSelectionRow(QWidget, Ui_LoraSelectionRow):
+    """Instantiate the compiled Designer form without parsing XML per LoRA."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setupUi(self)
 
 
 class _ToggleRow(QObject):
@@ -193,6 +264,17 @@ def format_weight(weight: float) -> str:
     return text if "." in text or "e" in text else text + ".0"
 
 
+@dataclass
+class LoraSelectionCache:
+    """Retain picker widgets independently of the selection applied by the caller."""
+
+    editor: QWidget | None = None
+    reopen: Callable | None = None
+    apply_marks: Callable[[dict[str, str]], None] | None = None
+    marks_token: object | None = None
+    catalogue: set[str] = field(default_factory=set)
+
+
 def edit_lora_selection(
     parent: QWidget,
     *,
@@ -208,6 +290,9 @@ def edit_lora_selection(
     hint: str | None = None,
     notice: str | None = None,
     multi_weight: bool = False,
+    timing: PickerOpenTiming | None = None,
+    catalogue_names: set[str] | None = None,
+    cache_scope: str | None = None,
 ) -> Callable[[dict[str, str]], None]:
     """Show every offered LoRA with a checkbox and a 0.0–3.0 weight slider; Apply replaces the selection once.
 
@@ -218,29 +303,98 @@ def edit_lora_selection(
     With ``multi_weight`` each row also has a **+** that collects the slider's weight as a chip (click a chip to drop
     it; clicking or releasing a drag anywhere on the slider does the same); a checked LoRA then yields one pair per collected weight, or one at the slider's weight when none were added.
     """
-    editor = _load("lora_selection_editor.ui", None)
-    wheel_step = _WheelStep(editor)
-    if hint:
-        editor.loraSelectionHint.setText(hint)
-    if notice:  # why the list may show LoRAs of other families (family unknown), never silent
-        editor.loraSelectionHint.setText(f"{editor.loraSelectionHint.text()}\n{notice}")
-    rows_layout = editor.loraSelectionRowsLayout
-    empty = editor.loraSelectionEmpty
+    if timing is None and perf_enabled():
+        timing = PickerOpenTiming()
+    if timing is not None:
+        surface = cache_scope or "other"
+        timing.surface = surface if surface in ("generate", "queues", "workflows") else "other"
+        timing.weight_mode = "multi" if multi_weight else "single"
+
     suggestions = suggestions or {}
     families = families or {}
     marks = marks or {}  # DT+ storage hint per LoRA; display only, never filters or blocks
-    names = list(dict.fromkeys([*candidates, *(item.identifier for item in selected)]))
-    taken = [_display_label(name) for name in names]
+    added_dates = added_dates or {}
+    candidate_order = tuple(dict.fromkeys(name for name in candidates if name))
+    window = parent.window()
+    cache = None
+    marks_token = object()
+    if cache_scope is not None:
+        # Share widgets across callers, but keep the two incompatible row shapes separate.
+        caches = getattr(window, "_lora_selection_caches", None)
+        if caches is None:
+            caches = window._lora_selection_caches = {}
+        cache = caches.setdefault(multi_weight, LoraSelectionCache())
+        if catalogue_names is not None:
+            # Replace only from the full provider catalogue, never from a filtered offer.
+            cache.catalogue = set(catalogue_names)
+        else:
+            cache.catalogue.update(candidate_order)
+        cache.marks_token = marks_token
+
+    def deliver_marks(new_marks: dict[str, str]) -> None:
+        # A late Generate response must not change a Picker now used by another surface.
+        if cache is not None and cache.marks_token is marks_token and cache.apply_marks is not None:
+            cache.apply_marks(new_marks)
+
+    if cache is not None and cache.editor is not None and isValid(cache.editor):
+        cache.reopen(
+            title,
+            hint,
+            selected,
+            candidate_order,
+            suggestions,
+            families,
+            marks,
+            added_dates,
+            notice,
+            sort_state,
+            cache.catalogue,
+            callback,
+            timing,
+        )
+        return deliver_marks
+
+    if timing is not None:
+        timing.mark("editor_inputs")
+    editor = _load("lora_selection_editor.ui", None)
+    if timing is not None:
+        timing.mark("editor_form")
+    wheel_step = _WheelStep(editor)
+    default_hint = editor.loraSelectionHint.text()
+    base_hint = hint or default_hint
+
+    def update_hint(current_notice: str | None) -> None:
+        text = f"{base_hint}\n{current_notice}" if current_notice else base_hint
+        if editor.loraSelectionHint.text() != text:
+            editor.loraSelectionHint.setText(text)
+
+    update_hint(notice)
+    rows_layout = editor.loraSelectionRowsLayout
+    if cache is not None:
+        # Expose the rows' minimum height to the scroll area as each block arrives.
+        rows_layout.setVerticalSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        # Keep spare height below the rows and keep the viewport width stable
+        # when the first batch that needs a scrollbar arrives.
+        rows_layout.setStretch(rows_layout.count() - 1, 1)
+        editor.loraSelectionScroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    empty = editor.loraSelectionEmpty
+    active_names = set(candidate_order) | {item.identifier for item in selected}
+    label_counts = Counter(_display_label(name) for name in active_names)
 
     def shown(name: str) -> str:
         """The row's name: ShortName[Tag], with the filename added where two files would read the same."""
         label = _display_label(name)
-        return f"{label} ({name})" if taken.count(label) > 1 else label
+        return f"{label} ({name})" if label_counts[label] > 1 else label
 
     weights: dict[str, float] = {}
     extra: dict[str, list[float]] = {}  # multi_weight: the weights collected per LoRA
+    refresh_chips: dict[str, Callable[[], None]] = {}
     rows: dict[str, QWidget] = {}
-    dates = {name: _date_value(value) for name, value in (added_dates or {}).items()}
+    row_families: dict[str, str] = {}
+    single_row_height = None
+    pending: deque[str] = deque()
+    visible_pending: set[str] = set()
+    dates = {name: _date_value(value) for name, value in added_dates.items()}
     sort = editor.loraSelectionSort
     for index, (label, mode, description) in enumerate(SORT_CHOICES):
         sort.addItem(label, mode)
@@ -252,26 +406,58 @@ def edit_lora_selection(
         except SettingsError:
             log.warning("LoRA picker sort preference could not be read.")
 
-    def reorder_rows() -> None:
-        """Sort each selection group independently without changing candidate or execution order."""
+    if timing is not None:
+        timing.mark("setup_and_sort_preference")
+
+    def sorted_names(names) -> list[str]:
         mode = sort.currentData()
         ordered = sorted(
-            rows.items(),
-            key=lambda item: (_display_label(item[0]).casefold(), item[0].casefold(), item[0]),
+            names,
+            key=lambda name: (_display_label(name).casefold(), name.casefold(), name),
             reverse=mode == "name_desc",
         )
         if mode in ("date_desc", "date_asc"):
 
-            def date_key(item):
-                value = dates.get(item[0])
+            def date_key(name):
+                value = dates.get(name)
                 if value is None:
                     return True, 0.0
                 return False, -value if mode == "date_desc" else value
 
             ordered.sort(key=date_key)
-        ordered.sort(key=lambda item: not item[1].loraSelectionCheck.isChecked())
-        for index, (_identifier, row) in enumerate(ordered):
-            rows_layout.insertWidget(index, row)
+        return ordered
+
+    row_rank: dict[str, int] = {}
+
+    def refresh_row_ranks() -> list[str]:
+        ordered = sorted_names(active_names)
+        row_rank.clear()
+        row_rank.update((name, index) for index, name in enumerate(ordered))
+        return ordered
+
+    def insert_unchecked_row(name: str, row: QWidget) -> None:
+        # The last two layout entries are the empty-state label and the trailing spacer.
+        # All existing rows are already ordered: checked first, then by the current rank.
+        left, right = 0, rows_layout.count() - 2
+        rank = row_rank[name]
+        while left < right:
+            index = (left + right) // 2
+            existing = rows_layout.itemAt(index).widget()
+            if existing.property("checkedSelection") or row_rank[existing.property("identifier")] < rank:
+                left = index + 1
+            else:
+                right = index
+        rows_layout.insertWidget(left, row)
+
+    def reorder_rows() -> None:
+        """Reconcile mounted rows on sort, selection or offer changes."""
+        ordered = sorted_names(active_names & rows.keys())
+        ordered.sort(key=lambda name: not rows[name].loraSelectionCheck.isChecked())
+        for index, name in enumerate(ordered):
+            row = rows[name]
+            item = rows_layout.itemAt(index)
+            if item is None or item.widget() is not row:
+                rows_layout.insertWidget(index, row)
 
     def sort_changed(index: int) -> None:
         if index < 0:
@@ -279,6 +465,12 @@ def edit_lora_selection(
         sort.setToolTip(SORT_CHOICES[index][2])
         sort.setAccessibleDescription(SORT_CHOICES[index][2])
         reorder_rows()
+        if pending:
+            later = {name for name in pending if name not in visible_pending}
+            pending.clear()
+            if visible_pending:
+                pending.extend(name for name in refresh_row_ranks() if name in visible_pending)
+            pending.extend(sorted_names(later))
         if sort_state is not None:
             try:
                 save_lora_picker_sort(sort_state, sort.currentData())
@@ -291,8 +483,8 @@ def edit_lora_selection(
         """Existing request order first; new selections follow candidate order."""
         return [
             name
-            for name in (*current_order, *(name for name in rows if name not in current))
-            if name in rows and rows[name].loraSelectionCheck.isChecked()
+            for name in dict.fromkeys((*current_order, *candidate_order, *rows))
+            if name in active_names and name in rows and rows[name].loraSelectionCheck.isChecked()
         ]
 
     def update_order_summary() -> None:
@@ -306,7 +498,7 @@ def edit_lora_selection(
         editor.loraSelectionOrderSummary.setText("\n".join(lines) if lines else "No LoRAs selected")
 
     def update_count() -> None:
-        count = sum(row.loraSelectionCheck.isChecked() for row in rows.values())
+        count = sum(rows[name].loraSelectionCheck.isChecked() for name in active_names & rows.keys())
         editor.loraSelectionCount.setText(f"{count} selected")
         update_order_summary()
         reorder_rows()
@@ -326,23 +518,58 @@ def edit_lora_selection(
             f"Use {_display_label(name)}, family {family}" + (", not on the DT+ key" if wanted else "")
         )
 
+    def update_row_family(name: str) -> None:
+        row = rows[name]
+        family = families.get(name, "Unknown")
+        family_name, status = family_status(family)
+        check = row.loraSelectionCheck
+        label = shown(name) if status is not None else f"{shown(name)} · {family_name}"
+        if check.text() != label:
+            check.setText(label)
+        if row_families.get(name) == family:
+            return
+
+        initialized = name in row_families
+        row_families[name] = family
+        pill = row.findChild(QLabel, "loraStatusPill")
+        text, state, explanation = status or ("", "", "")
+        old_state = pill.property("state")
+        pill.setText(text)
+        pill.setProperty("state", state)
+        pill.setVisible(status is not None)
+        pill.setToolTip(explanation)
+        if initialized and state != old_state:
+            pill.style().unpolish(pill)
+            pill.style().polish(pill)
+        sync_pill(name)
+
     def apply_marks(new: dict[str, str]) -> None:
         """Late storage hints (the key's stored list arrived while this editor was open)."""
         current_marks.clear()
         current_marks.update(new)
-        for name in list(rows):
+        for name in active_names:
             sync_pill(name)
 
-    def add_row(name: str, *, checked: bool, weight: float, top: bool = False) -> QWidget:
-        row = _load("lora_selection_row.ui", editor.loraSelectionRows)
+    def add_row(
+        name: str,
+        *,
+        checked: bool,
+        weight: float,
+        chips_to_load: Sequence[float] = (),
+        top: bool = False,
+        mount: bool = True,
+        opening_timing: PickerOpenTiming | None = None,
+    ) -> QWidget:
+        nonlocal single_row_height
+        form_started = monotonic_ns() if opening_timing is not None else 0
+        row = _LoraSelectionRow(editor.loraSelectionRows)
+        if opening_timing is not None:
+            opening_timing.row_form_ns += monotonic_ns() - form_started
+            opening_timing.rows_built += 1
         row.setProperty("identifier", name)
         check, slider, label = row.loraSelectionCheck, row.loraSelectionSlider, row.loraSelectionWeight
-        family = families.get(name, "Unknown")
-        family_name, status = family_status(family)
-        check.setText(shown(name) if status is not None else f"{shown(name)} · {family_name}")  # the pill says the rest
-        text, state, explanation = status or ("", "", "")
         for slot, (pill_text, pill_state, width) in enumerate(
-            ((text, state, STATUS_PILL_WIDTH), ("not on key", "warning", KEY_PILL_WIDTH))
+            (("", "", STATUS_PILL_WIDTH), ("not on key", "warning", KEY_PILL_WIDTH))
         ):
             pill = QLabel(pill_text, row)
             pill.setObjectName("loraStatusPill" if slot == 0 else "loraKeyPill")
@@ -352,17 +579,15 @@ def edit_lora_selection(
             policy = pill.sizePolicy()
             policy.setRetainSizeWhenHidden(True)
             pill.setSizePolicy(policy)
-            pill.setVisible(slot == 0 and status is not None)
-            if slot == 0:
-                pill.setToolTip(explanation)  # its own tooltip wins over the row's metadata card
+            pill.hide()
             row.loraSelectionRowLayout.insertWidget(1 + slot, pill)
         check.setChecked(checked)
         rows[name] = row
-        sync_pill(name)
-        suggestion = suggestions.get(name)
+        update_row_family(name)
 
-        def lead(name=name, family=family, suggestion=suggestion) -> str:
-            text = f"{name}\nFamily: {family_status(family)[0]}"
+        def lead() -> str:
+            suggestion = suggestions.get(name)
+            text = f"{name}\nFamily: {family_status(families.get(name, 'Unknown'))[0]}"
             if current_marks.get(name) == NOT_ON_KEY:
                 text += (
                     "\nNot on the selected DT+ key. It is restored automatically at generation and may use key storage."
@@ -391,7 +616,7 @@ def edit_lora_selection(
         slider.installEventFilter(wheel_step)
         row.installEventFilter(_ToggleRow(row))
         if multi_weight:
-            extra[name] = list(collected[name]) if len(collected.get(name, ())) > 1 else []
+            extra[name] = list(chips_to_load) if len(chips_to_load) > 1 else []
             row.loraSelectionAddWeightButton.setVisible(True)
             row.loraSelectionAddWeightButton.setAccessibleName(f"Add weight for {_display_label(name)}")
 
@@ -430,6 +655,7 @@ def edit_lora_selection(
 
             row.loraSelectionAddWeightButton.clicked.connect(add_weight)
             slider.installEventFilter(_ClickToAdd(row, add_weight))
+            refresh_chips[name] = render_chips
             render_chips()  # several loaded weights start as chips
 
         def toggle_row(checked: bool) -> None:
@@ -439,32 +665,50 @@ def edit_lora_selection(
             update_count()
 
         row.setProperty("checkedSelection", checked)
+        if cache is not None and not multi_weight:
+            # Multi-weight rows must grow when chips are added.
+            if single_row_height is None:
+                row.ensurePolished()
+                single_row_height = max(row.sizeHint().height(), row.minimumSizeHint().height())
+            row.setFixedHeight(single_row_height)
         check.toggled.connect(toggle_row)
-        # Rows sit before the "no matches" label and the trailing spacer.
-        rows_layout.insertWidget(0 if top else len(rows), row)
-        rows[name] = row
+        if mount and name in active_names:
+            # Rows sit before the "no matches" label and the trailing spacer.
+            rows_layout.insertWidget(0 if top else rows_layout.indexOf(empty), row)
+        else:
+            row.hide()
         return row
 
-    # A loaded request may repeat an identifier; the last weight wins, as when the selection is applied.
-    current = {item.identifier: item.weight for item in selected}
-    collected: dict[str, list[float]] = {}  # every loaded weight per LoRA, repeats kept (a Pair repeats weights)
-    for item in selected:
-        collected.setdefault(item.identifier, []).append(item.weight)
-    for name, weight in current.items():
-        add_row(name, checked=True, weight=weight)
-    for name in dict.fromkeys(candidates):
-        if name and name not in current:
-            add_row(name, checked=False, weight=DEFAULT_WEIGHT)
+    def group_weights(selection: Sequence[LoRASelection]) -> dict[str, list[float]]:
+        collected: dict[str, list[float]] = {}
+        for item in selection:
+            collected.setdefault(item.identifier, []).append(item.weight)
+        return collected
+
+    # Keep repeated weights in request order; the slider starts on the last one.
+    current = group_weights(selected)
+    for name in sorted_names(current):
+        add_row(name, checked=True, weight=current[name][-1], chips_to_load=current[name], opening_timing=timing)
+    if cache is None:
+        for name in candidate_order:
+            if name not in current:
+                add_row(name, checked=False, weight=DEFAULT_WEIGHT, opening_timing=timing)
+
+    def matches(name: str, needle: str) -> bool:
+        return not needle or needle in name.casefold() or needle in families.get(name, "Unknown").casefold()
+
+    shown_rows = 0
 
     def filter_rows(query: str = "") -> None:
+        nonlocal shown_rows
         needle = query.casefold().strip()
-        shown = 0
-        for name, row in rows.items():
-            visible = not needle or needle in name.casefold() or needle in families.get(name, "Unknown").casefold()
-            row.setVisible(visible)
-            shown += visible
-        empty.setText("No LoRA matches this search." if rows else "No LoRAs offered for this checkpoint.")
-        empty.setVisible(not shown)
+        shown_rows = 0
+        for name in active_names & rows.keys():
+            visible = matches(name, needle)
+            rows[name].setVisible(visible)
+            shown_rows += visible
+        empty.setText("No LoRA matches this search." if active_names else "No LoRAs offered for this checkpoint.")
+        empty.setVisible(not shown_rows and not visible_pending)
 
     def add_custom() -> None:
         field = editor.loraSelectionCustomIdentifier
@@ -472,13 +716,24 @@ def edit_lora_selection(
         if not name:
             field.setFocus()
             return
+        if name not in active_names:
+            active_names.add(name)
+            if visible_pending:
+                refresh_row_ranks()
+            label_counts[_display_label(name)] += 1
+            if name in rows:  # Manual re-adds must not inherit hidden draft weights.
+                drop_row(name)
         row = rows.get(name) or add_row(name, checked=True, weight=DEFAULT_WEIGHT, top=True)
+        visible_pending.discard(name)
         row.loraSelectionCheck.setChecked(True)
         field.clear()
         editor.loraSelectionSearch.clear()
         filter_rows()
         update_count()
         editor.loraSelectionScroll.ensureWidgetVisible(row)
+
+    if timing is not None:
+        timing.mark("build_rows")
 
     panel = feedback(parent)
 
@@ -505,12 +760,272 @@ def edit_lora_selection(
         shortcut = QShortcut(QKeySequence(key), editor)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(enter)
+    spinner = _SpinningRing(editor.loraSelectionLoading, size=20) if cache is not None else None
+    if spinner is not None:
+        editor.loraSelectionLoadingLayout.insertWidget(0, spinner)
+    builder = QTimer(editor)
+    builder.setSingleShot(True)
+    build_timing = None
+    visible_logged = False
+
+    def show_loading(loading: bool) -> None:
+        editor.loraSelectionLoading.setVisible(loading)
+        if spinner is not None:
+            if loading:
+                spinner.timer.start()
+            else:
+                spinner.timer.stop()
+
+    def set_pending(known_names: set[str], opening_timing: PickerOpenTiming | None) -> None:
+        nonlocal build_timing, visible_logged
+        builder.stop()
+        build_timing = opening_timing
+        visible_pending.clear()
+        visible_pending.update(active_names - rows.keys())
+        pending.clear()
+        if visible_pending:
+            pending.extend(name for name in refresh_row_ranks() if name in visible_pending)
+        pending.extend(sorted_names(known_names - active_names - rows.keys()))
+        visible_logged = not visible_pending
+        show_loading(bool(visible_pending))
+
+    def log_visible_ready() -> None:
+        if build_timing is not None:
+            measurement(
+                log,
+                "ui.lora_picker_visible_ready",
+                **build_timing.context(),
+                elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
+                rows=len(active_names),
+                rows_built=build_timing.rows_built,
+            )
+
+    def log_pool_ready() -> None:
+        nonlocal build_timing
+        if build_timing is not None:
+            measurement(
+                log,
+                "ui.lora_picker_pool_ready",
+                **build_timing.context(),
+                elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
+                cached_rows=len(rows),
+                rows_built=build_timing.rows_built,
+            )
+            build_timing = None
+
+    def build_slice() -> None:
+        nonlocal visible_logged, build_timing, shown_rows
+        if not editor.isVisible():
+            show_loading(False)
+            build_timing = None
+            return
+        batch: list[tuple[str, QWidget]] = []
+        visible_batch = bool(visible_pending)
+        for _ in range(ROW_BATCH_SIZE):
+            if not pending or (visible_batch and not visible_pending):
+                break
+            name = pending.popleft()
+            if name not in rows:
+                row = add_row(name, checked=False, weight=DEFAULT_WEIGHT, mount=False, opening_timing=build_timing)
+                if name in active_names:
+                    batch.append((name, row))
+            visible_pending.discard(name)
+
+        visible_ready = not visible_pending and not visible_logged
+        if batch or visible_ready:
+            host = editor.loraSelectionRows
+            scroll_bar = editor.loraSelectionScroll.verticalScrollBar()
+            position = scroll_bar.value()
+            updates = host.updatesEnabled()
+            host.setUpdatesEnabled(False)
+            try:
+                needle = editor.loraSelectionSearch.text().casefold().strip()
+                for name, row in batch:
+                    insert_unchecked_row(name, row)
+                    visible = matches(name, needle)
+                    row.setVisible(visible)
+                    shown_rows += visible
+                if visible_ready:
+                    visible_logged = True
+                    show_loading(False)
+                    empty.setVisible(not shown_rows)
+                rows_layout.activate()
+                scroll_bar.setValue(position)
+            finally:
+                host.setUpdatesEnabled(updates)
+
+        if visible_ready:
+            log_visible_ready()
+        if pending:
+            builder.start(0)
+        else:
+            log_pool_ready()
+
+    builder.timeout.connect(build_slice)
+    if cache is not None:
+        set_pending(cache.catalogue, timing)
     filter_rows()
     update_count()
-    window = parent.window()
-    content = editor.loraSelectionRows.sizeHint().height() + 2 * editor.loraSelectionScroll.frameWidth()
-    limit = max(MIN_LIST_HEIGHT, int(window.height() * LIST_HEIGHT_SHARE))
-    editor.loraSelectionScroll.setMinimumHeight(min(content, limit))
-    panel.editor(title, editor, "Apply", accept, primary=True)
-    editor.loraSelectionSearch.setFocus()
+
+    def show_picker(opening_timing: PickerOpenTiming | None) -> None:
+        scroll = editor.loraSelectionScroll
+        content = editor.loraSelectionRows.sizeHint().height() + 2 * scroll.frameWidth()
+        limit = max(MIN_LIST_HEIGHT, int(window.height() * LIST_HEIGHT_SHARE))
+        scroll.setMinimumHeight(limit if visible_pending else min(content, limit))
+        if opening_timing is not None:
+            opening_timing.mark("filter_sort_and_layout")
+        if cache is None:
+            panel.editor(title, editor, "Apply", accept, primary=True)
+        else:
+            panel.editor(title, editor, "Apply", accept, primary=True, retain=True)
+            scroll.verticalScrollBar().setValue(0)
+        editor.loraSelectionSearch.setFocus()
+        if opening_timing is not None:
+            opening_timing.mark("mount_and_focus")
+            viewport = scroll.viewport()
+            previous = getattr(editor, "_picker_first_paint", None)
+            if previous is not None and isValid(previous):
+                viewport.removeEventFilter(previous)
+                previous.deleteLater()
+            editor._picker_first_paint = _PickerFirstPaint(viewport, opening_timing, len(active_names), len(rows))
+        if visible_logged:
+            log_visible_ready()
+        if pending:
+            builder.start(0)
+        else:
+            log_pool_ready()
+
+    def drop_row(name: str) -> None:
+        stale = rows.pop(name)
+        rows_layout.removeWidget(stale)
+        stale.hide()
+        stale.deleteLater()
+        del weights[name]
+        del row_families[name]
+        if multi_weight:
+            del extra[name]
+            del refresh_chips[name]
+
+    def reopen(
+        new_title,
+        new_hint,
+        selection,
+        new_candidates,
+        new_suggestions,
+        new_families,
+        new_marks,
+        new_dates,
+        new_notice,
+        new_sort_state,
+        known_names,
+        new_callback,
+        opening_timing,
+    ) -> None:
+        nonlocal callback, candidate_order, suggestions, families, dates, label_counts, title, base_hint, sort_state
+        callback = new_callback
+        sort_state = new_sort_state
+        title, base_hint = new_title, new_hint or default_hint
+        candidate_order = new_candidates
+        suggestions, families = new_suggestions, new_families
+        if opening_timing is not None:
+            opening_timing.cache_hit = True  # editor reused; rows_built reports partial misses
+            opening_timing.mark("cache_lookup")
+        requested = group_weights(selection)
+        current_order[:] = requested
+        ordered_names = tuple(dict.fromkeys((*requested, *candidate_order)))
+        offered = set(ordered_names)
+        if opening_timing is not None:
+            opening_timing.reused_rows = len(offered & rows.keys())
+        visibility_changed = active_names != offered
+        for name in (active_names - offered) & rows.keys():
+            row = rows[name]
+            rows_layout.removeWidget(row)
+            row.hide()
+        active_names.clear()
+        active_names.update(offered)
+        label_counts = Counter(_display_label(name) for name in offered)
+        allowed = offered | known_names
+        for name in rows.keys() - allowed:
+            drop_row(name)
+
+        new_date_values = {name: _date_value(value) for name, value in new_dates.items()}
+        reorder = visibility_changed or (
+            sort.currentData() in ("date_desc", "date_asc")
+            and any(dates.get(name) != new_date_values.get(name) for name in offered)
+        )
+        dates = new_date_values
+        update_hint(new_notice)
+        for name in sorted_names(requested):
+            if name not in rows:
+                add_row(
+                    name,
+                    checked=True,
+                    weight=requested[name][-1],
+                    chips_to_load=requested[name],
+                    opening_timing=opening_timing,
+                )
+                reorder = True
+        if opening_timing is not None:
+            opening_timing.mark("reconcile_catalogue_rows")
+
+        if sort_state is not None:
+            try:
+                index = max(0, sort.findData(load_lora_picker_sort(sort_state)))
+                if index != sort.currentIndex():
+                    with QSignalBlocker(sort):
+                        sort.setCurrentIndex(index)
+                    sort.setToolTip(SORT_CHOICES[index][2])
+                    sort.setAccessibleDescription(SORT_CHOICES[index][2])
+                    reorder = True
+            except SettingsError:
+                log.warning("LoRA picker sort preference could not be read.")
+        set_pending(known_names, opening_timing)
+        for name in ordered_names:
+            row = rows.get(name)
+            if row is None:
+                continue
+            check, slider = row.loraSelectionCheck, row.loraSelectionSlider
+            update_row_family(name)
+            checked = name in requested
+            if check.isChecked() != checked:
+                with QSignalBlocker(check):
+                    check.setChecked(checked)
+                row.setProperty("checkedSelection", checked)
+                row.style().unpolish(row)
+                row.style().polish(row)
+                reorder = True
+            applied = requested.get(name, [])
+            if multi_weight:
+                applied_chips = applied if len(applied) > 1 else []
+                if extra[name] != applied_chips:
+                    extra[name] = list(applied_chips)
+                    refresh_chips[name]()
+            weight = applied[-1] if applied else DEFAULT_WEIGHT
+            if weights[name] != weight:
+                weights[name] = weight
+                with QSignalBlocker(slider):
+                    slider.setValue(max(slider.minimum(), min(slider.maximum(), round(weight * WEIGHT_STEPS))))
+                row.loraSelectionWeight.setText(format_weight(weight))
+
+        if visibility_changed or current_marks != new_marks:
+            apply_marks(new_marks)
+        editor.loraSelectionCustomIdentifier.clear()
+        if editor.loraSelectionSearch.text():
+            editor.loraSelectionSearch.clear()  # existing signal clears the filter
+        elif visibility_changed or visible_pending:
+            filter_rows()
+        editor.loraSelectionCount.setText(f"{len(requested)} selected")
+        update_order_summary()
+        if reorder:
+            reorder_rows()
+        if opening_timing is not None:
+            opening_timing.mark("restore_cached_rows")
+        show_picker(opening_timing)
+
+    show_picker(timing)
+    if cache is not None:
+        cache.editor = editor
+        cache.reopen = reopen
+        cache.apply_marks = apply_marks
+        return deliver_marks
     return apply_marks
