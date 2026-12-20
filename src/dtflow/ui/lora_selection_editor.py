@@ -401,11 +401,11 @@ def edit_lora_selection(
         sort.setToolTip(SORT_CHOICES[index][2])
         sort.setAccessibleDescription(SORT_CHOICES[index][2])
         reorder_rows()
-        if visible_pending:
-            later = [name for name in pending if name not in visible_pending]
+        if pending:
+            later = {name for name in pending if name not in visible_pending}
             pending.clear()
             pending.extend(sorted_names(visible_pending))
-            pending.extend(later)
+            pending.extend(sorted_names(later))
         if sort_state is not None:
             try:
                 save_lora_picker_sort(sort_state, sort.currentData())
@@ -610,8 +610,8 @@ def edit_lora_selection(
     collected: dict[str, list[float]] = {}  # every loaded weight per LoRA, repeats kept (a Pair repeats weights)
     for item in selected:
         collected.setdefault(item.identifier, []).append(item.weight)
-    for name, weight in current.items():
-        add_row(name, checked=True, weight=weight, opening_timing=timing)
+    for name in sorted_names(current):
+        add_row(name, checked=True, weight=current[name], opening_timing=timing)
     if cache is None:
         for name in candidate_order:
             if name not in current:
@@ -702,7 +702,7 @@ def edit_lora_selection(
         visible_pending.update(active_names - rows.keys())
         pending.clear()
         pending.extend(sorted_names(visible_pending))
-        pending.extend(sorted((known_names or set()) - active_names - rows.keys()))
+        pending.extend(sorted_names((known_names or set()) - active_names - rows.keys()))
         visible_logged = not visible_pending
         loading = editor.loraSelectionLoading
         policy = loading.sizePolicy()
@@ -740,10 +740,11 @@ def edit_lora_selection(
                 for name, row in batch:
                     rows_layout.insertWidget(rows_layout.indexOf(empty), row)
                     row.setVisible(matches(name, needle))
+                if batch:
+                    reorder_rows()
                 if visible_ready:
                     visible_logged = True
                     show_loading(False)
-                    reorder_rows()
                     filter_rows(editor.loraSelectionSearch.text())
                 scroll_bar.setValue(position)
             finally:
@@ -852,9 +853,9 @@ def edit_lora_selection(
         )
         dates = new_date_values
         update_hint(new_notice)
-        for name, weight in requested.items():
+        for name in sorted_names(requested):
             if name not in rows:
-                add_row(name, checked=True, weight=weight, opening_timing=opening_timing)
+                add_row(name, checked=True, weight=requested[name], opening_timing=opening_timing)
                 reorder = True
         set_pending(known_names, opening_timing)
         if opening_timing is not None:
