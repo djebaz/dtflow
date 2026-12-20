@@ -88,7 +88,7 @@ WSL shared-drive original-file and removal-batch leases now use the narrow sourc
 
 `image_recycle.sqlite3` schema 2 preserves schema-1 records and adds permanent intent/outcomes without altering attempt metadata/history. Old applications reject the upgraded ledger. Environment-specific `image_removal.<environment>.json` files (schema `dtflow.image-removal`, version 1) contain only mode preferences, not consent/identities; cache cleanup and `--no-cache` do not own them. See [removal architecture](image-recycling.md) for exact eligibility, helper, uncertainty and no-replay boundaries. Source presence and lock-only probes do not establish removal runtime acceptance.
 
-## Manual image ratings
+## Manual output ratings
 
 `attempts.sqlite3` stores optional human feedback in the additive
 `output_ratings` table. Its primary key is the existing Gallery identity
@@ -97,6 +97,8 @@ the committed attempt's artifact list. `fidelity` and `quality` each hold an
 integer from 1 to 5 or NULL. A missing row means both dimensions are unrated.
 Clearing the last value removes the row. The attempt, effective request,
 artifact list, image files and metadata sidecars are independent of these writes.
+
+A saved clip uses the identity of its committed Gallery entry, which points to its poster in the artifact list. The MP4 companion and poster represent one rated clip, not two outputs. Video and still-image scores share the optional table and are distinguished by the recorded request; Gallery filters can include both, while the existing Analysis scan and counts remain still-image only.
 
 The table is created on the first rating edit. It is an optional addition to
 supported execution stores and leaves their schema version and existing migration
@@ -111,7 +113,7 @@ same runtime use SQLite's normal write serialization. Concurrent Windows and
 WSL access continues to follow the runtime's SQLite ownership limitations.
 
 Generate and Gallery Detail use one shared Designer form and a window-owned
-controller. Gallery mounts it in the bottom-right canvas overlay and moves that same form into the F6 information panel during playback. Rate mode queries the next incomplete still-image identity in the existing filtered sort after both values commit. State is read
+controller. Gallery mounts it in the bottom-right canvas overlay and moves that same form into the F6 information panel during playback. Rate mode queries the next incomplete output identity (image or clip) in the existing filtered sort after both values commit. State is read
 when a committed output is selected or its rating panel is shown again. The
 controller presents compact blue-to-purple segmented gauges with visual status indicators, full tooltips and accessible status labels. It serializes requests across both surfaces and shows pending changes
 separately for each rating. Successful writes confirm the stored values.

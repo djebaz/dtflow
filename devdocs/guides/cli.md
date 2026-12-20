@@ -108,8 +108,7 @@ For an intentional reset of test ratings, close DTFlow and run
 `-d/--state PATH` for another state directory). The command displays the target
 execution database and requires an interactive `y` confirmation; any other
 answer cancels. It permanently removes all fidelity, quality and legacy
-adherence rating records, including ratings of unavailable images, without
-changing images or generation metadata. It reports the number of rating records
+adherence rating records, including ratings of available and unavailable images and videos, without changing media or generation metadata. It reports the number of rating records
 removed as JSON. Repeating the command on an empty rating table returns zero.
 No database is created or migrated. Restart the desktop to refresh Gallery and
 Analysis.

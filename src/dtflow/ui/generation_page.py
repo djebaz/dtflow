@@ -2170,10 +2170,22 @@ class GenerationPage:
         if self._ratings is None:
             return
         if self.grid.queue_id is not None:
-            self._ratings.select(self.grid.rating_identity, ready=self.grid.rating_image_ready())
+            self._ratings.select(self.grid.rating_identity, ready=self.grid.rating_ready())
             return
         path = self._result_path()
-        identity = self._saved_output_identities.get(path) if not self._result_is_video else None
+        if self._result_is_video:
+            # The MP4 and the saved poster are two paths for the same Gallery output.
+            poster = next(iter(self._saved_output_identities), None)
+            identity = (
+                self._saved_output_identities[poster]
+                if poster is not None
+                and not (self.inpaint.active or self.controlnet.active)
+                and path in (poster, str(video_path_for(poster)))
+                else None
+            )
+            self._ratings.select(identity)
+            return
+        identity = self._saved_output_identities.get(path)
         if identity is None:
             self._rating_preview_requested = None
             self._ratings.select(None)

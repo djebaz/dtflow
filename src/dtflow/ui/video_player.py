@@ -29,6 +29,9 @@ from PySide6.QtWidgets import (
 CONTROLS_FORM = Path(__file__).parent / "forms" / "gallery_video_controls.ui"
 ICONS = Path(__file__).parents[1] / "resources" / "images" / "gallery"
 SLIDER_SCALE = 1000
+_KEYPAD_BACK = (Qt.Key.Key_4, Qt.Key.Key_Left)
+_KEYPAD_FORWARD = (Qt.Key.Key_6, Qt.Key.Key_Right)
+_KEYPAD_RESTART = (Qt.Key.Key_0, Qt.Key.Key_Insert)
 
 
 def clock(milliseconds: int) -> str:
@@ -115,6 +118,14 @@ class VideoPlayer(QObject):
     def panel_shown(self) -> bool:
         """True while the video panel is on screen, including the gap kept between two autoplaying clips."""
         return self._panel is not None or self._held
+
+    def reserves_rating_key(self, event) -> bool:
+        """Keep the live player's keypad controls ahead of overlapping rating shortcuts."""
+        return (
+            self.playing
+            and bool(event.modifiers() & Qt.KeyboardModifier.KeypadModifier)
+            and event.key() in (*_KEYPAD_BACK, *_KEYPAD_FORWARD, *_KEYPAD_RESTART)
+        )
 
     def start(self, path: str) -> None:
         """Start a local MP4 already resolved on the gallery worker.
@@ -437,15 +448,15 @@ class VideoPlayer(QObject):
         if self._panel is None:
             return False
         action = None
-        if keypad and key in (Qt.Key.Key_4, Qt.Key.Key_Left):
+        if keypad and key in _KEYPAD_BACK:
 
             def action():
                 return self.seek_delta(-10000)
-        elif keypad and key in (Qt.Key.Key_6, Qt.Key.Key_Right):
+        elif keypad and key in _KEYPAD_FORWARD:
 
             def action():
                 return self.seek_delta(10000)
-        elif keypad and key in (Qt.Key.Key_0, Qt.Key.Key_Insert):
+        elif keypad and key in _KEYPAD_RESTART:
             action = self.restart
         elif not keypad and key == Qt.Key.Key_W:
 

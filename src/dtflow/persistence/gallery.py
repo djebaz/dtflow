@@ -276,16 +276,13 @@ def _prepare_star_ratings(db: sqlite3.Connection) -> None:
 def _require_rating_output(db: sqlite3.Connection, identity: str) -> None:
     attempt, _, ordinal = identity.partition(":")
     if len(ordinal) > 10 or not ordinal.isascii() or not ordinal.isdecimal() or str(int(ordinal)) != ordinal:
-        raise ValidationError("This saved image is unavailable for rating.")
+        raise ValidationError("This saved output is unavailable for rating.")
     row = db.execute(
-        BASE
-        + """SELECT 1 FROM records WHERE attempt_id=? AND ordinal=?
-                  AND NOT (json_type(request_json, '$.num_frames') IS 'integer'
-                       AND json_type(request_json, '$.model_id') IS 'text')""",
+        BASE + "SELECT 1 FROM records WHERE attempt_id=? AND ordinal=?",
         (attempt, int(ordinal)),
     ).fetchone()
     if row is None:
-        raise ValidationError("This saved image is unavailable for rating.")
+        raise ValidationError("This saved output is unavailable for rating.")
 
 
 def _read_ratings(db: sqlite3.Connection, identity: str) -> tuple[int | None, int | None]:
@@ -297,7 +294,7 @@ def read_output_ratings(state: Path, identity: str) -> tuple[int | None, int | N
     """Read the selected output from live state, including pre-rating databases."""
     with reader(state) as db:
         if db is None:
-            raise ValidationError("This saved image is unavailable for rating.")
+            raise ValidationError("This saved output is unavailable for rating.")
         _require_rating_output(db, identity)
         if not _has_ratings(db):
             return None, None
@@ -654,7 +651,7 @@ def path_reference_count(state: Path, path: str, *, path_key: Callable[[str], st
 def next_unrated_position(
     state: Path, query: GalleryQuery, identity: str, *, include_current: bool = False
 ) -> int | None:
-    """Find the next incomplete still image in the current sort, wrapping once."""
+    """Find the next incompletely rated output in the current sort, wrapping once."""
     with reader(state) as db:
         if db is None:
             return None
@@ -665,12 +662,11 @@ def next_unrated_position(
         row = db.execute(
             BASE
             + f""", ranked AS (
-                SELECT identity, request_json, row_number() OVER (ORDER BY {order})-1 AS position
+                SELECT identity, row_number() OVER (ORDER BY {order})-1 AS position
                 FROM records WHERE {where}
             ), anchor AS (SELECT position AS current FROM ranked WHERE identity=?)
             SELECT position FROM ranked {join}
             WHERE {incomplete}
-              AND json_type(request_json, '$.num_frames') IS NOT 'integer'
               AND (? OR ranked.identity != ?)
             ORDER BY CASE WHEN position >= COALESCE((SELECT current FROM anchor), 0) + ?
                           THEN 0 ELSE 1 END, position LIMIT 1""",
@@ -686,7 +682,7 @@ def _rating_select(db: sqlite3.Connection, query: GalleryQuery, rated_only: bool
         f"rating.{name} AS {name}" if has_ratings else f"NULL AS {name}" for name in ("fidelity", "quality")
     )
     join = "LEFT JOIN output_ratings rating ON rating.identity=records.identity" if has_ratings else ""
-    # Saved still images only; video clips are not rated as images.
+    # Analysis remains still-image only, even when a clip has its own output ratings.
     still = "json_type(request_json, '$.num_frames') IS NOT 'integer'"
     where = f"{where} AND {still}"
     if rated_only:
