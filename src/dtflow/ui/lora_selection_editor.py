@@ -760,7 +760,7 @@ def edit_lora_selection(
         shortcut = QShortcut(QKeySequence(key), editor)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(enter)
-    spinner = _SpinningRing(editor.loraSelectionLoading) if cache is not None else None
+    spinner = _SpinningRing(editor.loraSelectionLoading, size=20) if cache is not None else None
     if spinner is not None:
         editor.loraSelectionLoadingLayout.insertWidget(0, spinner)
     builder = QTimer(editor)
@@ -787,10 +787,6 @@ def edit_lora_selection(
             pending.extend(name for name in refresh_row_ranks() if name in visible_pending)
         pending.extend(sorted_names(known_names - active_names - rows.keys()))
         visible_logged = not visible_pending
-        loading = editor.loraSelectionLoading
-        policy = loading.sizePolicy()
-        policy.setRetainSizeWhenHidden(bool(visible_pending))
-        loading.setSizePolicy(policy)
         show_loading(bool(visible_pending))
 
     def log_visible_ready() -> None:

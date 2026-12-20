@@ -19,13 +19,13 @@ SPIN_INTERVAL_MS = 35
 class _SpinningRing(QWidget):
     """Paint an indeterminate arc using tracked theme colors and bounded Qt timers."""
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, *, size: int = 36) -> None:
         super().__init__(parent)
         colors = load_tokens()
         self._track = QColor(colors["color.sectionBorder"])
         self._accent = QColor(colors["color.accentHover"])
         self.angle = 0
-        self.setFixedSize(36, 36)
+        self.setFixedSize(size, size)
         self.timer = QTimer(self)
         self.timer.setInterval(SPIN_INTERVAL_MS)
         self.timer.timeout.connect(self._advance)
@@ -38,6 +38,7 @@ class _SpinningRing(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(self.width() / 36, self.height() / 36)
         rect = QRectF(4.5, 4.5, 27, 27)
         pen = QPen(self._track, 3)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)

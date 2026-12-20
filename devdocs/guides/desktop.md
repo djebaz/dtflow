@@ -290,7 +290,7 @@ For a classified checkpoint, Edit LoRAs offers the active provider's available b
 
 ### LoRA Picker loading and reuse
 
-In **Generate**, **Queues** and **Workflows**, the LoRAs already applied to the current selection are available to edit first. While **Loading compatible LoRAs…** is shown, the remaining compatible rows appear in batches. The Picker then prepares the rest of the provider catalogue in the background without showing rows outside the current offer.
+In **Generate**, **Queues** and **Workflows**, the LoRAs already applied to the current selection are available to edit first. While **Loading compatible LoRAs…** is shown beside the selection count, the remaining compatible rows appear in batches. The loading indicator disappears without leaving a gap above the list. The Picker then prepares the rest of the provider catalogue in the background without showing rows outside the current offer.
 
 Pickers with one weight per LoRA share a cache within the current window. **Edit LoRA weights** in Queues has its own cache so its rows can keep their additional controls and expand for multiple weight chips. Both caches cover the full catalogue: switching checkpoint families changes the displayed rows, not which catalogue rows can be reused. Closing the Picker pauses preparation; reopening it resumes from the rows already built. **Apply** saves the current selection; **Cancel** discards your edits. The cache keeps controls, not your draft, and does not persist across app launches.
 
