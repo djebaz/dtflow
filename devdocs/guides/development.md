@@ -236,6 +236,18 @@ For F6 New at 1.6 s, compare these events during and after an owner-selected bur
 
 **Privacy:** gallery performance metrics exclude selected IDs; the explicitly requested `slideshow.image_ready` event includes only the saved output identity for correlation. Neither includes prompts, image/output/metadata paths, request JSON, SQLite parameters or credentials. Instrumentation does not change rendering, retry or billing behavior. A burst of `render_page` and `grid_layout` entries on unchanged polls is a useful signal of unnecessary repaints. Inspect timing patterns alongside visual smoke evidence rather than assuming every repaint is expensive.
 
+## Regenerate the LoRA Picker row form
+
+`src/dtflow/ui/forms/lora_selection_row.ui` remains the canonical Qt Designer form. The Picker instantiates the generated `src/dtflow/ui/_lora_selection_row_form.py` rather than reopening and parsing the `.ui` file for each row. This applies to Generate, Queues and Workflows. The enclosing Picker form is still loaded from Designer; this change only compiles the repeated row.
+
+After editing the row in Designer, regenerate the Python module from the repository root with the project's pinned PySide6 environment:
+
+```bash
+uv run pyside6-uic --no-autoconnection src/dtflow/ui/forms/lora_selection_row.ui -o src/dtflow/ui/_lora_selection_row_form.py
+```
+
+Commit the `.ui` and regenerated module together. Make changes to the Designer form, not to the generated widget implementation.
+
 ## LoRA Picker performance diagnostics
 
 Launch DTFlow with `-x -perf` (`-time` is not needed) and search the session log for `ui.lora_picker_`. The shared Picker emits these measurements under `dtflow.ui.lora_selection_editor` for Generate, Queues and Workflows:
