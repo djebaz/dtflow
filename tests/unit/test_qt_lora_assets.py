@@ -93,7 +93,7 @@ def test_lora_diagnostics_are_rendered_not_computed_and_block_generation(window,
 
     def visible_rows():
         return {
-            row.property("identifier")
+            row.property("identifier"): row
             for row in editor.findChildren(QWidget, "loraSelectionRow")
             if row.isVisible()
         }
