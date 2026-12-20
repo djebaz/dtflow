@@ -2299,14 +2299,11 @@ def serve_gallery(
     live_progress = {}
 
     def remember_progress(batch, item, event):
-        from dtflow.ui.progress_model import ProgressModel
-
         if not item or item == "_assets":
             return
         with progress_lock:
-            if batch not in live_progress:
-                live_progress[batch] = ProgressModel()
-            live_progress[batch].observe(batch, item, event)
+            if (model := live_progress.get(batch)) is not None:
+                model.observe(batch, item, event)
 
     def batch_table(db):
         db.execute(
@@ -2320,6 +2317,7 @@ def serve_gallery(
         from dtflow.core.models import BackendError
         from dtflow.persistence.store import StateBusyError
         from dtflow.services.queue_session import REFINEMENT_ORIGIN, create_queue, dispatch_queue
+        from dtflow.ui.progress_model import ProgressModel
 
         def update(*, actual=None, outcome=None):
             with closing(review_connection(review_path)) as db, db:
@@ -2375,6 +2373,8 @@ def serve_gallery(
             record("batch.settled", batch_id=batch, **counts)
             return "Dispatch stopped with images still missing. No automatic retry." if summary["pending"] else ""
 
+        with progress_lock:
+            live_progress[batch] = ProgressModel()
         try:
             outcome = asyncio.run(run())
         except StateBusyError as exc:
@@ -2884,6 +2884,7 @@ def serve_gallery(
         return {"batch": batch}
 
     def batch_progress(*, include_history=False):
+        from dtflow.core.models import BackendEvent
         from dtflow.persistence.queues import QueueError, read_queues
         from dtflow.ui.progress_model import totals_from_view
         from dtflow.ui.progress_text import aggregate_text
@@ -2962,7 +2963,17 @@ def serve_gallery(
                 with progress_lock:
                     if active and by_item and (model := live_progress.get(batch)) is not None:
                         for item_id, item in by_item.items():
-                            if item.get("state") not in ("pending", "running"):
+                            item_state = item.get("state")
+                            if item_state == "running" and model.get(batch, item_id) is None:
+                                # A durable running item is preparing locally even before any backend event.
+                                request_id = item["request_id"]
+                                if request_id:
+                                    model.observe(
+                                        batch,
+                                        item_id,
+                                        BackendEvent(request_id, 0, "preparing", item["updated_at_utc"]),
+                                    )
+                            elif item_state not in ("pending", "running"):
                                 model.discard(batch, item_id)
                         snapshot = model.snapshot((totals_from_view(view),))
                         if snapshot.queues[0].items:
@@ -2975,7 +2986,12 @@ def serve_gallery(
                                 item.get("state") != "running" or item["request_id"] != sample.request_id
                             ):
                                 continue
-                            detail = {"label": sample.label or "Preparing image", "estimate": sample.estimate}
+                            detail = {
+                                "label": sample.label or "Preparing image",
+                                "estimate": sample.estimate,
+                                "elapsed": int(sample.elapsed),
+                                "early_activity": sample.stage in ("", "C"),
+                            }
                             if sample.steps is not None:
                                 detail["completed"], detail["total"] = sample.steps
                             progress[sample.item_id] = detail

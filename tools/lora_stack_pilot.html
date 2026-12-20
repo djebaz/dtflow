@@ -89,6 +89,15 @@
   .batch-progress progress, .slot-progress progress { display: block; width: min(100%, 22rem); accent-color: ${color.accent}; }
   .live-slot-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .4rem .8rem; }
   .slot-progress { margin: .25rem 0; }
+  .slot-meter { position: relative; width: min(100%, 22rem); }
+  .slot-meter progress { width: 100%; }
+  .slot-meter[data-early-activity]::after {
+    content: ""; position: absolute; inset: 3px 0; pointer-events: none; border-radius: 999px;
+    background: repeating-linear-gradient(120deg, transparent 0 6px, ${color.selectionHover} 6px 12px) 0 center / 28px 100%;
+    opacity: .65; animation: slot-activity 1.2s linear infinite; animation-delay: var(--slot-clock, 0s);
+  }
+  @keyframes slot-activity { to { background-position: 28px center; } }
+  @media (prefers-reduced-motion: reduce) { .slot-meter[data-early-activity]::after { animation: none; } }
   .batch-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .35rem; }
   #generation-history { width: min(44rem, calc(100vw - 2rem)); }
   #generation-history button { position: static; margin: 0; }
@@ -650,7 +659,7 @@
   function showSlotProgress(row, slot, name = "") {
     let meter = row.querySelector(".slot-progress progress");
     if (slot.status !== "running") {
-      meter?.parentElement.remove();
+      meter?.closest(".slot-progress").remove();
       return;
     }
     const progress = slot.progress;
@@ -658,11 +667,15 @@
     const estimated = Number.isFinite(progress?.estimate);
     const label = (progress?.label || "Preparing image") +
       (measured ? " · step " + progress.completed + " of " + progress.total : "") +
+      (Number.isInteger(progress?.elapsed) ? " · " + progress.elapsed + " s elapsed" : "") +
       (estimated ? " · " + Math.floor(progress.estimate * 100) + "% estimated" : "");
     if (!meter) {
       const area = add(row, "div");
       area.className = "batch-progress slot-progress";
-      meter = add(area, "progress");
+      const track = add(area, "div");
+      track.className = "slot-meter";
+      track.style.setProperty("--slot-clock", -(performance.now() % 1200) + "ms");
+      meter = add(track, "progress");
       add(area, "span");
     }
     if (estimated) {
@@ -671,8 +684,10 @@
     } else {
       meter.removeAttribute("value");
     }
+    meter.parentElement.toggleAttribute("data-early-activity", progress?.early_activity ?? true);
     meter.setAttribute("aria-label", name ? name + " · " + label : label);
-    if (meter.nextElementSibling.textContent !== label) meter.nextElementSibling.textContent = label;
+    const caption = meter.parentElement.nextElementSibling;
+    if (caption.textContent !== label) caption.textContent = label;
   }
 
   async function manageBatch(batch, kind) {
