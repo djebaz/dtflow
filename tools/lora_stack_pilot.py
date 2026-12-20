@@ -2297,27 +2297,16 @@ def serve_gallery(
     launch_lock = Lock()
     progress_lock = Lock()
     live_progress = {}
-    progress_stages = {
-        "sampling": "Generating",
-        "sampling_pass_1": "Generating · first pass",
-        "waiting_pass_2": "Waiting for second pass",
-        "second_pass_sampling": "Generating · second pass",
-        "receiving_image": "Receiving image",
-        "processing_image": "Processing image",
-        "waiting_stream_completion": "Finishing image",
-        "restoring_assets": "Restoring LoRA on DT+",
-    }
 
     def remember_progress(batch, item, event):
-        if event.kind not in ("preparing", "progress"):
+        from dtflow.ui.progress_model import ProgressModel
+
+        if not item or item == "_assets":
             return
-        label = progress_stages.get(event.stage, "Preparing" if event.kind == "preparing" else "Generating")
-        completed, total = event.completed, event.total
-        data = {"label": label}
-        if type(completed) is int and type(total) is int and 0 <= completed <= total and total > 0:
-            data.update(completed=completed, total=total)
         with progress_lock:
-            live_progress.setdefault(batch, {})[item] = data
+            if batch not in live_progress:
+                live_progress[batch] = ProgressModel()
+            live_progress[batch].observe(batch, item, event)
 
     def batch_table(db):
         db.execute(
@@ -2896,6 +2885,8 @@ def serve_gallery(
 
     def batch_progress(*, include_history=False):
         from dtflow.persistence.queues import QueueError, read_queues
+        from dtflow.ui.progress_model import totals_from_view
+        from dtflow.ui.progress_text import aggregate_text
 
         def verified(source, base, index, variant, records):
             if name := variant.get("config"):
@@ -2964,10 +2955,30 @@ def serve_gallery(
                     has_history = True
                     if not include_history and position and not has_pending_pair:
                         continue
-                with progress_lock:
-                    progress = live_progress.get(batch, {}).copy() if active else {}
                 items = {item["request_id"]: item for item in view["items"]}
                 by_item = {item["item_id"]: item for item in view["items"]}
+                progress = {}
+                live = None
+                with progress_lock:
+                    if active and by_item and (model := live_progress.get(batch)) is not None:
+                        for item_id, item in by_item.items():
+                            if item.get("state") not in ("pending", "running"):
+                                model.discard(batch, item_id)
+                        snapshot = model.snapshot((totals_from_view(view),))
+                        if snapshot.queues[0].items:
+                            live = {
+                                "label": aggregate_text(snapshot).candidates[0],
+                                "estimate": snapshot.fill,
+                            }
+                        for sample in snapshot.queues[0].items:
+                            if (item := by_item.get(sample.item_id)) is None or (
+                                item.get("state") != "running" or item["request_id"] != sample.request_id
+                            ):
+                                continue
+                            detail = {"label": sample.label or "Preparing image"}
+                            if sample.steps is not None:
+                                detail["completed"], detail["total"] = sample.steps
+                            progress[sample.item_id] = detail
                 stages, asset_failures = {}, {}
                 for event in view.get("events", []):
                     detail = event["detail"]
@@ -3081,6 +3092,7 @@ def serve_gallery(
                         "retry_count": sum(entry["can_retry"] for entry in entries),
                         "ready": list(ready.values()),
                         "outcome": outcome,
+                        "live_progress": live,
                     }
                 )
         return {"batches": batches, "has_history": has_history}

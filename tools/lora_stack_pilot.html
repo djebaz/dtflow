@@ -589,13 +589,18 @@
       if (batch.active && batch.slots.length) {
         const progress = add(row, "div");
         progress.className = "batch-progress";
-        const done = saved + failed + unknown;
-        const text = done + " of " + batch.slots.length + " images finished";
+        const live = batch.live_progress;
         const meter = add(progress, "progress");
-        meter.max = batch.slots.length;
-        meter.value = done;
-        meter.setAttribute("aria-label", text);
-        add(progress, "span", text);
+        const savedText = saved + " of " + batch.slots.length + " images saved";
+        if (live) {
+          meter.max = 1;
+          meter.value = live.estimate;
+          meter.setAttribute("aria-label", "Estimated generation progress");
+          add(progress, "span", live.label + " · " + Math.floor(live.estimate * 100) + "% estimated");
+        } else {
+          meter.setAttribute("aria-label", "Waiting for live generation progress");
+        }
+        add(progress, "span", savedText);
       }
       if (!showImages) continue;
       const details = add(row, "div");
