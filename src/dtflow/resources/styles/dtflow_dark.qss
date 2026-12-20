@@ -1598,6 +1598,15 @@ QFrame[role="usageRow"] {
 }
 QFrame[role="usageRow"] QLabel { background: transparent; }
 QLabel#usageCount { font-size: ${type.section}; }
+QWidget#LoRAStudy QPushButton {
+  min-height: ${size.controlContent};
+  padding: 3px 8px;
+}
+QWidget#LoRAStudy QGroupBox[role="sectionCard"][selected="true"] {
+  border-color: ${color.focus};
+  background: ${color.selection};
+}
+
 QLabel[textRole="section"] {
   font-size: ${type.section};
   font-weight: ${type.weightEmphasis};

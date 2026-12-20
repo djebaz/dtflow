@@ -4,20 +4,30 @@
  <widget class="QWidget" name="LoRAStudy">
   <property name="windowTitle"><string>Images → Analysis → LoRA Study</string></property>
   <layout class="QVBoxLayout" name="studyLayout">
-   <item><widget class="QLabel" name="studyHeading">
-    <property name="text"><string>Images → Analysis → LoRA Study</string></property>
-    <property name="textRole" stdset="0"><string>heading</string></property>
-   </widget></item>
    <item><widget class="QTabWidget" name="studyTabs">
     <widget class="QWidget" name="studyVote">
      <attribute name="title"><string>Vote</string></attribute>
-     <layout class="QVBoxLayout" name="voteLayout">
+     <layout class="QVBoxLayout" name="voteLayout" stretch="0,0,1,0,0,0,0">
       <item><layout class="QHBoxLayout" name="caseNavigation">
-       <item><widget class="QLabel" name="caseStatus"/></item>
+       <item><widget class="QLabel" name="caseStatus"><property name="textRole" stdset="0"><string>section</string></property></widget></item>
+       <item><widget class="QLabel" name="blindBadge">
+        <property name="role" stdset="0"><string>statusChip</string></property>
+        <property name="state" stdset="0"><string>secondary</string></property>
+        <property name="text"><string>Blind comparison</string></property>
+       </widget></item>
+       <item><spacer name="caseSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
        <item><widget class="QPushButton" name="previousCase"><property name="text"><string>Previous</string></property></widget></item>
        <item><widget class="QPushButton" name="nextCase"><property name="text"><string>Next</string></property></widget></item>
       </layout></item>
-      <item><widget class="QLabel" name="caseContext"><property name="wordWrap"><bool>true</bool></property></widget></item>
+      <item><widget class="QFrame" name="caseContextBand">
+       <property name="role" stdset="0"><string>usageRow</string></property>
+       <layout class="QVBoxLayout" name="caseContextLayout">
+        <item><widget class="QLabel" name="caseContext">
+         <property name="textRole" stdset="0"><string>value</string></property>
+         <property name="wordWrap"><bool>true</bool></property>
+        </widget></item>
+       </layout>
+      </widget></item>
       <item><layout class="QHBoxLayout" name="variantLayout">
        <item><widget class="QGroupBox" name="variantACard">
         <property name="title"><string>Image A</string></property>
@@ -30,21 +40,26 @@
        <item><widget class="QGroupBox" name="variantBCard">
         <property name="title"><string>Image B</string></property>
         <property name="role" stdset="0"><string>sectionCard</string></property>
+        <property name="selected" stdset="0"><bool>true</bool></property>
         <layout class="QVBoxLayout" name="variantBLayout">
          <item><widget class="QLabel" name="variantB"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
          <item><widget class="QPushButton" name="inspectB"><property name="text"><string>Inspect B</string></property></widget></item>
         </layout>
        </widget></item>
       </layout></item>
-      <item><widget class="QLabel" name="voteQuestion"><property name="wordWrap"><bool>true</bool></property></widget></item>
+      <item><widget class="QLabel" name="voteQuestion">
+       <property name="textRole" stdset="0"><string>section</string></property>
+       <property name="wordWrap"><bool>true</bool></property>
+      </widget></item>
       <item><widget class="QLabel" name="keyboardHint">
        <property name="wordWrap"><bool>true</bool></property>
+       <property name="textRole" stdset="0"><string>supporting</string></property>
        <property name="text"><string>Ctrl+click or number keys to select · Enter to save · Click an image to inspect</string></property>
       </widget></item>
       <item><layout class="QHBoxLayout" name="answersLayout">
-       <item><widget class="QPushButton" name="answerA"><property name="text"><string>1 · A</string></property></widget></item>
-       <item><widget class="QPushButton" name="answerB"><property name="text"><string>2 · B</string></property></widget></item>
-       <item><widget class="QPushButton" name="saveSelection"><property name="text"><string>Save selection · Enter</string></property></widget></item>
+       <item><widget class="QPushButton" name="answerA"><property name="text"><string>1 · A</string></property><property name="role" stdset="0"><string>galleryMode</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+       <item><widget class="QPushButton" name="answerB"><property name="text"><string>2 · B</string></property><property name="role" stdset="0"><string>galleryMode</string></property><property name="checkable"><bool>true</bool></property><property name="checked"><bool>true</bool></property></widget></item>
+       <item><widget class="QPushButton" name="saveSelection"><property name="text"><string>Save selection · Enter</string></property><property name="role" stdset="0"><string>primary</string></property></widget></item>
        <item><widget class="QPushButton" name="nonePass"><property name="text"><string>None pass · N</string></property></widget></item>
        <item><widget class="QPushButton" name="cannotTell"><property name="text"><string>Cannot tell · U</string></property></widget></item>
        <item><widget class="QPushButton" name="skipQuestion"><property name="text"><string>Skip · S</string></property></widget></item>

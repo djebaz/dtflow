@@ -195,6 +195,8 @@ def planned_phases():
     images = [n for n in ("mapped-gallery", "trash-unavailable", "initial-refresh-recovery") if needs_fixture(n)]
     if images:
         phases.append("image windows: " + ", ".join(images))
+    if needs_fixture("lora-study"):
+        phases.append("LoRA Study design")
     main = [n for n in ("generation-flow", *FLOW_FOLLOWERS) if needs_fixture(n)]
     if main:
         phases.append("main window: " + ", ".join(main))
@@ -4798,7 +4800,19 @@ def _render_selection(app, args):
             phase("LoRA Study design")
             from preview_lora_study import preview_lora_study
 
-            preview_lora_study(args.out, SELECTION.fixture_ids("lora-study"), save)
+            study_shell = MainWindow(
+                saved=SavedCredentials(Vault()), environ={}, state_dir=state / "lora-study", no_cache=True
+            )
+            try:
+                study_shell.form.resize(1600, 1000)
+                study_shell.show()
+                study_shell.gallery.auto_button.setChecked(False)
+                study_shell.form.imagesNavigationButton.click()
+                study_shell.gallery.show_view("Analysis", persist=False, entering=False)
+                preview_lora_study(study_shell, args.out, SELECTION.fixture_ids("lora-study"), save)
+            finally:
+                study_shell.runner.shutdown()
+                dispose_window(app, study_shell.form)
         if wants("workflows"):
             phase("workflows workspace")
             from preview_workflows_states import preview_workflows_states
