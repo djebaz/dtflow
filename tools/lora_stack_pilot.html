@@ -87,6 +87,7 @@
   @media (prefers-reduced-motion: reduce) { .button-spinner { animation: none; } }
   .batch-progress { display: grid; gap: .2rem; margin-top: .35rem; font-size: ${type.small}; color: ${color.secondary}; }
   .batch-progress progress, .slot-progress progress { display: block; width: min(100%, 22rem); accent-color: ${color.accent}; }
+  .live-slot-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .4rem .8rem; }
   .slot-progress { margin: .25rem 0; }
   .batch-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .35rem; }
   #generation-history { width: min(44rem, calc(100vw - 2rem)); }
@@ -601,6 +602,16 @@
           meter.setAttribute("aria-label", "Waiting for live generation progress");
         }
         add(progress, "span", savedText);
+        const slots = add(progress, "div");
+        slots.className = "live-slot-list";
+        const states = {queued: "Queued", running: "Running", saved: "Saved", failed: "Failed",
+          unknown: "Outcome unknown"};
+        for (const [index, slot] of batch.slots.entries()) {
+          const item = add(slots, "div");
+          const label = "Image " + (index + 1);
+          add(item, "strong", label + " · " + states[slot.status]);
+          showSlotProgress(item, slot, label);
+        }
       }
       if (!showImages) continue;
       const details = add(row, "div");
@@ -620,7 +631,6 @@
         const item = add(list, "li", displayTarget(image.target) + " · weight " + image.weight + " · " +
           (image.status === "unknown" ? "Outcome unknown" : image.status) +
           (image.message ? " — " + image.message : ""));
-        showSlotProgress(item, image);
       }
       for (const pair of batch.ready) {
         const vote = add(details, "button", "Vote on ready refinement · " + displayTarget(pair.target));
@@ -637,7 +647,7 @@
     }
   }
 
-  function showSlotProgress(row, slot) {
+  function showSlotProgress(row, slot, name = "") {
     let meter = row.querySelector(".slot-progress progress");
     if (slot.status !== "running") {
       meter?.parentElement.remove();
@@ -645,21 +655,23 @@
     }
     const progress = slot.progress;
     const measured = progress?.total > 0 && Number.isInteger(progress.completed);
+    const estimated = Number.isFinite(progress?.estimate);
     const label = (progress?.label || "Preparing image") +
-      (measured ? " · step " + progress.completed + " of " + progress.total : "");
+      (measured ? " · step " + progress.completed + " of " + progress.total : "") +
+      (estimated ? " · " + Math.floor(progress.estimate * 100) + "% estimated" : "");
     if (!meter) {
       const area = add(row, "div");
       area.className = "batch-progress slot-progress";
       meter = add(area, "progress");
       add(area, "span");
     }
-    if (measured) {
-      meter.max = progress.total;
-      meter.value = progress.completed;
+    if (estimated) {
+      meter.max = 1;
+      meter.value = progress.estimate;
     } else {
       meter.removeAttribute("value");
     }
-    meter.setAttribute("aria-label", label);
+    meter.setAttribute("aria-label", name ? name + " · " + label : label);
     if (meter.nextElementSibling.textContent !== label) meter.nextElementSibling.textContent = label;
   }
 

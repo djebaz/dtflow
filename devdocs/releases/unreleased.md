@@ -11,7 +11,7 @@ Changes through the 6.6.2 release candidate are consolidated in [DTFlow 6.6.2](v
 ## Changed
 
 - Speed up the LoRA Picker in Generate, Queues and Workflows: selected LoRAs are available to edit first, and reopening or switching model families reuses rows already prepared (PR #713).
-- The standalone LoRA Stack Pilot shows live generation stages and estimated batch progress using the same model as the desktop Activity Bar. Its saved-image count remains separate.
+- The standalone LoRA Stack Pilot shows live generation stages and estimated progress for the batch and each running image using the same model as the desktop Activity Bar. Its saved-image count remains separate.
 
 ## Fixed
 

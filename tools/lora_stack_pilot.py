@@ -2975,7 +2975,7 @@ def serve_gallery(
                                 item.get("state") != "running" or item["request_id"] != sample.request_id
                             ):
                                 continue
-                            detail = {"label": sample.label or "Preparing image"}
+                            detail = {"label": sample.label or "Preparing image", "estimate": sample.estimate}
                             if sample.steps is not None:
                                 detail["completed"], detail["total"] = sample.steps
                             progress[sample.item_id] = detail
