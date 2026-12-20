@@ -4794,6 +4794,11 @@ def _render_selection(app, args):
         after_failure,
     ):
         state = Path(temporary)
+        if needs_fixture("lora-study"):
+            phase("LoRA Study design")
+            from preview_lora_study import preview_lora_study
+
+            preview_lora_study(args.out, SELECTION.fixture_ids("lora-study"), save)
         if wants("workflows"):
             phase("workflows workspace")
             from preview_workflows_states import preview_workflows_states

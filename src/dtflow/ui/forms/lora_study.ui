@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>LoRAStudy</class>
+ <widget class="QWidget" name="LoRAStudy">
+  <property name="windowTitle"><string>Images → Analysis → LoRA Study</string></property>
+  <layout class="QVBoxLayout" name="studyLayout">
+   <item><widget class="QLabel" name="studyHeading">
+    <property name="text"><string>Images → Analysis → LoRA Study</string></property>
+    <property name="textRole" stdset="0"><string>heading</string></property>
+   </widget></item>
+   <item><widget class="QTabWidget" name="studyTabs">
+    <widget class="QWidget" name="studyVote">
+     <attribute name="title"><string>Vote</string></attribute>
+     <layout class="QVBoxLayout" name="voteLayout">
+      <item><layout class="QHBoxLayout" name="caseNavigation">
+       <item><widget class="QLabel" name="caseStatus"/></item>
+       <item><widget class="QPushButton" name="previousCase"><property name="text"><string>Previous</string></property></widget></item>
+       <item><widget class="QPushButton" name="nextCase"><property name="text"><string>Next</string></property></widget></item>
+      </layout></item>
+      <item><widget class="QLabel" name="caseContext"><property name="wordWrap"><bool>true</bool></property></widget></item>
+      <item><layout class="QHBoxLayout" name="variantLayout">
+       <item><widget class="QGroupBox" name="variantACard">
+        <property name="title"><string>Image A</string></property>
+        <property name="role" stdset="0"><string>sectionCard</string></property>
+        <layout class="QVBoxLayout" name="variantALayout">
+         <item><widget class="QLabel" name="variantA"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+         <item><widget class="QPushButton" name="inspectA"><property name="text"><string>Inspect A</string></property></widget></item>
+        </layout>
+       </widget></item>
+       <item><widget class="QGroupBox" name="variantBCard">
+        <property name="title"><string>Image B</string></property>
+        <property name="role" stdset="0"><string>sectionCard</string></property>
+        <layout class="QVBoxLayout" name="variantBLayout">
+         <item><widget class="QLabel" name="variantB"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+         <item><widget class="QPushButton" name="inspectB"><property name="text"><string>Inspect B</string></property></widget></item>
+        </layout>
+       </widget></item>
+      </layout></item>
+      <item><widget class="QLabel" name="voteQuestion"><property name="wordWrap"><bool>true</bool></property></widget></item>
+      <item><widget class="QLabel" name="keyboardHint">
+       <property name="wordWrap"><bool>true</bool></property>
+       <property name="text"><string>Ctrl+click or number keys to select · Enter to save · Click an image to inspect</string></property>
+      </widget></item>
+      <item><layout class="QHBoxLayout" name="answersLayout">
+       <item><widget class="QPushButton" name="answerA"><property name="text"><string>1 · A</string></property></widget></item>
+       <item><widget class="QPushButton" name="answerB"><property name="text"><string>2 · B</string></property></widget></item>
+       <item><widget class="QPushButton" name="saveSelection"><property name="text"><string>Save selection · Enter</string></property></widget></item>
+       <item><widget class="QPushButton" name="nonePass"><property name="text"><string>None pass · N</string></property></widget></item>
+       <item><widget class="QPushButton" name="cannotTell"><property name="text"><string>Cannot tell · U</string></property></widget></item>
+       <item><widget class="QPushButton" name="skipQuestion"><property name="text"><string>Skip · S</string></property></widget></item>
+      </layout></item>
+      <item><layout class="QHBoxLayout" name="voteNotesLayout">
+       <item><widget class="QLineEdit" name="voteNote"><property name="placeholderText"><string>Optional note</string></property></widget></item>
+       <item><widget class="QPushButton" name="saveNote"><property name="text"><string>Save note</string></property></widget></item>
+       <item><widget class="QPushButton" name="revealSettings"><property name="text"><string>Reveal weights and settings</string></property></widget></item>
+      </layout></item>
+     </layout>
+    </widget>
+    <widget class="QWidget" name="studyResults">
+     <attribute name="title"><string>Results</string></attribute>
+     <layout class="QVBoxLayout" name="studyResultsLayout"/>
+    </widget>
+    <widget class="QWidget" name="studyTargets">
+     <attribute name="title"><string>LoRAs to test</string></attribute>
+     <layout class="QVBoxLayout" name="studyTargetsLayout"/>
+    </widget>
+   </widget></item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

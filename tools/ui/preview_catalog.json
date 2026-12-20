@@ -1,6 +1,8 @@
 {
   "schema_version": 2,
   "states": [
+    {"id": "lora-study-discovery", "category": "lora-study", "subcategory": "vote", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-discovery.png"},
+    {"id": "lora-study-refine-effect", "category": "lora-study", "subcategory": "vote", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-refine-effect.png"},
     {"id": "lora-prepare-wide", "category": "lora", "subcategory": "prepare", "fixture": "lora-prepare", "stage": "ready", "level": "f", "path": "lora-prepare-wide.png"},
     {"id": "lora-prepare-compact", "category": "lora", "subcategory": "prepare", "fixture": "lora-prepare", "stage": "layout", "level": "f", "path": "lora-prepare-compact.png"},
     {"id": "lora-connections-collapsed", "category": "lora", "subcategory": "connection", "fixture": "lora-prepare", "stage": "setup", "level": "f", "path": "lora-connections-collapsed.png"},
