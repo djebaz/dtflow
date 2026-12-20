@@ -338,8 +338,10 @@ def edit_lora_selection(
     update_hint(notice)
     rows_layout = editor.loraSelectionRowsLayout
     if cache is not None:
-        # The trailing spacer, not the rows or their gaps, takes spare height while loading.
+        # Keep spare height below the rows and keep the viewport width stable
+        # when the first batch that needs a scrollbar arrives.
         rows_layout.setStretch(rows_layout.count() - 1, 1)
+        editor.loraSelectionScroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
     empty = editor.loraSelectionEmpty
     active_names = set(candidate_order) | {item.identifier for item in selected}
     label_counts = Counter(_display_label(name) for name in active_names)
