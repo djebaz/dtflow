@@ -862,9 +862,7 @@ def edit_lora_selection(
             if previous is not None and isValid(previous):
                 viewport.removeEventFilter(previous)
                 previous.deleteLater()
-            editor._picker_first_paint = _PickerFirstPaint(
-                viewport, opening_timing, len(active_names), len(rows)
-            )
+            editor._picker_first_paint = _PickerFirstPaint(viewport, opening_timing, len(active_names), len(rows))
         if visible_logged:
             log_visible_ready()
         if pending:

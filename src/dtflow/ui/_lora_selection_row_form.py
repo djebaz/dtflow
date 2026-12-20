@@ -101,4 +101,3 @@ class Ui_LoraSelectionRow(object):
 #endif // QT_CONFIG(tooltip)
         pass
     # retranslateUi
-
