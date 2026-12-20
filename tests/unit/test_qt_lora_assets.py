@@ -84,13 +84,24 @@ def add_lora(window, qtbot, name, weight=0.5):
 
 def test_lora_diagnostics_are_rendered_not_computed_and_block_generation(window, qtbot, monkeypatch):
     monkeypatch.setattr(session, "create_backend", lambda selection, **_: LoraFake())
+    window.form.show()  # The incremental picker only builds rows while visible.
     page, panel = window.generation_page, window.generation.lora
     page.refreshInventoryButton.click()
     qtbot.waitUntil(lambda: page.refreshInventoryButton.isEnabled(), timeout=5000)
     page.addLoraButton.click()
     editor = window.inline._editor
-    rows = {r.property("identifier"): r for r in editor.findChildren(QWidget, "loraSelectionRow")}
-    assert set(rows) == {"ok", "bad", "unk"}
+
+    def visible_rows():
+        return {
+            row.property("identifier")
+            for row in editor.findChildren(QWidget, "loraSelectionRow")
+            if row.isVisible()
+        }
+
+    expected = {"ok", "bad", "unk"}
+    qtbot.waitUntil(lambda: expected <= visible_rows().keys(), timeout=5000)
+    rows = visible_rows()
+    assert set(rows) == expected
     assert not any(r.findChild(QCheckBox).isChecked() for r in rows.values())
     assert not panel.loras  # nothing commits until Apply
     rows["ok"].findChild(QCheckBox).setChecked(True)
