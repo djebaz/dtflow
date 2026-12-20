@@ -4,7 +4,7 @@ import logging
 from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic_ns, thread_time_ns
 
@@ -260,10 +260,12 @@ def format_weight(weight: float) -> str:
 class LoraSelectionCache:
     """Retain picker widgets independently of the selection applied by the caller."""
 
-    key: tuple | None = None
     editor: QWidget | None = None
     reopen: Callable | None = None
     apply_marks: Callable[[dict[str, str]], None] | None = None
+    marks_token: object | None = None
+    catalogue: set[str] = field(default_factory=set)
+    offers: dict[str, set[str]] = field(default_factory=dict)
 
 
 def edit_lora_selection(
@@ -282,7 +284,6 @@ def edit_lora_selection(
     notice: str | None = None,
     multi_weight: bool = False,
     timing: PickerOpenTiming | None = None,
-    cache: LoraSelectionCache | None = None,
     catalogue_names: set[str] | None = None,
     cache_scope: str | None = None,
 ) -> Callable[[dict[str, str]], None]:
@@ -301,35 +302,42 @@ def edit_lora_selection(
     added_dates = added_dates or {}
     candidate_order = tuple(dict.fromkeys(name for name in candidates if name))
     window = parent.window()
-    if cache is None and cache_scope is not None:
-        # A caller's draft widgets can be rebuilt; the shared inline panel lives on the window.
+    cache = None
+    marks_token = object()
+    if cache_scope is not None:
+        # Share widgets across callers, but keep the two incompatible row shapes separate.
         caches = getattr(window, "_lora_selection_caches", None)
         if caches is None:
             caches = window._lora_selection_caches = {}
-        cache = caches.setdefault((cache_scope, multi_weight), LoraSelectionCache())
+        cache = caches.setdefault(multi_weight, LoraSelectionCache())
+        cache.offers[cache_scope] = set(candidate_order)
+        if catalogue_names is not None:
+            cache.catalogue = set(catalogue_names)
+        cache.marks_token = marks_token
 
-    cache_key = None
-    if cache is not None:
-        cache_key = (sort_state, multi_weight)
-        if cache.key == cache_key and cache.editor is not None and isValid(cache.editor):
-            cache.reopen(
-                title,
-                hint,
-                selected,
-                candidate_order,
-                suggestions,
-                families,
-                marks,
-                added_dates,
-                notice,
-                catalogue_names,
-                callback,
-                timing,
-            )
-            return cache.apply_marks
-        if cache.editor is not None and isValid(cache.editor):
-            cache.editor.hide()
-            cache.editor.deleteLater()
+    def deliver_marks(new_marks: dict[str, str]) -> None:
+        # A late Generate response must not change a Picker now used by another surface.
+        if cache is not None and cache.marks_token is marks_token and cache.apply_marks is not None:
+            cache.apply_marks(new_marks)
+
+    if cache is not None and cache.editor is not None and isValid(cache.editor):
+        cache.reopen(
+            title,
+            hint,
+            selected,
+            candidate_order,
+            suggestions,
+            families,
+            marks,
+            added_dates,
+            notice,
+            sort_state,
+            cache.catalogue.union(*cache.offers.values()),
+            catalogue_names,
+            callback,
+            timing,
+        )
+        return deliver_marks
 
     if timing is not None:
         timing.mark("editor_inputs")
@@ -855,12 +863,15 @@ def edit_lora_selection(
         new_marks,
         new_dates,
         new_notice,
+        new_sort_state,
+        keep_names,
         known_names,
         new_callback,
         opening_timing,
     ) -> None:
-        nonlocal callback, candidate_order, suggestions, families, dates, label_counts, title, base_hint
+        nonlocal callback, candidate_order, suggestions, families, dates, label_counts, title, base_hint, sort_state
         callback = new_callback
+        sort_state = new_sort_state
         title, base_hint = new_title, new_hint or default_hint
         candidate_order = new_candidates
         suggestions, families = new_suggestions, new_families
@@ -879,7 +890,7 @@ def edit_lora_selection(
         active_names.clear()
         active_names.update(offered)
         label_counts = Counter(_display_label(name) for name in offered)
-        allowed = offered | (known_names or set())
+        allowed = offered | keep_names
         for name in rows.keys() - allowed:
             drop_row(name)
 
@@ -959,8 +970,8 @@ def edit_lora_selection(
 
     show_picker(timing)
     if cache is not None:
-        cache.key = cache_key
         cache.editor = editor
         cache.reopen = reopen
         cache.apply_marks = apply_marks
+        return deliver_marks
     return apply_marks

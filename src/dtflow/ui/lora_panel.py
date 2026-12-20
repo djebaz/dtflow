@@ -74,7 +74,6 @@ from dtflow.ui.latest_relay import LatestRelay
 from dtflow.ui.lora_weight_row import LIST_HEIGHT, LoraWeightRow
 from dtflow.ui.lora_selection_editor import (
     NOT_ON_KEY,
-    LoraSelectionCache,
     PickerOpenTiming,
     _display_label,
     edit_lora_selection,
@@ -147,7 +146,6 @@ class LoraAssetPanel:
         self.refresh_holdings: Callable[[], None] = lambda: None  # the window re-reads the key's stored list
         self._holdings: KeyHoldings | None = None
         self._picker_marks: Callable[[dict[str, str]], None] | None = None  # updates the open picker's pills
-        self._picker_cache = LoraSelectionCache()
         self._prepare_storage_revision = 0
         self._prepare_files: tuple[str, ...] = ()
         self._prepare_metadata: dict[str, LoraPrepareMetadata] = {}
@@ -654,7 +652,7 @@ class LoraAssetPanel:
             ),
             callback=apply_selection,
             timing=timing,
-            cache=self._picker_cache,
+            cache_scope="generate",
             catalogue_names=catalogue_names,
         )
 
