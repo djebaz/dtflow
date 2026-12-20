@@ -2948,7 +2948,7 @@ def serve_gallery(
         with closing(attempts_connection()) as source:
             for position, (batch, data, cap, outcome) in enumerate(batch_rows):
                 entries = json.loads(data)
-                ready, checked, counts = {}, {}, dict.fromkeys(("queued", "running", "saved", "failed"), 0)
+                ready, checked, counts = {}, {}, dict.fromkeys(("queued", "running", "saved", "failed", "unknown"), 0)
                 active = batch in workers and workers[batch].is_alive()
                 has_pending_pair = any(entry["pair"] in plans for entry in entries)
                 if not include_history and position and not active and not has_pending_pair and outcome is not None:
@@ -3005,12 +3005,16 @@ def serve_gallery(
                             message = "Restoring LoRA on DT+"
                     elif current in (None, "pending") and active:
                         status = "queued"
+                    elif current == "unknown" or (current == "running" and not active):
+                        status = "unknown"
+                        message = (
+                            "DT+ may have received this image request, but its outcome is unknown. "
+                            "Check the original queue item and saved images. Do not retry this slot."
+                        )
                     else:
                         status = "failed"
                         if current == "succeeded":
                             message = "Saved output could not be verified for this slot."
-                        elif current == "unknown" or (current == "running" and not active):
-                            message = "Outcome uncertain. Check DTFlow before doing anything else."
                         elif current in (None, "pending"):
                             message = (
                                 "This image was not sent to DT+. You can retry the batch."
@@ -3041,6 +3045,8 @@ def serve_gallery(
                                         f"Could not restore a required LoRA ({names}). Find the exact original "
                                         "file and prepare it in DTFlow. Do not substitute another version."
                                     )
+                                    if failure.get("remote_outcome") == "not_started":
+                                        message += " This image was not sent to DT+."
                                 else:
                                     message = f"Could not verify or restore the required LoRA(s): {names}. "
                                     message += "Check DT+ and the LoRA status in DTFlow before taking further action."

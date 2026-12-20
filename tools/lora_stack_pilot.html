@@ -550,9 +550,11 @@
       row.dataset.batch = batch.id;
       const header = add(row, "header");
       header.className = "batch-row-header";
-      const {saved, failed, running, queued} = batch.counts;
-      const label = (batch.active ? "Batch in progress" : failed ? "Batch with failures" : "Completed batch") +
+      const {saved, failed, running, queued, unknown = 0} = batch.counts;
+      const label = (batch.active ? "Batch in progress" : unknown ? "Batch with uncertain outcomes"
+        : failed ? "Batch with failures" : "Completed batch") +
         " · " + saved + " saved · " + failed + " failed" +
+        (unknown ? " · " + unknown + " uncertain" : "") +
         (batch.active ? " · " + running + " running · " + queued + " queued" : "");
       const title = add(header, showImages ? "button" : "span", label);
       title.className = "batch-label";
@@ -587,7 +589,7 @@
       if (batch.active && batch.slots.length) {
         const progress = add(row, "div");
         progress.className = "batch-progress";
-        const done = saved + failed;
+        const done = saved + failed + unknown;
         const text = done + " of " + batch.slots.length + " images finished";
         const meter = add(progress, "progress");
         meter.max = batch.slots.length;
@@ -610,7 +612,8 @@
       if (batch.outcome) add(details, "p", batch.outcome);
       const list = add(details, "ul");
       for (const image of batch.slots) {
-        const item = add(list, "li", displayTarget(image.target) + " · weight " + image.weight + " · " + image.status +
+        const item = add(list, "li", displayTarget(image.target) + " · weight " + image.weight + " · " +
+          (image.status === "unknown" ? "Outcome unknown" : image.status) +
           (image.message ? " — " + image.message : ""));
         showSlotProgress(item, image);
       }
@@ -1521,7 +1524,8 @@
         const row = refinementPanel.querySelector(`[data-slot="${slot.slot}"]`);
         if (!row) continue;
         const badge = row.querySelector(".handoff-state");
-        const label = {queued: "Queued", running: "Running", saved: "Image ready", failed: "Failed"}[slot.status];
+        const label = {queued: "Queued", running: "Running", saved: "Image ready", failed: "Failed",
+          unknown: "Outcome unknown"}[slot.status];
         if (badge.textContent !== label) badge.textContent = badge.dataset.state = label;
         const message = row.querySelector(".slot-message");
         const text = slot.message || (slot.status === "saved" ? "Verified output linked."
