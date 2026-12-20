@@ -427,8 +427,30 @@ def edit_lora_selection(
             ordered.sort(key=date_key)
         return ordered
 
+    row_rank: dict[str, int] = {}
+
+    def refresh_row_ranks() -> list[str]:
+        ordered = sorted_names(active_names)
+        row_rank.clear()
+        row_rank.update((name, index) for index, name in enumerate(ordered))
+        return ordered
+
+    def insert_unchecked_row(name: str, row: QWidget) -> None:
+        # The last two layout entries are the empty-state label and the trailing spacer.
+        # All existing rows are already ordered: checked first, then by the current rank.
+        left, right = 0, rows_layout.count() - 2
+        rank = row_rank[name]
+        while left < right:
+            index = (left + right) // 2
+            existing = rows_layout.itemAt(index).widget()
+            if existing.property("checkedSelection") or row_rank[existing.property("identifier")] < rank:
+                left = index + 1
+            else:
+                right = index
+        rows_layout.insertWidget(left, row)
+
     def reorder_rows() -> None:
-        """Sort only mounted rows, keeping the checked group first."""
+        """Reconcile mounted rows on sort, selection or offer changes."""
         ordered = sorted_names(active_names & rows.keys())
         ordered.sort(key=lambda name: not rows[name].loraSelectionCheck.isChecked())
         for index, name in enumerate(ordered):
@@ -442,11 +464,12 @@ def edit_lora_selection(
             return
         sort.setToolTip(SORT_CHOICES[index][2])
         sort.setAccessibleDescription(SORT_CHOICES[index][2])
+        ordered = refresh_row_ranks()
         reorder_rows()
         if pending:
             later = {name for name in pending if name not in visible_pending}
             pending.clear()
-            pending.extend(sorted_names(visible_pending))
+            pending.extend(name for name in ordered if name in visible_pending)
             pending.extend(sorted_names(later))
         if sort_state is not None:
             try:
@@ -674,15 +697,18 @@ def edit_lora_selection(
     def matches(name: str, needle: str) -> bool:
         return not needle or needle in name.casefold() or needle in families.get(name, "Unknown").casefold()
 
+    shown_rows = 0
+
     def filter_rows(query: str = "") -> None:
+        nonlocal shown_rows
         needle = query.casefold().strip()
-        shown = 0
+        shown_rows = 0
         for name in active_names & rows.keys():
             visible = matches(name, needle)
             rows[name].setVisible(visible)
-            shown += visible
+            shown_rows += visible
         empty.setText("No LoRA matches this search." if active_names else "No LoRAs offered for this checkpoint.")
-        empty.setVisible(not shown and not visible_pending)
+        empty.setVisible(not shown_rows and not visible_pending)
 
     def add_custom() -> None:
         field = editor.loraSelectionCustomIdentifier
@@ -692,6 +718,7 @@ def edit_lora_selection(
             return
         if name not in active_names:
             active_names.add(name)
+            refresh_row_ranks()
             label_counts[_display_label(name)] += 1
             if name in rows:  # Manual re-adds must not inherit hidden draft weights.
                 drop_row(name)
@@ -755,7 +782,7 @@ def edit_lora_selection(
         visible_pending.clear()
         visible_pending.update(active_names - rows.keys())
         pending.clear()
-        pending.extend(sorted_names(visible_pending))
+        pending.extend(name for name in refresh_row_ranks() if name in visible_pending)
         pending.extend(sorted_names(known_names - active_names - rows.keys()))
         visible_logged = not visible_pending
         loading = editor.loraSelectionLoading
@@ -789,7 +816,7 @@ def edit_lora_selection(
             build_timing = None
 
     def build_slice() -> None:
-        nonlocal visible_logged, build_timing
+        nonlocal visible_logged, build_timing, shown_rows
         if not editor.isVisible():
             show_loading(False)
             build_timing = None
@@ -816,14 +843,14 @@ def edit_lora_selection(
             try:
                 needle = editor.loraSelectionSearch.text().casefold().strip()
                 for name, row in batch:
-                    rows_layout.insertWidget(rows_layout.indexOf(empty), row)
-                    row.setVisible(matches(name, needle))
-                if batch:
-                    reorder_rows()
+                    insert_unchecked_row(name, row)
+                    visible = matches(name, needle)
+                    row.setVisible(visible)
+                    shown_rows += visible
                 if visible_ready:
                     visible_logged = True
                     show_loading(False)
-                    filter_rows(editor.loraSelectionSearch.text())
+                    empty.setVisible(not shown_rows)
                 rows_layout.activate()
                 scroll_bar.setValue(position)
             finally:
