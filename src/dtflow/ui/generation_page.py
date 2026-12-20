@@ -91,7 +91,7 @@ from dtflow.ui.generation_presenter import (
     values_from_request,
 )
 from dtflow.ui.generation_grid import GenerationGrid
-from dtflow.ui.inline_feedback import InlineNotice, edit_text
+from dtflow.ui.inline_feedback import InlineNotice, confirm_action, edit_text, feedback
 from dtflow.ui.progress_model import SOLO_QUEUE, ItemProgress, ProgressModel, ProgressSnapshot, QueueTotals
 from dtflow.core.advanced import check_first_pass, first_pass_size, unsupported_fields
 from dtflow.ui.advanced_panel import FIELD_WIDGETS as ADVANCED_FIELD_WIDGETS, AdvancedPanel
@@ -166,6 +166,8 @@ WIRED_CONTROLS = (
     "heightSpinBox",
     "guidanceSpinBox",
     "samplerCombo",
+    "videoShiftSpinBox",
+    "videoAutoShiftCheck",
     "suggestionLabel",
     "applySuggestionButton",
     "generationDomainCombo",
@@ -1190,6 +1192,10 @@ class GenerationPage:
                     "duration_seconds": duration_seconds(video_request.model_id, video_request.num_frames),
                     "start_image": video_request.start_image,
                     "start_image_sha256": video_request.start_image_sha256,
+                    "shift": video_request.advanced.shift if video_request.advanced else None,
+                    "resolution_dependent_shift": (
+                        video_request.advanced.resolution_dependent_shift if video_request.advanced else None
+                    ),
                 }
             )
         self._reuse_source_identity = source_identity
@@ -1312,10 +1318,15 @@ class GenerationPage:
             reason = video.blocker()
             button.setEnabled(not blocked and not no_model and not reason)
             button.setToolTip(reason)
-            self.page.queueGenerateButton.setEnabled(not self._busy and not no_model and not reason)
+            probe = video.model in rules.START_IMAGE_PROBES
+            self.page.queueGenerateButton.setEnabled(not self._busy and not no_model and not reason and not probe)
             self.page.queueGenerateButton.setToolTip(
                 reason
-                or "Queue this video: Repeat uses these settings; Plan uses the independent Queue draft. Start may use credits."
+                or (
+                    "This video checkpoint requires individual confirmation in Generate."
+                    if probe
+                    else "Queue this video: Repeat uses these settings; Plan uses the independent Queue draft. Start may use credits."
+                )
             )
             return
         if hasattr(self, "inpaint"):
@@ -1517,6 +1528,9 @@ class GenerationPage:
 
     def generate(self, edit: EditJob | None = None) -> bool:
         """Start one single run; returns whether it started. Refused while another run or service call is active."""
+        button = self.page.generateButton
+        if edit is None and button.property("confirmationPending") and feedback(self.page).commit(button):
+            return self._generating
         if self.inpaint.active and edit is None:
             self.inpaint.generate()
             return False
@@ -1590,6 +1604,8 @@ class GenerationPage:
         if edit is not None and request.batch_size * request.batch_count != 1:
             self._status(Presentation("error", "Invalid request", "Edit image and Controlnet run one image at a time."))
             return False
+        if request.model_id in rules.START_IMAGE_PROBES:
+            return self._confirm_video_probe(request, name, endpoint, note)
         self._reuse_source_identity = None
         self._submit(
             request,
@@ -1603,6 +1619,32 @@ class GenerationPage:
             manual=queued,
         )
         return True
+
+    def _confirm_video_probe(self, request, name, endpoint, note) -> bool:
+        if name != "cloud" or self._activity.dispatching or self._generating:
+            self._status(
+                Presentation("warning", "Video probe not started", "Use DT+ Cloud when no generation is running.")
+            )
+            return False
+        prefix, simulation = self.page.triggerPrefixCheck.isChecked(), self.simulation()
+
+        def run():
+            if self._busy or self._generating or self._activity.dispatching or self._backend() != (name, endpoint):
+                self._status(
+                    Presentation("warning", "Video probe not started", "Connection or activity changed. Try again.")
+                )
+                return
+            self._reuse_source_identity = None
+            self._submit(request, name, endpoint, (), prefix, simulation, None, note, video_probe=True)
+
+        confirm_action(
+            self.page,
+            self.page.generateButton,
+            "Try this video checkpoint on DT+?",
+            f"Send one start image to DT+ with {request.model_id}. This unverified run may use credits.",
+            run,
+        )
+        return False
 
     def _video_item(self) -> ItemProgress | None:
         """The running video's record: the queue's shared one for a queued click, else this page's own."""
@@ -1666,6 +1708,8 @@ class GenerationPage:
                 ("retry.of_request", request.request_id),
             ),
         )
+        if retried.model_id in rules.START_IMAGE_PROBES:
+            return self._confirm_video_probe(retried, name, endpoint, None)
         diagnostic_event(log, "generation.retry", level=logging.INFO, data={"backend": name})
         if self._last_manual and self.queue_run is not None:
             # A queued click reruns its own queue item in place: same settings, seed and staged inputs, a new attempt.
@@ -1693,7 +1737,9 @@ class GenerationPage:
         self._submit(retried, name, endpoint, asset_ids, prefix, simulation, edit, None)
         return True
 
-    def _submit(self, request, name, endpoint, asset_ids, prefix, simulation, edit, note, manual=False) -> None:
+    def _submit(
+        self, request, name, endpoint, asset_ids, prefix, simulation, edit, note, manual=False, *, video_probe=False
+    ) -> None:
         """Send one validated request snapshot; Generate and Retry both end here.
 
         ``manual`` hands a single image to the Queues page (#558): True creates its one-item queue, a queue id reruns
@@ -1780,7 +1826,7 @@ class GenerationPage:
             if edit is not None
             else self._generate
         )
-        extra = (edit,) if edit is not None else ()
+        extra = (video_probe,) if self._run_video else (edit,) if edit is not None else ()
         self._future = self._runner.submit(
             run(name, endpoint, request, self._saved(), asset_ids, prefix, simulation, *extra),
             self._generated,
@@ -1817,7 +1863,7 @@ class GenerationPage:
             selection, self._state, request, prefix=prefix, saved=saved, on_event=self._relay, asset_ids=asset_ids
         )
 
-    async def _generate_video(self, name, endpoint, request, saved, asset_ids, prefix, simulation):
+    async def _generate_video(self, name, endpoint, request, saved, asset_ids, prefix, simulation, video_probe=False):
         """One video: the clip takes minutes, so the image deadline does not apply (it ran up to 243 s at small sizes)."""
         selection = await asyncio.to_thread(selection_for, name, endpoint, self._state, **simulation)
         return await generate_once(
@@ -1829,6 +1875,7 @@ class GenerationPage:
             on_event=self._relay,
             asset_ids=asset_ids,
             timeouts=TimeoutPolicy(total=VIDEO_TOTAL_TIMEOUT),
+            allow_video_probe=video_probe,
         )
 
     async def _generate_pose(self, name, endpoint, request, saved, asset_ids, prefix, simulation, job):
@@ -2877,6 +2924,8 @@ class GenerationPage:
         current.update(application.values)
         values = form_from_document(current)
         self._apply(values)
+        if rules.is_video_model(values.model):
+            self.video.restore_shift(application.values)
         self.page.incrementSeedCheck.setChecked(
             application.values.get("increment_seed", self.increment_seed_preference)
         )
@@ -2998,14 +3047,18 @@ class GenerationPage:
             try:
                 values = self._draft_values()
                 save_preset(
-                    self._state, name, form_to_document(values), increment_seed=self.page.incrementSeedCheck.isChecked()
+                    self._state,
+                    name,
+                    form_to_document(values),
+                    increment_seed=self.page.incrementSeedCheck.isChecked(),
+                    video_shift=self.video.shift_settings(values.model) if rules.is_video_model(values.model) else None,
                 )
             except (ValidationError, OSError, ValueError) as exc:
                 self._status(Presentation("error", "Preset not saved", str(exc)))
                 return
             detail = f"{name.strip()} is available in the Draw Things preset library."
             if values.advanced is not None:
-                detail += " Advanced settings are not stored in presets; the preset keeps its own."
+                detail += " Other Advanced settings are not stored in presets and stay on this page."
             self._status(Presentation("ok", "Preset saved", detail))
             self._scan_configs()
 

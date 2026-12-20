@@ -728,7 +728,28 @@
             <item row="6" column="1">
              <widget class="QComboBox" name="samplerCombo"><property name="comboVariant" stdset="0"><string notr="true">form</string></property></widget>
             </item>
-            <item row="7" column="0" colspan="2">
+            <item row="7" column="0">
+             <widget class="QLabel" name="videoShiftLabel">
+              <property name="text"><string>Shift</string></property>
+              <property name="buddy"><cstring>videoShiftSpinBox</cstring></property>
+              <property name="textRole" stdset="0"><string notr="true">caption</string></property>
+             </widget>
+            </item>
+            <item row="7" column="1">
+             <widget class="QDoubleSpinBox" name="videoShiftSpinBox">
+              <property name="decimals"><number>2</number></property>
+              <property name="singleStep"><double>0.100000000000000</double></property>
+              <property name="keyboardTracking"><bool>false</bool></property>
+              <property name="toolTip"><string>Base video Shift. Turn off Auto Shift to keep this value fixed.</string></property>
+             </widget>
+            </item>
+            <item row="8" column="1">
+             <widget class="QCheckBox" name="videoAutoShiftCheck">
+              <property name="text"><string>Auto Shift</string></property>
+              <property name="toolTip"><string>Let Draw Things adjust the video Shift according to the resolution.</string></property>
+             </widget>
+            </item>
+            <item row="9" column="0" colspan="2">
              <widget class="QLabel" name="suggestionLabel">
               <property name="visible">
                <bool>false</bool>
@@ -741,7 +762,7 @@
               </property>
              </widget>
             </item>
-            <item row="8" column="1">
+            <item row="10" column="1">
              <widget class="QPushButton" name="applySuggestionButton">
               <property name="visible">
                <bool>false</bool>

@@ -15,12 +15,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, Signal
+from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QSignalBlocker, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QDoubleSpinBox, QLabel, QPushButton, QToolButton
 
 from dtflow.core import video as rules
+from dtflow.core.advanced import VIDEO_SHIFT_MAX, VIDEO_SHIFT_MIN, AdvancedSettings
 from dtflow.core.models import ResolvedGenerationRequest
 from dtflow.services import video_encode
 from dtflow.diagnostics import measurement
@@ -34,8 +35,7 @@ IMAGE_ONLY_REASON = "Not available for video: a video is one clip from text or o
 
 
 def _unverified(model: str) -> str:
-    """Name the selected file and the exact verified ones, so a near-identical name is not mistaken for them."""
-    return f"{model} is not verified for video yet. Verified: " + ", ".join(sorted(rules.SUPPORTED_VIDEO_MODELS)) + "."
+    return f"{model} is not supported for video generation."
 
 
 MAX_START_IMAGE_BYTES = 32 * 1024 * 1024
@@ -127,6 +127,16 @@ class VideoPanel(QObject):
         self._choice_problem = ""
         self._locked_tips: dict[str, str] = {}
         self._seen_video = False
+        self._shift: float | None = None
+        self._auto_shift: bool | None = None
+        self.shift = page.videoShiftSpinBox
+        self.auto_shift = page.videoAutoShiftCheck
+        self.shift.setRange(VIDEO_SHIFT_MIN, VIDEO_SHIFT_MAX)
+        self._shift_controls = (page.videoShiftLabel, self.shift, self.auto_shift)
+        for widget in self._shift_controls:
+            widget.hide()
+        self.shift.valueChanged.connect(self._shift_changed)
+        self.auto_shift.toggled.connect(self._auto_shift_changed)
         file = QFile(str(FORM))
         if not file.open(QIODevice.OpenModeFlag.ReadOnly):
             raise OSError("Video controls form could not be opened.")
@@ -182,10 +192,40 @@ class VideoPanel(QObject):
         if not now:
             self._hide_hover()
         self.frame.setVisible(now)
+        for widget in self._shift_controls:
+            widget.setVisible(now)
+        self._sync_shift_controls()
         if now != was:
             self._lock(now)
         self._activate_saved_source()
         self._sync()
+
+    def shift_settings(self, model: str) -> dict:
+        """Snapshot both video controls, including inherited defaults, for a named preset."""
+        profile = rules.video_profile(model)
+        extras = dict(profile.extras) if profile is not None else {}
+        return {
+            "shift": self._shift if self._shift is not None else float(extras.get("shift", 1.0)),
+            "resolution_dependent_shift": (
+                self._auto_shift
+                if self._auto_shift is not None
+                else bool(extras.get("resolution_dependent_shift", True))
+            ),
+        }
+
+    def _sync_shift_controls(self) -> None:
+        if not self.active:
+            return
+        settings = self.shift_settings(self.model)
+        with QSignalBlocker(self.shift), QSignalBlocker(self.auto_shift):
+            self.shift.setValue(settings["shift"])
+            self.auto_shift.setChecked(settings["resolution_dependent_shift"])
+
+    def _shift_changed(self, value: float) -> None:
+        self._shift = value
+
+    def _auto_shift_changed(self, value: bool) -> None:
+        self._auto_shift = value
 
     def set_generate_visible(self, visible: bool) -> None:
         """Track the actual workspace, not the hidden legacy Generate container."""
@@ -199,12 +239,26 @@ class VideoPanel(QObject):
         """Credential-free video draft values in the existing per-provider last-session document."""
         return {
             "duration_seconds": self.seconds.value(),
+            "shift": self._shift,
+            "resolution_dependent_shift": self._auto_shift,
             "start_image": str(self._start) if self._start is not None else None,
             "start_image_sha256": self._sha or None,
         }
 
+    def restore_shift(self, document: object) -> None:
+        """Restore only the video Shift controls; absent values inherit checkpoint defaults."""
+        settings = document if isinstance(document, dict) else {}
+        shift = settings.get("shift")
+        self._shift = (
+            float(shift) if type(shift) in (float, int) and VIDEO_SHIFT_MIN <= shift <= VIDEO_SHIFT_MAX else None
+        )
+        auto = settings.get("resolution_dependent_shift")
+        self._auto_shift = auto if type(auto) is bool else None
+        self._sync_shift_controls()
+
     def restore(self, document: object) -> None:
         """Restore a saved video draft without resetting it for the current checkpoint."""
+        self.restore_shift(document)
         if not isinstance(document, dict):
             return
         self._clear()
@@ -301,9 +355,11 @@ class VideoPanel(QObject):
                 "to inspect the full source and output crop. Click to replace."
             )
             if self._start is not None and self._start_info is not None
+            else "Click to choose the required start image."
+            if rules.requires_start_image(self.model)
             else "Click to choose a start image; leave empty for text to video."
             if accepts
-            else "A start image is only verified with LTX-2.3 (LTX-2 froze on it)."
+            else "This checkpoint does not support a start image in DTFlow."
         )
         self._sync_crop_preview()
         self.clear.setVisible(self._start is not None or self._loading)
@@ -334,6 +390,13 @@ class VideoPanel(QObject):
                 f"This checkpoint supports {low:.2f}–{high:.2f} s; the {duration:.2f} s draft is preserved. "
                 "Choose a compatible checkpoint or edit Duration."
             )
+        if (
+            rules.requires_start_image(self.model)
+            and self._start is None
+            and not self._loading
+            and not self._restore_pending
+        ):
+            return "Choose a start image for this checkpoint."
         if self._start is not None and not rules.accepts_start_image(self.model):
             return "This checkpoint cannot use a start image. Your image is preserved; choose a compatible checkpoint."
         return ""
@@ -480,8 +543,16 @@ class VideoPanel(QObject):
             raise ValidationError(self._choice_problem)
         if self._start is not None and self._start_source != self._backend_source():
             raise ValidationError("Connection changed; choose the start image again.")
+        advanced = request.advanced
+        if self._shift is not None or self._auto_shift is not None:
+            advanced = replace(
+                advanced or AdvancedSettings(),
+                shift=self._shift,
+                resolution_dependent_shift=self._auto_shift,
+            )
         return replace(
             request,
+            advanced=advanced,
             num_frames=self.frame_count,
             start_image=str(self._start) if self._start else None,
             start_image_sha256=self._sha or None,

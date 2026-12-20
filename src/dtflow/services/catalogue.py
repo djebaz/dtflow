@@ -19,6 +19,7 @@ from tempfile import NamedTemporaryFile
 
 from dtflow.core.model_profiles import community_model_ids, profile_for
 from dtflow.core.models import InventorySnapshot, listed_loras
+from dtflow.core.video import supported_video_model
 from dtflow.diagnostics import event as diagnostic_event
 
 log = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ FAMILY_LABELS = {
     "qwen_image": "Qwen Image",
     "wan_2_1": "WAN 2.1",
     "wan_2_2": "WAN 2.2",
-    "ltx_2": "LTX-2",
+    "ltx_2": "LTX-2 / 2.3",
     "pixart": "PixArt",
     "auraflow": "AuraFlow",
     "kandinsky": "Kandinsky",
@@ -489,6 +490,11 @@ class Catalogue:
         self._cached_view = CatalogueView(checkpoints, loras, unknown, other)
         return self._cached_view
 
+    @staticmethod
+    def default_checkpoint_tier(entry: CatalogueEntry, domain: str) -> bool:
+        """Show admitted video checkpoints in the video view without retiering the catalogue."""
+        return entry.tier == "prime" or (domain == "video" and supported_video_model(entry.identifier))
+
     def checkpoints(
         self,
         *,
@@ -503,7 +509,7 @@ class Catalogue:
         entries = (
             entry
             for entry in source
-            if (entry.tier == "prime" or include_niche)
+            if (include_niche or self.default_checkpoint_tier(entry, domain))
             and entry.supports_domain(domain)
             and (base_model is None or entry.base_model == base_model)
         )

@@ -6,6 +6,11 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 
 ## Added
 
+- Try ChronoEdit 14B from Generate with one start image and per-run confirmation. Choose a short 5- or 29-frame edit. ChronoEdit remains unverified on DT+, and probes cannot run in queues.
+- The Video model filter includes admitted checkpoints without **Include niche models**. FusionX T2V has a starting suggestion of 8 steps, UniPC Trailing and guidance 1; individual quantizations may behave differently.
+
+- Video generation exposes **Shift** and **Auto Shift** below Sampler. Leave them unchanged to use the checkpoint defaults, or turn off Auto Shift to use a fixed value. Named video presets remember both controls.
+
 - Plan a LoRA refinement grid at weights 0, 0.2, 0.5, 0.8, and 1. The pilot reuses exact-context images and sends only missing weights in one confirmed DT+ queue.
 
 - Private LoRA Discovery voting supports multi-image pass/fail answers: Ctrl+click or 1–4 toggles images, and Enter confirms the current question. Results separates this evidence from legacy preferences and controlled refinement (#690).
@@ -21,6 +26,8 @@ Changes through 6.6.1 are consolidated in [DTFlow 6.6.1](v6.6.1.md). The publish
 - Downloads can browse all Civitai LoRA families, not only those with DTFlow converters. Related model variants share browsing groups where appropriate; exact version/file choices remain available. Unsupported CKPT conversion no longer prevents downloading and retaining the original safetensors file (#670).
 
 ## Changed
+
+- Generate supports all bundled LTX-2 and LTX-2.3 checkpoints for text-to-video, plus single-checkpoint Wan text-to-video models, including FusionX and SkyReels v2. FusionX I2V and SkyReels v2 I2V support normal Generate and Queues with one required start image, as does the verified Wan 2.1 14B I2V 480p Q8P. LTX-2.3 Distilled 1.1 Q8P and Distilled Q6P also accept an optional start image when listed by DT+. Catalogue admission does not imply a verified DT+ run for every quantization (#532).
 
 - **Live** in Logs automatically follows the current session when you open it. Scroll back to the top of the newest page or click **Refresh** to resume following. Older sessions stay in manual-refresh mode (#704).
 
