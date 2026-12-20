@@ -337,6 +337,9 @@ def edit_lora_selection(
 
     update_hint(notice)
     rows_layout = editor.loraSelectionRowsLayout
+    if cache is not None:
+        # The trailing spacer, not the rows or their gaps, takes spare height while loading.
+        rows_layout.setStretch(rows_layout.count() - 1, 1)
     empty = editor.loraSelectionEmpty
     active_names = set(candidate_order) | {item.identifier for item in selected}
     label_counts = Counter(_display_label(name) for name in active_names)
@@ -350,6 +353,7 @@ def edit_lora_selection(
     extra: dict[str, list[float]] = {}  # multi_weight: the weights collected per LoRA
     rows: dict[str, QWidget] = {}
     row_families: dict[str, str] = {}
+    single_row_height = None
     pending: deque[str] = deque()
     visible_pending: set[str] = set()
     dates = {name: _date_value(value) for name, value in added_dates.items()}
@@ -494,6 +498,7 @@ def edit_lora_selection(
         mount: bool = True,
         opening_timing: PickerOpenTiming | None = None,
     ) -> QWidget:
+        nonlocal single_row_height
         form_started = monotonic_ns() if opening_timing is not None else 0
         row = _LoraSelectionRow(editor.loraSelectionRows)
         if opening_timing is not None:
@@ -597,6 +602,12 @@ def edit_lora_selection(
             update_count()
 
         row.setProperty("checkedSelection", checked)
+        if cache is not None:
+            # Use the styled controls' preferred height, not the current viewport geometry.
+            if single_row_height is None:
+                row.ensurePolished()
+                single_row_height = max(row.sizeHint().height(), row.minimumSizeHint().height())
+            row.setFixedHeight(single_row_height)
         check.toggled.connect(toggle_row)
         if mount and name in active_names:
             # Rows sit before the "no matches" label and the trailing spacer.
