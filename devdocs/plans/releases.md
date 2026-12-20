@@ -1,5 +1,7 @@
 # DTFlow release roadmap
 
+**6.6.2 preparation (2026-12-20):** [6.6.2 notes](../releases/v6.6.2.md) cover the merged changes since [6.6.1](https://github.com/djebaz/dtflow/releases/tag/v6.6.1), through `12aa0c7ca`. Keep CI and exact-artifact acceptance in the release evidence, not in the public notes. Follow the [release guide](../guides/releasing.md) for build and publication gates.
+
 **6.6.1 preparation (2026-12-02):** [6.6.0](https://github.com/djebaz/dtflow/releases/tag/v6.6.0) is the published baseline. [6.6.1 notes](../releases/v6.6.1.md) cover merged changes through `8fa1d6c2`: image ratings, slideshow Rate mode, rating filters and Analysis, descriptive Insights Overview, dependency updates and Actions maintenance. The owner selected 6.6.1 and the Windows Actions build/draft path; create `v6.6.1` on the approved merged release commit before dispatch. Exact-artifact Windows acceptance and FFmpeg corresponding-source review precede publication; pending gates belong in the [release plan](2026-12-02-release-6.6.1.md), not the final release notes.
 
 **6.6.0 preparation (2026-11-27):** [6.5.5](https://github.com/djebaz/dtflow/releases/tag/v6.5.5) is the published baseline. [6.6.0 notes](../releases/v6.6.0.md) cover merged changes through #647: advanced generation settings (HiRes, seed mode, tiled decoding), Controlnet Canny, depth and segmentation, Constant LoRAs, generation throughput and startup responsiveness, and the next-100-releases forecast. Windows acceptance of the exact executable precedes publication.

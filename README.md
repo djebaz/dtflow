@@ -41,7 +41,7 @@ Connection → Custom LoRAs offers experimental per-row **Quantize q8p** for sup
 
 ### Windows executable
 
-See [6.6.1 changes](devdocs/releases/v6.6.1.md); the published release and attached artifact identity establish availability. A draft is a release candidate, not a published release.
+See the [version notes](devdocs/releases/) for changes and upgrade guidance.
 
 Published releases attach a single-file Windows GUI executable to
 [GitHub Releases](https://github.com/djebaz/dtflow/releases). Download it, verify it against the
