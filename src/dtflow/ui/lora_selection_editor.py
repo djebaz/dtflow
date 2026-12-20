@@ -11,7 +11,7 @@ from time import monotonic_ns, thread_time_ns
 from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QLabel, QPushButton, QSlider, QWidget
+from PySide6.QtWidgets import QLabel, QLayout, QPushButton, QSlider, QWidget
 from shiboken6 import isValid
 
 from dtflow.core.models import LoRASelection
@@ -338,6 +338,8 @@ def edit_lora_selection(
     update_hint(notice)
     rows_layout = editor.loraSelectionRowsLayout
     if cache is not None:
+        # Expose the rows' minimum height to the scroll area as each block arrives.
+        rows_layout.setVerticalSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         # Keep spare height below the rows and keep the viewport width stable
         # when the first batch that needs a scrollbar arrives.
         rows_layout.setStretch(rows_layout.count() - 1, 1)
@@ -759,6 +761,7 @@ def edit_lora_selection(
                     visible_logged = True
                     show_loading(False)
                     filter_rows(editor.loraSelectionSearch.text())
+                rows_layout.activate()
                 scroll_bar.setValue(position)
             finally:
                 host.setUpdatesEnabled(updates)
