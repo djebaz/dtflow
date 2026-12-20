@@ -1603,7 +1603,29 @@ QWidget#LoRAStudy QPushButton {
   padding: 3px 8px;
 }
 QWidget#LoRAStudy QGroupBox[role="sectionCard"][selected="true"] {
-  border-color: ${color.focus};
+  border-color: ${color.runStart};
+}
+QWidget#LoRAStudy QLabel[role="studyVariantBadge"],
+QWidget#LoRAStudy QLabel[role="studySelectionMark"] {
+  background: ${color.sectionHeader};
+  border: 1px solid ${color.sectionBorder};
+  border-radius: ${size.inputRadius};
+  color: ${color.text};
+  font-size: 8pt;
+  font-weight: ${type.weightStrong};
+  padding: 3px 9px;
+}
+QWidget#LoRAStudy QLabel[role="studySelectionMark"] {
+  border-color: ${color.runStart};
+  color: ${color.ratingQualitySplit};
+}
+QWidget#LoRAStudy QLabel[role="studySelectionCount"][nonzero="true"] {
+  color: ${color.ratingQualitySplit};
+}
+QWidget#LoRAStudy QLabel[role="studyMutedValue"] {
+  color: ${color.secondary};
+  font-size: ${type.small};
+  font-weight: ${type.weightBody};
 }
 
 QLabel[textRole="section"] {

@@ -2,10 +2,12 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QIODevice, QPointF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap, QPolygonF
+from PySide6.QtCore import QFile, QIODevice, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap, QPolygonF
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QLineEdit, QPushButton, QTabWidget, QWidget
+
+from dtflow.ui.gallery_detail_preview import ASSETS
 
 FORM = Path(__file__).resolve().parents[2] / "src/dtflow/ui/forms/lora_study.ui"
 
@@ -49,6 +51,8 @@ def preview_lora_study(shell, out, state_names, capture):
     study = QPushButton("LoRA Study")
     study.setProperty("role", "galleryMode")
     study.setCheckable(True)
+    study.setIcon(QIcon(str(ASSETS / "flask-conical.svg")))
+    study.setIconSize(explorer.tab_buttons["triggers"].iconSize())
     study.setSizePolicy(explorer.tab_buttons["triggers"].sizePolicy())
     study.setMinimumWidth(explorer.tab_buttons["triggers"].minimumWidth())
     explorer.tab_group.addButton(study)
@@ -82,24 +86,24 @@ def preview_lora_study(shell, out, state_names, capture):
             companions = name == "lora-study-discovery-companions"
             variants = "ABCDE" if refining else "ABCD"
             selected = "BD" if effect or companions else ""
-            widget(QLabel, "caseStatus").setText(
-                f"Refine weight · demo-paper-grain · Question {2 if effect else 1} of 2"
-                if refining
-                else f"Discovery · Case 1 of 4 · Question {2 if companions else 1} of 2"
-            )
-            widget(QLabel, "caseContext").setText(
-                "Target: demo-paper-grain · A is the zero control · Positive weights hidden"
-                if effect
-                else "Target LoRA: demo-paper-grain"
-                if companions
-                else "Effective prompt: Illustrated hills under a paper moon."
-            )
-            widget(QLabel, "companionContext").setVisible(effect or companions)
-            widget(QLabel, "companionContext").setText(
-                "Fixed companions (not rated): demo-ink-outline"
-                if effect
-                else "Other LoRAs: demo-ink-outline · demo-soft-glow"
-            )
+            widget(QLabel, "caseStatus").setText("Refine weight" if refining else "Discovery · Case 1 of 4")
+            widget(QLabel, "questionNumber").setText(f"Question {2 if effect or companions else 1} of 2")
+            if effect:
+                context = ("Target LoRA:", "demo-paper-grain", "Fixed companions (not rated):", "demo-ink-outline")
+                widget(QLabel, "blindBadge").setText("Positive weights hidden")
+            elif companions:
+                context = ("Other LoRAs:", "demo-ink-outline · demo-soft-glow", "Target LoRA:", "demo-paper-grain")
+            else:
+                context = ("Prompt:", "Illustrated hills under a paper moon.", "", "")
+            for object_name, value in zip(
+                ("primaryContextLabel", "primaryContextValue", "secondaryContextLabel", "secondaryContextValue"),
+                context,
+                strict=True,
+            ):
+                field = widget(QLabel, object_name)
+                field.setTextFormat(Qt.TextFormat.PlainText)
+                field.setText(value)
+            widget(QWidget, "secondaryContext").setVisible(effect or companions)
             widget(QPushButton, "fullPrompt").setVisible(not effect and not companions)
             widget(QLabel, "voteQuestion").setText(
                 "Which images add enough of the intended target LoRA effect compared with the zero control?"
@@ -109,17 +113,16 @@ def preview_lora_study(shell, out, state_names, capture):
                 else "Which images follow the prompt well enough?"
             )
             widget(QLabel, "keyboardHint").setText(
-                "1–5 or Ctrl+click to select · Enter saves the selection · Only missing grades are recorded"
+                "1–5 (number row or numpad) or Ctrl+click to select · Enter saves · Only missing grades are recorded"
                 if refining
-                else "A–D answer directly · 1–4 or Ctrl+click select multiple · Enter saves the selection · Click to inspect"
+                else "A–D answer directly · 1–4 (number row or numpad) or Ctrl+click select multiple · Enter saves"
             )
-            widget(QLabel, "selectionStatus").setText(
-                "Prompt fidelity: Image B · Selected: B, D"
-                if companions
-                else "Selected: B, D"
-                if effect
-                else "No images selected"
-            )
+            previous = widget(QLabel, "previousAnswerStatus")
+            previous.setText("Prompt fidelity: Image B")
+            previous.setVisible(companions)
+            selection = widget(QLabel, "selectionStatus")
+            selection.setText(f"{len(selected)} selected · {', '.join(selected)}" if selected else "No images selected")
+            selection.setProperty("nonzero", bool(selected))
             widget(QPushButton, "editPreviousAnswer").setVisible(companions or effect)
             widget(QPushButton, "saveSelection").setEnabled(bool(selected))
             widget(QPushButton, "nonePass").setText(
@@ -129,6 +132,12 @@ def preview_lora_study(shell, out, state_names, capture):
                 card = widget(QGroupBox, f"variant{variant}Card")
                 card.setVisible(variant in variants)
                 card.setProperty("selected", variant in selected)
+                mark = widget(QLabel, f"selected{variant}")
+                policy = mark.sizePolicy()
+                policy.setRetainSizeWhenHidden(True)
+                mark.setSizePolicy(policy)
+                mark.setVisible(variant in selected)
+                widget(QLabel, f"control{variant}").setVisible(effect and variant == "A")
                 answer = widget(QPushButton, f"answer{variant}")
                 answer.setVisible(variant in variants)
                 if refining:
@@ -138,6 +147,7 @@ def preview_lora_study(shell, out, state_names, capture):
             for object_name in ("previousCase", "nextCase", "saveNote", "revealSettings"):
                 widget(QPushButton, object_name).setVisible(not refining)
             widget(QLineEdit, "voteNote").setVisible(not refining)
+            widget(QLabel, "revealWarning").setVisible(not refining)
             widget(QPushButton, "previousCase").setEnabled(False)
             widget(QPushButton, "nextCase").setEnabled(False)
             if refining:
@@ -145,12 +155,12 @@ def preview_lora_study(shell, out, state_names, capture):
                 results.layout().addWidget(widget(QWidget, "voteScreen"))
                 widget(QTabWidget, "studyTabs").setCurrentWidget(results)
             if effect:
-                widget(QGroupBox, "variantACard").setTitle("Image A · Zero control")
+                widget(QGroupBox, "variantACard").setAccessibleName("Image A, zero control")
                 widget(QPushButton, "answerA").setEnabled(False)
                 widget(QPushButton, "answerA").setText("A · Zero control")
             explorer.pages.addWidget(root)
             explorer.pages.setCurrentWidget(root)
-            widget(QPushButton, "answerB").setFocus(Qt.FocusReason.TabFocusReason)
+            widget(QPushButton, "inspectB" if effect else "inspectC").setFocus(Qt.FocusReason.TabFocusReason)
             QApplication.processEvents()
             for variant in variants:
                 canvas = widget(QLabel, f"variant{variant}")
@@ -163,6 +173,20 @@ def preview_lora_study(shell, out, state_names, capture):
                     )
                 )
             explorer.overlay.hide()  # the rating explorer queues its own first-show overlay
+            QApplication.processEvents()
+            bounds = []
+            artwork = []
+            for variant in variants:
+                card = widget(QGroupBox, f"variant{variant}Card")
+                at = card.mapTo(shell.form, QPoint())
+                bounds.append(f"{variant}=({at.x()},{at.y()},{card.width()},{card.height()})")
+                canvas = widget(QLabel, f"variant{variant}")
+                pixmap = canvas.pixmap()
+                inset = QPoint((canvas.width() - pixmap.width()) // 2, (canvas.height() - pixmap.height()) // 2)
+                at = canvas.mapTo(shell.form, inset)
+                artwork.append(f"{variant}=({at.x()},{at.y()},{pixmap.width()},{pixmap.height()})")
+            print(f"{name} card bounds: {' '.join(bounds)}", flush=True)
+            print(f"{name} artwork bounds: {' '.join(artwork)}", flush=True)
             capture(shell.form, out, name)
         finally:
             explorer.pages.removeWidget(root)
