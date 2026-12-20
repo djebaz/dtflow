@@ -27,7 +27,7 @@ from dtflow.core.models import (
     ValidationError,
 )
 from dtflow.diagnostics import asset_ref_data, event as diagnostic_event
-from dtflow.logging_setup import development_mode
+from dtflow.logging_setup import development_mode, perf_enabled
 from dtflow.persistence.asset_leases import AssetsBusyError
 from dtflow.services.catalogue import Catalogue, FAMILY_LABELS, bundled_exact_version, single_family_version
 from dtflow.core.models import KeyHoldings, listed_loras
@@ -72,7 +72,7 @@ from dtflow.ui.activity_strip import activity_strip
 from dtflow.ui.file_dialogs import QFileDialog
 from dtflow.ui.latest_relay import LatestRelay
 from dtflow.ui.lora_weight_row import LIST_HEIGHT, LoraWeightRow
-from dtflow.ui.lora_selection_editor import NOT_ON_KEY, _display_label, edit_lora_selection
+from dtflow.ui.lora_selection_editor import NOT_ON_KEY, PickerOpenTiming, _display_label, edit_lora_selection
 from dtflow.ui.prepare_lora_editor import PrepareBatchEditor
 from dtflow.ui.runner import AsyncRunner
 from dtflow.ui.source_details_view import safe_tooltip
@@ -588,7 +588,10 @@ class LoraAssetPanel:
 
     def add(self) -> None:
         """Edit the whole selection: check, uncheck and weigh every offered LoRA, then apply once."""
+        timing = PickerOpenTiming() if perf_enabled() else None
         candidates = self.choices()
+        if timing is not None:
+            timing.mark("compatible_candidates")
         marks = self.storage_marks()
         diagnostic_event(
             log,
@@ -619,14 +622,20 @@ class LoraAssetPanel:
                 if item.identifier not in before:
                     self._auto_bind(item.identifier)
 
+        if timing is not None:
+            timing.mark("storage_marks")
+        families = self.family_labels()
+        added_dates = self.added_dates()
+        if timing is not None:
+            timing.mark("family_labels_and_dates")
         self._picker_marks = edit_lora_selection(
             self.page,
             candidates=[name for name, _ in candidates],
             selected=self.loras,
             suggestions=dict(candidates),
-            families=self.family_labels(),
+            families=families,
             marks=marks,
-            added_dates=self.added_dates(),
+            added_dates=added_dates,
             sort_state=self._state,
             notice=(
                 None  # a chosen family without a checkpoint filters too
@@ -636,6 +645,7 @@ class LoraAssetPanel:
                 )
             ),
             callback=apply_selection,
+            timing=timing,
         )
 
     def remove(self) -> None:

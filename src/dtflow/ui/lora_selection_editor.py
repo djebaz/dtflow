@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
+from time import monotonic_ns, thread_time_ns
 
 from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -11,6 +12,7 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QLabel, QPushButton, QSlider, QWidget
 
 from dtflow.core.models import LoRASelection
+from dtflow.diagnostics import measurement
 from dtflow.persistence.settings import SettingsError, load_lora_picker_sort, save_lora_picker_sort
 from dtflow.services.lora_naming import display_label
 from dtflow.ui.inline_feedback import feedback
@@ -39,6 +41,47 @@ DEFAULT_WEIGHT = 1.0
 CHIP_HEIGHT = 24
 MIN_LIST_HEIGHT = 220
 LIST_HEIGHT_SHARE = 0.55  # the list may take up to this share of the window height before it scrolls
+
+
+class PickerOpenTiming:
+    """One bounded breakdown per Generate picker opening, only in performance mode."""
+
+    def __init__(self) -> None:
+        self.started_ns = self.previous_ns = monotonic_ns()
+        self.cpu_started_ns = thread_time_ns()
+        self.phases: dict[str, float] = {}
+        self.row_form_ns = 0
+
+    def mark(self, phase: str) -> None:
+        now = monotonic_ns()
+        self.phases[phase] = (now - self.previous_ns) / 1_000_000
+        self.previous_ns = now
+
+
+class _PickerFirstPaint(QObject):
+    def __init__(self, viewport: QWidget, timing: PickerOpenTiming, rows: int) -> None:
+        super().__init__(viewport)
+        self.timing = timing
+        self.rows = rows
+        viewport.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.Paint:
+            now = monotonic_ns()
+            timing = self.timing
+            watched.removeEventFilter(self)
+            measurement(
+                log,
+                "ui.lora_picker_open",
+                rows=self.rows,
+                elapsed_ms=(now - timing.started_ns) / 1_000_000,
+                cpu_ms=(thread_time_ns() - timing.cpu_started_ns) / 1_000_000,
+                phases_ms=timing.phases,
+                row_form_ms=timing.row_form_ns / 1_000_000,
+                to_viewport_paint_ms=(now - timing.previous_ns) / 1_000_000,
+            )
+            self.deleteLater()
+        return False
 
 
 def _load(name: str, parent: QWidget | None) -> QWidget:
@@ -208,6 +251,7 @@ def edit_lora_selection(
     hint: str | None = None,
     notice: str | None = None,
     multi_weight: bool = False,
+    timing: PickerOpenTiming | None = None,
 ) -> Callable[[dict[str, str]], None]:
     """Show every offered LoRA with a checkbox and a 0.0–3.0 weight slider; Apply replaces the selection once.
 
@@ -218,7 +262,11 @@ def edit_lora_selection(
     With ``multi_weight`` each row also has a **+** that collects the slider's weight as a chip (click a chip to drop
     it; clicking or releasing a drag anywhere on the slider does the same); a checked LoRA then yields one pair per collected weight, or one at the slider's weight when none were added.
     """
+    if timing is not None:
+        timing.mark("editor_inputs")
     editor = _load("lora_selection_editor.ui", None)
+    if timing is not None:
+        timing.mark("editor_form")
     wheel_step = _WheelStep(editor)
     if hint:
         editor.loraSelectionHint.setText(hint)
@@ -251,6 +299,9 @@ def edit_lora_selection(
             sort.setCurrentIndex(max(0, sort.findData(load_lora_picker_sort(sort_state))))
         except SettingsError:
             log.warning("LoRA picker sort preference could not be read.")
+
+    if timing is not None:
+        timing.mark("setup_and_sort_preference")
 
     def reorder_rows() -> None:
         """Sort each selection group independently without changing candidate or execution order."""
@@ -334,7 +385,10 @@ def edit_lora_selection(
             sync_pill(name)
 
     def add_row(name: str, *, checked: bool, weight: float, top: bool = False) -> QWidget:
+        form_started = monotonic_ns() if timing is not None else 0
         row = _load("lora_selection_row.ui", editor.loraSelectionRows)
+        if timing is not None:
+            timing.row_form_ns += monotonic_ns() - form_started
         row.setProperty("identifier", name)
         check, slider, label = row.loraSelectionCheck, row.loraSelectionSlider, row.loraSelectionWeight
         family = families.get(name, "Unknown")
@@ -480,6 +534,9 @@ def edit_lora_selection(
         update_count()
         editor.loraSelectionScroll.ensureWidgetVisible(row)
 
+    if timing is not None:
+        timing.mark("build_rows")
+
     panel = feedback(parent)
 
     def accept() -> None:
@@ -511,6 +568,11 @@ def edit_lora_selection(
     content = editor.loraSelectionRows.sizeHint().height() + 2 * editor.loraSelectionScroll.frameWidth()
     limit = max(MIN_LIST_HEIGHT, int(window.height() * LIST_HEIGHT_SHARE))
     editor.loraSelectionScroll.setMinimumHeight(min(content, limit))
+    if timing is not None:
+        timing.mark("filter_sort_and_layout")
     panel.editor(title, editor, "Apply", accept, primary=True)
     editor.loraSelectionSearch.setFocus()
+    if timing is not None:
+        timing.mark("mount_and_focus")
+        editor._picker_first_paint = _PickerFirstPaint(editor.loraSelectionScroll.viewport(), timing, len(rows))
     return apply_marks
