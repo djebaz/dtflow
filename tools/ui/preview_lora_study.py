@@ -37,6 +37,7 @@ def preview_lora_study(out, state_names, capture):
         if root is None:
             raise RuntimeError("Could not load LoRA Study design form.")
         try:
+
             def widget(cls, object_name, view=root):
                 child = view.findChild(cls, object_name)
                 if child is None:
