@@ -16,6 +16,7 @@ from shiboken6 import isValid
 
 from dtflow.core.models import LoRASelection
 from dtflow.diagnostics import measurement
+from dtflow.logging_setup import perf_enabled
 from dtflow.persistence.settings import SettingsError, load_lora_picker_sort, save_lora_picker_sort
 from dtflow.services.lora_naming import display_label
 from dtflow.ui._lora_selection_row_form import Ui_LoraSelectionRow
@@ -50,7 +51,7 @@ LIST_HEIGHT_SHARE = 0.55  # the list may take up to this share of the window hei
 
 
 class PickerOpenTiming:
-    """One bounded breakdown per Generate picker opening, only in performance mode."""
+    """One bounded breakdown per picker opening, only in performance mode."""
 
     def __init__(self) -> None:
         self.started_ns = self.previous_ns = monotonic_ns()
@@ -59,6 +60,12 @@ class PickerOpenTiming:
         self.row_form_ns = 0
         self.rows_built = 0
         self.cache_hit = False
+        self.reused_rows = 0
+        self.surface = "other"
+        self.weight_mode = "single"
+
+    def context(self) -> dict[str, str | int]:
+        return {"surface": self.surface, "weight_mode": self.weight_mode, "reused_rows": self.reused_rows}
 
     def mark(self, phase: str) -> None:
         now = monotonic_ns()
@@ -82,6 +89,7 @@ class _PickerFirstPaint(QObject):
             measurement(
                 log,
                 "ui.lora_picker_open",
+                **timing.context(),
                 rows=self.rows,
                 cached_rows=self.cached_rows,
                 cache_hit=timing.cache_hit,
@@ -296,6 +304,13 @@ def edit_lora_selection(
     With ``multi_weight`` each row also has a **+** that collects the slider's weight as a chip (click a chip to drop
     it; clicking or releasing a drag anywhere on the slider does the same); a checked LoRA then yields one pair per collected weight, or one at the slider's weight when none were added.
     """
+    if timing is None and perf_enabled():
+        timing = PickerOpenTiming()
+    if timing is not None:
+        surface = cache_scope or "other"
+        timing.surface = surface if surface in ("generate", "queues", "workflows") else "other"
+        timing.weight_mode = "multi" if multi_weight else "single"
+
     suggestions = suggestions or {}
     families = families or {}
     marks = marks or {}  # DT+ storage hint per LoRA; display only, never filters or blocks
@@ -749,6 +764,30 @@ def edit_lora_selection(
         loading.setSizePolicy(policy)
         show_loading(bool(visible_pending))
 
+    def log_visible_ready() -> None:
+        if build_timing is not None:
+            measurement(
+                log,
+                "ui.lora_picker_visible_ready",
+                **build_timing.context(),
+                elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
+                rows=len(active_names),
+                rows_built=build_timing.rows_built,
+            )
+
+    def log_pool_ready() -> None:
+        nonlocal build_timing
+        if build_timing is not None:
+            measurement(
+                log,
+                "ui.lora_picker_pool_ready",
+                **build_timing.context(),
+                elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
+                cached_rows=len(rows),
+                rows_built=build_timing.rows_built,
+            )
+            build_timing = None
+
     def build_slice() -> None:
         nonlocal visible_logged, build_timing
         if not editor.isVisible():
@@ -790,25 +829,12 @@ def edit_lora_selection(
             finally:
                 host.setUpdatesEnabled(updates)
 
-        if visible_ready and build_timing is not None:
-            measurement(
-                log,
-                "ui.lora_picker_visible_ready",
-                elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
-                rows=len(active_names),
-                rows_built=build_timing.rows_built,
-            )
+        if visible_ready:
+            log_visible_ready()
         if pending:
             builder.start(0)
-        elif build_timing is not None:
-            measurement(
-                log,
-                "ui.lora_picker_pool_ready",
-                elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
-                cached_rows=len(rows),
-                rows_built=build_timing.rows_built,
-            )
-            build_timing = None
+        else:
+            log_pool_ready()
 
     builder.timeout.connect(build_slice)
     if cache is not None:
@@ -839,8 +865,12 @@ def edit_lora_selection(
             editor._picker_first_paint = _PickerFirstPaint(
                 viewport, opening_timing, len(active_names), len(rows)
             )
+        if visible_logged:
+            log_visible_ready()
         if pending:
             builder.start(0)
+        else:
+            log_pool_ready()
 
     def drop_row(name: str) -> None:
         stale = rows.pop(name)
@@ -882,6 +912,8 @@ def edit_lora_selection(
         current_order[:] = requested
         ordered_names = tuple(dict.fromkeys((*requested, *candidate_order)))
         offered = set(ordered_names)
+        if opening_timing is not None:
+            opening_timing.reused_rows = len(offered & rows.keys())
         visibility_changed = active_names != offered
         for name in (active_names - offered) & rows.keys():
             row = rows[name]
