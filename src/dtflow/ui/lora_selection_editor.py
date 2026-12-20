@@ -45,7 +45,7 @@ WEIGHT_STEPS = 20  # slider ticks per 1.0 of weight: 0.05 per tick, per arrow ke
 DEFAULT_WEIGHT = 1.0
 CHIP_HEIGHT = 24
 MIN_LIST_HEIGHT = 220
-BUILD_SLICE_NS = 8_000_000
+ROW_BATCH_SIZE = 20
 LIST_HEIGHT_SHARE = 0.55  # the list may take up to this share of the window height before it scrolls
 
 
@@ -486,7 +486,13 @@ def edit_lora_selection(
             sync_pill(name)
 
     def add_row(
-        name: str, *, checked: bool, weight: float, top: bool = False, opening_timing: PickerOpenTiming | None = None
+        name: str,
+        *,
+        checked: bool,
+        weight: float,
+        top: bool = False,
+        mount: bool = True,
+        opening_timing: PickerOpenTiming | None = None,
     ) -> QWidget:
         form_started = monotonic_ns() if opening_timing is not None else 0
         row = _LoraSelectionRow(editor.loraSelectionRows)
@@ -592,7 +598,7 @@ def edit_lora_selection(
 
         row.setProperty("checkedSelection", checked)
         check.toggled.connect(toggle_row)
-        if name in active_names:
+        if mount and name in active_names:
             # Rows sit before the "no matches" label and the trailing spacer.
             rows_layout.insertWidget(0 if top else rows_layout.indexOf(empty), row)
         else:
@@ -698,6 +704,10 @@ def edit_lora_selection(
         pending.extend(sorted_names(visible_pending))
         pending.extend(sorted((known_names or set()) - active_names - rows.keys()))
         visible_logged = not visible_pending
+        loading = editor.loraSelectionLoading
+        policy = loading.sizePolicy()
+        policy.setRetainSizeWhenHidden(bool(visible_pending))
+        loading.setSizePolicy(policy)
         show_loading(bool(visible_pending))
 
     def build_slice() -> None:
@@ -706,31 +716,47 @@ def edit_lora_selection(
             show_loading(False)
             build_timing = None
             return
-        deadline = monotonic_ns() + BUILD_SLICE_NS
-        needle = editor.loraSelectionSearch.text().casefold().strip()
-        while pending:
+        batch: list[tuple[str, QWidget]] = []
+        visible_batch = bool(visible_pending)
+        for _ in range(ROW_BATCH_SIZE):
+            if not pending or (visible_batch and not visible_pending):
+                break
             name = pending.popleft()
             if name not in rows:
-                row = add_row(name, checked=False, weight=DEFAULT_WEIGHT, opening_timing=build_timing)
-                if name in active_names and not matches(name, needle):
-                    row.hide()
+                row = add_row(name, checked=False, weight=DEFAULT_WEIGHT, mount=False, opening_timing=build_timing)
+                if name in active_names:
+                    batch.append((name, row))
             visible_pending.discard(name)
-            if not visible_pending and not visible_logged:
-                visible_logged = True
-                show_loading(False)
-                reorder_rows()
-                filter_rows(editor.loraSelectionSearch.text())
-                if build_timing is not None:
-                    measurement(
-                        log,
-                        "ui.lora_picker_visible_ready",
-                        elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
-                        rows=len(active_names),
-                        rows_built=build_timing.rows_built,
-                    )
-                break  # Let Qt paint the usable list before warming other families.
-            if monotonic_ns() >= deadline:
-                break
+
+        visible_ready = not visible_pending and not visible_logged
+        if batch or visible_ready:
+            host = editor.loraSelectionRows
+            scroll_bar = editor.loraSelectionScroll.verticalScrollBar()
+            position = scroll_bar.value()
+            updates = host.updatesEnabled()
+            host.setUpdatesEnabled(False)
+            try:
+                needle = editor.loraSelectionSearch.text().casefold().strip()
+                for name, row in batch:
+                    rows_layout.insertWidget(rows_layout.indexOf(empty), row)
+                    row.setVisible(matches(name, needle))
+                if visible_ready:
+                    visible_logged = True
+                    show_loading(False)
+                    reorder_rows()
+                    filter_rows(editor.loraSelectionSearch.text())
+                scroll_bar.setValue(position)
+            finally:
+                host.setUpdatesEnabled(updates)
+
+        if visible_ready and build_timing is not None:
+            measurement(
+                log,
+                "ui.lora_picker_visible_ready",
+                elapsed_ms=(monotonic_ns() - build_timing.started_ns) / 1_000_000,
+                rows=len(active_names),
+                rows_built=build_timing.rows_built,
+            )
         if pending:
             builder.start(0)
         elif build_timing is not None:
