@@ -258,7 +258,7 @@ def format_weight(weight: float) -> str:
 
 @dataclass
 class LoraSelectionCache:
-    """One mounted picker per Generate page; other callers still use disposable editors."""
+    """Retain picker widgets independently of the selection applied by the caller."""
 
     key: tuple | None = None
     editor: QWidget | None = None
@@ -284,6 +284,7 @@ def edit_lora_selection(
     timing: PickerOpenTiming | None = None,
     cache: LoraSelectionCache | None = None,
     catalogue_names: set[str] | None = None,
+    cache_scope: str | None = None,
 ) -> Callable[[dict[str, str]], None]:
     """Show every offered LoRA with a checkbox and a 0.0–3.0 weight slider; Apply replaces the selection once.
 
@@ -299,13 +300,21 @@ def edit_lora_selection(
     marks = marks or {}  # DT+ storage hint per LoRA; display only, never filters or blocks
     added_dates = added_dates or {}
     candidate_order = tuple(dict.fromkeys(name for name in candidates if name))
-    if multi_weight:  # Queue multi-weight drafts remain disposable.
-        cache = None
+    window = parent.window()
+    if cache is None and cache_scope is not None:
+        # A caller's draft widgets can be rebuilt; the shared inline panel lives on the window.
+        caches = getattr(window, "_lora_selection_caches", None)
+        if caches is None:
+            caches = window._lora_selection_caches = {}
+        cache = caches.setdefault((cache_scope, multi_weight), LoraSelectionCache())
+
     cache_key = None
     if cache is not None:
-        cache_key = (title, hint, sort_state)
+        cache_key = (sort_state, multi_weight)
         if cache.key == cache_key and cache.editor is not None and isValid(cache.editor):
             cache.reopen(
+                title,
+                hint,
                 selected,
                 candidate_order,
                 suggestions,
@@ -328,7 +337,8 @@ def edit_lora_selection(
     if timing is not None:
         timing.mark("editor_form")
     wheel_step = _WheelStep(editor)
-    base_hint = hint or editor.loraSelectionHint.text()
+    default_hint = editor.loraSelectionHint.text()
+    base_hint = hint or default_hint
 
     def update_hint(current_notice: str | None) -> None:
         text = f"{base_hint}\n{current_notice}" if current_notice else base_hint
@@ -355,6 +365,7 @@ def edit_lora_selection(
 
     weights: dict[str, float] = {}
     extra: dict[str, list[float]] = {}  # multi_weight: the weights collected per LoRA
+    refresh_chips: dict[str, Callable[[], None]] = {}
     rows: dict[str, QWidget] = {}
     row_families: dict[str, str] = {}
     single_row_height = None
@@ -498,6 +509,7 @@ def edit_lora_selection(
         *,
         checked: bool,
         weight: float,
+        chips_to_load: Sequence[float] = (),
         top: bool = False,
         mount: bool = True,
         opening_timing: PickerOpenTiming | None = None,
@@ -558,7 +570,7 @@ def edit_lora_selection(
         slider.installEventFilter(wheel_step)
         row.installEventFilter(_ToggleRow(row))
         if multi_weight:
-            extra[name] = list(collected[name]) if len(collected.get(name, ())) > 1 else []
+            extra[name] = list(chips_to_load) if len(chips_to_load) > 1 else []
             row.loraSelectionAddWeightButton.setVisible(True)
             row.loraSelectionAddWeightButton.setAccessibleName(f"Add weight for {_display_label(name)}")
 
@@ -597,6 +609,7 @@ def edit_lora_selection(
 
             row.loraSelectionAddWeightButton.clicked.connect(add_weight)
             slider.installEventFilter(_ClickToAdd(row, add_weight))
+            refresh_chips[name] = render_chips
             render_chips()  # several loaded weights start as chips
 
         def toggle_row(checked: bool) -> None:
@@ -606,8 +619,8 @@ def edit_lora_selection(
             update_count()
 
         row.setProperty("checkedSelection", checked)
-        if cache is not None:
-            # Use the styled controls' preferred height, not the current viewport geometry.
+        if cache is not None and not multi_weight:
+            # Multi-weight rows must grow when chips are added.
             if single_row_height is None:
                 row.ensurePolished()
                 single_row_height = max(row.sizeHint().height(), row.minimumSizeHint().height())
@@ -620,13 +633,16 @@ def edit_lora_selection(
             row.hide()
         return row
 
-    # A loaded request may repeat an identifier; the last weight wins, as when the selection is applied.
-    current = {item.identifier: item.weight for item in selected}
-    collected: dict[str, list[float]] = {}  # every loaded weight per LoRA, repeats kept (a Pair repeats weights)
-    for item in selected:
-        collected.setdefault(item.identifier, []).append(item.weight)
+    def group_weights(selection: Sequence[LoRASelection]) -> dict[str, list[float]]:
+        collected: dict[str, list[float]] = {}
+        for item in selection:
+            collected.setdefault(item.identifier, []).append(item.weight)
+        return collected
+
+    # Keep repeated weights in request order; the slider starts on the last one.
+    current = group_weights(selected)
     for name in sorted_names(current):
-        add_row(name, checked=True, weight=current[name], opening_timing=timing)
+        add_row(name, checked=True, weight=current[name][-1], chips_to_load=current[name], opening_timing=timing)
     if cache is None:
         for name in candidate_order:
             if name not in current:
@@ -793,7 +809,6 @@ def edit_lora_selection(
     update_count()
 
     def show_picker(opening_timing: PickerOpenTiming | None) -> None:
-        window = parent.window()
         scroll = editor.loraSelectionScroll
         content = editor.loraSelectionRows.sizeHint().height() + 2 * scroll.frameWidth()
         limit = max(MIN_LIST_HEIGHT, int(window.height() * LIST_HEIGHT_SHARE))
@@ -826,8 +841,13 @@ def edit_lora_selection(
         stale.deleteLater()
         del weights[name]
         del row_families[name]
+        if multi_weight:
+            del extra[name]
+            del refresh_chips[name]
 
     def reopen(
+        new_title,
+        new_hint,
         selection,
         new_candidates,
         new_suggestions,
@@ -839,14 +859,15 @@ def edit_lora_selection(
         new_callback,
         opening_timing,
     ) -> None:
-        nonlocal callback, candidate_order, suggestions, families, dates, label_counts
+        nonlocal callback, candidate_order, suggestions, families, dates, label_counts, title, base_hint
         callback = new_callback
+        title, base_hint = new_title, new_hint or default_hint
         candidate_order = new_candidates
         suggestions, families = new_suggestions, new_families
         if opening_timing is not None:
             opening_timing.cache_hit = True  # editor reused; rows_built reports partial misses
             opening_timing.mark("cache_lookup")
-        requested = {item.identifier: item.weight for item in selection}
+        requested = group_weights(selection)
         current_order[:] = requested
         ordered_names = tuple(dict.fromkeys((*requested, *candidate_order)))
         offered = set(ordered_names)
@@ -871,7 +892,13 @@ def edit_lora_selection(
         update_hint(new_notice)
         for name in sorted_names(requested):
             if name not in rows:
-                add_row(name, checked=True, weight=requested[name], opening_timing=opening_timing)
+                add_row(
+                    name,
+                    checked=True,
+                    weight=requested[name][-1],
+                    chips_to_load=requested[name],
+                    opening_timing=opening_timing,
+                )
                 reorder = True
         if opening_timing is not None:
             opening_timing.mark("reconcile_catalogue_rows")
@@ -902,7 +929,13 @@ def edit_lora_selection(
                 row.style().unpolish(row)
                 row.style().polish(row)
                 reorder = True
-            weight = requested.get(name, DEFAULT_WEIGHT)
+            applied = requested.get(name, [])
+            if multi_weight:
+                applied_chips = applied if len(applied) > 1 else []
+                if extra[name] != applied_chips:
+                    extra[name] = list(applied_chips)
+                    refresh_chips[name]()
+            weight = applied[-1] if applied else DEFAULT_WEIGHT
             if weights[name] != weight:
                 weights[name] = weight
                 with QSignalBlocker(slider):

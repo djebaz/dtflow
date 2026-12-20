@@ -373,6 +373,7 @@ class ValueChips(QWidget):
             sort_state=self._sort_state,
             notice=self._notice() if self._notice is not None else None,
             multi_weight=self._multi_weight,
+            cache_scope="queues",
             callback=lambda chosen: apply(convert(chosen)),
             hint=self._editor_hint
             or (

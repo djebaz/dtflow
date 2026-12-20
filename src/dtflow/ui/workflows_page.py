@@ -1359,6 +1359,7 @@ class WorkflowsPage(QObject):
                     sort_state=self.state,
                     title=f"LoRAs · node {node_id}",
                     notice=lora_notice,
+                    cache_scope="workflows",
                     callback=lambda chosen: self._set_loras(node_id, param, chosen),
                 )
 
