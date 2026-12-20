@@ -1,5 +1,9 @@
 # Current development status
 
+## In preparation: 6.6.2 (2026-12-20)
+
+[6.6.2 release notes](releases/v6.6.2.md) consolidate the merged video catalogue, LoRA browsing and metadata, Gallery framing, seed, dropdown and Logs changes through main commit `12aa0c7ca`. Version preparation does not establish a published release or acceptance of a Windows executable.
+
 ## In review: centralized LoRA descriptive metadata (#668, PR #675; 2026-12-06)
 
 Phase 5 custom-asset refinement centralizes retained file/provider declarations and legacy training metadata in the existing asset SQLite database. Source-aware records, output-associated legacy migration and shared local readers preserve user edits and keep descriptive data advisory; public provider details, timestamped statistics and generation examples use separately retrievable JSON columns; conversion, provider requests and upload consent are unchanged. The [implementation contract](plans/2026-12-06-lora-descriptive-metadata.md) records bounds, field mapping, diagnostics and failure behavior. Static checks/imports are separate from CI, migration-fault/source-deletion scenarios and owner Windows acceptance, which remain unverified.
