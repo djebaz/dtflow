@@ -64,10 +64,11 @@ class PickerOpenTiming:
 
 
 class _PickerFirstPaint(QObject):
-    def __init__(self, viewport: QWidget, timing: PickerOpenTiming, rows: int) -> None:
+    def __init__(self, viewport: QWidget, timing: PickerOpenTiming, rows: int, cached_rows: int) -> None:
         super().__init__(viewport)
         self.timing = timing
         self.rows = rows
+        self.cached_rows = cached_rows
         viewport.installEventFilter(self)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
@@ -79,6 +80,7 @@ class _PickerFirstPaint(QObject):
                 log,
                 "ui.lora_picker_open",
                 rows=self.rows,
+                cached_rows=self.cached_rows,
                 cache_hit=timing.cache_hit,
                 rows_built=timing.rows_built,
                 elapsed_ms=(now - timing.started_ns) / 1_000_000,
@@ -426,6 +428,31 @@ def edit_lora_selection(
             f"Use {_display_label(name)}, family {family}" + (", not on the DT+ key" if wanted else "")
         )
 
+    def update_row_family(name: str) -> None:
+        row = rows[name]
+        family = families.get(name, "Unknown")
+        family_name, status = family_status(family)
+        check = row.loraSelectionCheck
+        label = shown(name) if status is not None else f"{shown(name)} · {family_name}"
+        if check.text() != label:
+            check.setText(label)
+        if row_families.get(name) == family:
+            return
+
+        initialized = name in row_families
+        row_families[name] = family
+        pill = row.findChild(QLabel, "loraStatusPill")
+        text, state, explanation = status or ("", "", "")
+        old_state = pill.property("state")
+        pill.setText(text)
+        pill.setProperty("state", state)
+        pill.setVisible(status is not None)
+        pill.setToolTip(explanation)
+        if initialized and state != old_state:
+            pill.style().unpolish(pill)
+            pill.style().polish(pill)
+        sync_pill(name)
+
     def apply_marks(new: dict[str, str]) -> None:
         """Late storage hints (the key's stored list arrived while this editor was open)."""
         current_marks.clear()
@@ -443,12 +470,8 @@ def edit_lora_selection(
             opening_timing.rows_built += 1
         row.setProperty("identifier", name)
         check, slider, label = row.loraSelectionCheck, row.loraSelectionSlider, row.loraSelectionWeight
-        family = row_families[name] = families.get(name, "Unknown")
-        family_name, status = family_status(family)
-        check.setText(shown(name) if status is not None else f"{shown(name)} · {family_name}")  # the pill says the rest
-        text, state, explanation = status or ("", "", "")
         for slot, (pill_text, pill_state, width) in enumerate(
-            ((text, state, STATUS_PILL_WIDTH), ("not on key", "warning", KEY_PILL_WIDTH))
+            (("", "", STATUS_PILL_WIDTH), ("not on key", "warning", KEY_PILL_WIDTH))
         ):
             pill = QLabel(pill_text, row)
             pill.setObjectName("loraStatusPill" if slot == 0 else "loraKeyPill")
@@ -458,17 +481,15 @@ def edit_lora_selection(
             policy = pill.sizePolicy()
             policy.setRetainSizeWhenHidden(True)
             pill.setSizePolicy(policy)
-            pill.setVisible(slot == 0 and status is not None)
-            if slot == 0:
-                pill.setToolTip(explanation)  # its own tooltip wins over the row's metadata card
+            pill.hide()
             row.loraSelectionRowLayout.insertWidget(1 + slot, pill)
         check.setChecked(checked)
         rows[name] = row
-        sync_pill(name)
+        update_row_family(name)
 
         def lead() -> str:
             suggestion = suggestions.get(name)
-            text = f"{name}\nFamily: {family_status(family)[0]}"
+            text = f"{name}\nFamily: {family_status(families.get(name, 'Unknown'))[0]}"
             if current_marks.get(name) == NOT_ON_KEY:
                 text += (
                     "\nNot on the selected DT+ key. It is restored automatically at generation and may use key storage."
@@ -548,7 +569,8 @@ def edit_lora_selection(
         check.toggled.connect(toggle_row)
         # Rows sit before the "no matches" label and the trailing spacer.
         rows_layout.insertWidget(0 if top else len(rows), row)
-        rows[name] = row
+        if name not in active_names:
+            row.hide()
         return row
 
     # A loaded request may repeat an identifier; the last weight wins, as when the selection is applied.
@@ -560,6 +582,9 @@ def edit_lora_selection(
         add_row(name, checked=True, weight=weight, opening_timing=timing)
     for name in candidate_order:
         if name not in current:
+            add_row(name, checked=False, weight=DEFAULT_WEIGHT, opening_timing=timing)
+    if cache is not None:
+        for name in sorted((catalogue_names or set()) - rows.keys()):
             add_row(name, checked=False, weight=DEFAULT_WEIGHT, opening_timing=timing)
 
     def filter_rows(query: str = "") -> None:
@@ -645,7 +670,9 @@ def edit_lora_selection(
             if previous is not None and isValid(previous):
                 viewport.removeEventFilter(previous)
                 previous.deleteLater()
-            editor._picker_first_paint = _PickerFirstPaint(viewport, opening_timing, len(active_names))
+            editor._picker_first_paint = _PickerFirstPaint(
+                viewport, opening_timing, len(active_names), len(rows)
+            )
 
     def drop_row(name: str) -> None:
         stale = rows.pop(name)
@@ -693,17 +720,14 @@ def edit_lora_selection(
         )
         dates = new_date_values
         update_hint(new_notice)
-        for name in ordered_names:
-            if name in rows and row_families[name] != families.get(name, "Unknown"):
-                drop_row(name)
-            if name not in rows:
-                add_row(
-                    name,
-                    checked=name in requested,
-                    weight=requested.get(name, DEFAULT_WEIGHT),
-                    opening_timing=opening_timing,
-                )
-                reorder = True
+        for name in sorted(allowed - rows.keys()):
+            add_row(
+                name,
+                checked=name in requested,
+                weight=requested.get(name, DEFAULT_WEIGHT),
+                opening_timing=opening_timing,
+            )
+            reorder |= name in offered
         if opening_timing is not None:
             opening_timing.mark("reconcile_catalogue_rows")
 
@@ -721,10 +745,7 @@ def edit_lora_selection(
         for name in ordered_names:
             row = rows[name]
             check, slider = row.loraSelectionCheck, row.loraSelectionSlider
-            family_name, status = family_status(row_families[name])
-            label = shown(name) if status is not None else f"{shown(name)} · {family_name}"
-            if check.text() != label:
-                check.setText(label)
+            update_row_family(name)
             checked = name in requested
             if check.isChecked() != checked:
                 with QSignalBlocker(check):
