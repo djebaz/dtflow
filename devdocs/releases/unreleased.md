@@ -11,8 +11,12 @@ Changes through the 6.6.2 release candidate are consolidated in [DTFlow 6.6.2](v
 ## Changed
 
 - Speed up the LoRA Picker in Generate, Queues and Workflows: selected LoRAs are available to edit first, and reopening or switching model families reuses rows already prepared (PR #713).
+- The standalone LoRA Stack Pilot shows live generation stages and estimated progress for the batch and each running image using the same model as the desktop Activity Bar. Each image shows activity and elapsed time while preparing or waiting for the first DT+ reply. The saved-image count remains separate.
 
 ## Fixed
+
+- The standalone LoRA Stack Pilot can link already-saved refinement images when older source requests omitted unset Shift and Auto Shift fields.
+- LoRA Stack Pilot batch history distinguishes an unknown DT+ outcome from a failure and explains when a missing exact LoRA blocked submission.
 
 ## Upgrade and compatibility
 

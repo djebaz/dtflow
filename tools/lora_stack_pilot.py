@@ -1716,6 +1716,15 @@ def serve_gallery(
         for field in ("advanced", "num_frames", "pose_control", "start_image", "start_image_sha256"):
             if request.get(field) is None:
                 request.pop(field, None)
+        if isinstance(advanced := request.get("advanced"), dict) and advanced:
+            # Older image records predate the optional video Shift controls.
+            request["advanced"] = {
+                key: value
+                for key, value in advanced.items()
+                if key not in ("shift", "resolution_dependent_shift") or value is not None
+            }
+            if not request["advanced"]:
+                request.pop("advanced")
         return {**output.settings, "request": request}
 
     def linked_output(attempt, base, index, variant):
@@ -2288,27 +2297,13 @@ def serve_gallery(
     launch_lock = Lock()
     progress_lock = Lock()
     live_progress = {}
-    progress_stages = {
-        "sampling": "Generating",
-        "sampling_pass_1": "Generating · first pass",
-        "waiting_pass_2": "Waiting for second pass",
-        "second_pass_sampling": "Generating · second pass",
-        "receiving_image": "Receiving image",
-        "processing_image": "Processing image",
-        "waiting_stream_completion": "Finishing image",
-        "restoring_assets": "Restoring LoRA on DT+",
-    }
 
     def remember_progress(batch, item, event):
-        if event.kind not in ("preparing", "progress"):
+        if not item or item == "_assets":
             return
-        label = progress_stages.get(event.stage, "Preparing" if event.kind == "preparing" else "Generating")
-        completed, total = event.completed, event.total
-        data = {"label": label}
-        if type(completed) is int and type(total) is int and 0 <= completed <= total and total > 0:
-            data.update(completed=completed, total=total)
         with progress_lock:
-            live_progress.setdefault(batch, {})[item] = data
+            if (model := live_progress.get(batch)) is not None:
+                model.observe(batch, item, event)
 
     def batch_table(db):
         db.execute(
@@ -2322,6 +2317,7 @@ def serve_gallery(
         from dtflow.core.models import BackendError
         from dtflow.persistence.store import StateBusyError
         from dtflow.services.queue_session import REFINEMENT_ORIGIN, create_queue, dispatch_queue
+        from dtflow.ui.progress_model import ProgressModel
 
         def update(*, actual=None, outcome=None):
             with closing(review_connection(review_path)) as db, db:
@@ -2377,6 +2373,8 @@ def serve_gallery(
             record("batch.settled", batch_id=batch, **counts)
             return "Dispatch stopped with images still missing. No automatic retry." if summary["pending"] else ""
 
+        with progress_lock:
+            live_progress[batch] = ProgressModel()
         try:
             outcome = asyncio.run(run())
         except StateBusyError as exc:
@@ -2885,12 +2883,15 @@ def serve_gallery(
         worker.start()
         return {"batch": batch}
 
-    def batch_progress(*, include_history=False):
+    def batch_progress(*, include_history=False, awaited_batch=None):
+        from dtflow.core.models import BackendEvent
         from dtflow.persistence.queues import QueueError, read_queues
+        from dtflow.ui.progress_model import totals_from_view
+        from dtflow.ui.progress_text import aggregate_text
 
-        def verified(source, base, index, variant, records):
+        def verified(source, base, index, variant, records, saved_attempts):
             if name := variant.get("config"):
-                return reconcile(source, base, index, variant, name) is not None
+                return reconcile(source, base, index, variant, name, saved_attempts=saved_attempts) is not None
             output = variant["output"]
             if saved := by_output.get(output):
                 return local_path(saved.image) == saved.image and saved.image.is_file()
@@ -2901,7 +2902,7 @@ def serve_gallery(
             for record in records.values():
                 for linked in record.get("linked", []):
                     if linked["output"] == output and linked["weight"] == variant["weight"]:
-                        found = reconcile(source, base, index, linked, linked["config"])
+                        found = reconcile(source, base, index, linked, linked["config"], saved_attempts=saved_attempts)
                         if found and not found[1]:
                             return True
             return False
@@ -2937,12 +2938,15 @@ def serve_gallery(
 
         # Release the review snapshot before reading other databases or verifying image files.
         with closing(attempts_connection()) as source:
-            for position, (batch, data, cap, outcome) in enumerate(batch_rows):
-                entries = json.loads(data)
-                ready, checked, counts = {}, {}, dict.fromkeys(("queued", "running", "saved", "failed"), 0)
+            rows = [(batch, json.loads(data), cap, outcome) for batch, data, cap, outcome in batch_rows]
+            verified_by_pair = {}
+            saved_attempts = None
+            for position, (batch, entries, cap, outcome) in enumerate(rows):
+                ready, counts = {}, dict.fromkeys(("queued", "running", "saved", "failed", "unknown"), 0)
                 active = batch in workers and workers[batch].is_alive()
                 has_pending_pair = any(entry["pair"] in plans for entry in entries)
-                if not include_history and position and not active and not has_pending_pair and outcome is not None:
+                show_batch = include_history or batch == awaited_batch or not position or has_pending_pair
+                if not show_batch and not active and outcome is not None:
                     has_history = True
                     continue
                 try:
@@ -2953,12 +2957,47 @@ def serve_gallery(
                 active = active or can_cancel
                 if not active:
                     has_history = True
-                    if not include_history and position and not has_pending_pair:
+                    if not show_batch:
                         continue
-                with progress_lock:
-                    progress = live_progress.get(batch, {}).copy() if active else {}
                 items = {item["request_id"]: item for item in view["items"]}
                 by_item = {item["item_id"]: item for item in view["items"]}
+                progress = {}
+                live = None
+                with progress_lock:
+                    if active and by_item and (model := live_progress.get(batch)) is not None:
+                        for item_id, item in by_item.items():
+                            item_state = item.get("state")
+                            if item_state == "running" and model.get(batch, item_id) is None:
+                                # A durable running item is preparing locally even before any backend event.
+                                request_id = item["request_id"]
+                                if request_id:
+                                    model.observe(
+                                        batch,
+                                        item_id,
+                                        BackendEvent(request_id, 0, "preparing", item["updated_at_utc"]),
+                                    )
+                            elif item_state not in ("pending", "running"):
+                                model.discard(batch, item_id)
+                        snapshot = model.snapshot((totals_from_view(view),))
+                        if snapshot.queues[0].items:
+                            live = {
+                                "label": aggregate_text(snapshot).candidates[0],
+                                "estimate": snapshot.fill,
+                            }
+                        for sample in snapshot.queues[0].items:
+                            if (item := by_item.get(sample.item_id)) is None or (
+                                item.get("state") != "running" or item["request_id"] != sample.request_id
+                            ):
+                                continue
+                            detail = {
+                                "label": sample.label or "Preparing image",
+                                "estimate": sample.estimate,
+                                "elapsed": int(sample.elapsed),
+                                "early_activity": sample.stage in ("", "C"),
+                            }
+                            if sample.steps is not None:
+                                detail["completed"], detail["total"] = sample.steps
+                            progress[sample.item_id] = detail
                 stages, asset_failures = {}, {}
                 for event in view.get("events", []):
                     detail = event["detail"]
@@ -2976,17 +3015,39 @@ def serve_gallery(
                     plan, item = plans.get(pair), items.get(entry["request_id"], {})
                     current, message = item.get("state"), ""
                     voted = context is not None and pending_criterion(records[context], pair) is None
-                    if plan and context is not None and pair not in checked:
-                        checked[pair] = [
-                            verified(source, base, index, variant, records[context]) for variant in plan["variants"]
-                        ]
-                        if all(checked[pair]) and eligible_plan(plan) and useful_plan(plan, records[context]):
-                            ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     grid = entry.get("grid")
+                    if saved_attempts is None and (plan and context is not None or grid and current == "succeeded"):
+                        names = {
+                            variant["config"]
+                            for pending in plans.values()
+                            for variant in pending["variants"]
+                            if variant.get("config")
+                        }
+                        names.update(
+                            linked["config"]
+                            for context_records in records.values()
+                            for record in context_records.values()
+                            for linked in record.get("linked", [])
+                        )
+                        names.update(
+                            slot["grid"]["config"] for _, slots, _, _ in rows for slot in slots if slot.get("grid")
+                        )
+                        saved_attempts = successful_attempts_by_config(source, names)
+                    if plan and context is not None:
+                        if pair not in verified_by_pair:
+                            verified_by_pair[pair] = [
+                                verified(source, base, index, variant, records[context], saved_attempts)
+                                for variant in plan["variants"]
+                            ]
+                        if all(verified_by_pair[pair]) and eligible_plan(plan) and useful_plan(plan, records[context]):
+                            ready[pair] = {"id": identity, "target": entry["target"], "pair": pair}
                     grid_saved = (
-                        grid and current == "succeeded" and base is not None and grid_output(source, base, index, entry)
+                        grid
+                        and current == "succeeded"
+                        and base is not None
+                        and grid_output(source, base, index, entry, saved_attempts=saved_attempts)
                     )
-                    verified_slots = checked.get(pair, ())
+                    verified_slots = verified_by_pair.get(pair, ())
                     slot_saved = 0 <= slot < len(verified_slots) and verified_slots[slot]
                     if grid_saved or (not grid and (voted or slot_saved)):
                         status = "saved"
@@ -2996,12 +3057,16 @@ def serve_gallery(
                             message = "Restoring LoRA on DT+"
                     elif current in (None, "pending") and active:
                         status = "queued"
+                    elif current == "unknown" or (current == "running" and not active):
+                        status = "unknown"
+                        message = (
+                            "DT+ may have received this image request, but its outcome is unknown. "
+                            "Check the original queue item and saved images. Do not retry this slot."
+                        )
                     else:
                         status = "failed"
                         if current == "succeeded":
                             message = "Saved output could not be verified for this slot."
-                        elif current == "unknown" or (current == "running" and not active):
-                            message = "Outcome uncertain. Check DTFlow before doing anything else."
                         elif current in (None, "pending"):
                             message = (
                                 "This image was not sent to DT+. You can retry the batch."
@@ -3032,6 +3097,8 @@ def serve_gallery(
                                         f"Could not restore a required LoRA ({names}). Find the exact original "
                                         "file and prepare it in DTFlow. Do not substitute another version."
                                     )
+                                    if failure.get("remote_outcome") == "not_started":
+                                        message += " This image was not sent to DT+."
                                 else:
                                     message = f"Could not verify or restore the required LoRA(s): {names}. "
                                     message += "Check DT+ and the LoRA status in DTFlow before taking further action."
@@ -3066,6 +3133,7 @@ def serve_gallery(
                         "retry_count": sum(entry["can_retry"] for entry in entries),
                         "ready": list(ready.values()),
                         "outcome": outcome,
+                        "live_progress": live,
                     }
                 )
         return {"batches": batches, "has_history": has_history}
@@ -3323,15 +3391,21 @@ def serve_gallery(
                     self.reply(500, error="Could not summarize the saved review. Check the output directory and retry.")
                 else:
                     self.reply(200, **summary)
-            elif self.path in ("/refinement-batches", "/refinement-batches?history=1"):
+            elif route := re.fullmatch(r"/refinement-batches(?:\?(history=1|batch=([0-9a-f]{32})))?", self.path):
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
                     return
                 try:
-                    self.reply(200, **batch_progress(include_history=self.path.endswith("?history=1")))
+                    payload = batch_progress(include_history=route[1] == "history=1", awaited_batch=route[2])
                 except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
                     record_failure("http.failed", exc, method="GET", route="/refinement-batches", status=500)
-                    self.reply(500, error="Could not read the saved batch. No generation request was sent.")
+                    status, payload = 500, {"error": "Could not read batch status. No work was resubmitted."}
+                else:
+                    status = 200
+                try:
+                    self.reply(status, **payload)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    return  # the polling client left before its status response arrived
             elif (route := re.fullmatch(r"/case(?:\?index=([0-9]{1,9}))?", self.path)) is not None:
                 if not self.valid_token():
                     self.reply(403, error="Reopen the current gallery URL.")
