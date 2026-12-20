@@ -1922,6 +1922,10 @@ class QueuePage:
         # resolved here from the bundled specs and catalogue.
         return models, [versions.get(model) or checkpoint_picker_versions(model) for model in models]
 
+    def _lora_catalogue_names(self) -> set[str] | None:
+        catalogue = self._choices().get("loras")
+        return set(catalogue) if catalogue is not None else None
+
     def _offered_loras(self) -> dict:
         """LoRA choices for the models this plan uses (Generate's checkpoint when none is chosen), as on Generate."""
         choices = self._choices()
@@ -1963,6 +1967,7 @@ class QueuePage:
             "search",
             "Constant LoRA",
             weights=self._offered_loras,
+            catalogue=self._lora_catalogue_names,
             families=lambda: self._choices().get("lora_families", {}),
             added_dates=lambda: self._choices().get("lora_added_dates", {}),
             sort_state=self._state,
@@ -1978,6 +1983,7 @@ class QueuePage:
             "search",
             "Swept LoRA",
             weights=self._offered_loras,
+            catalogue=self._lora_catalogue_names,
             families=lambda: self._choices().get("lora_families", {}),
             added_dates=lambda: self._choices().get("lora_added_dates", {}),
             sort_state=self._state,
@@ -1996,6 +2002,7 @@ class QueuePage:
             "search",
             "LoRA",
             weights=self._offered_loras,
+            catalogue=self._lora_catalogue_names,
             families=lambda: self._choices().get("lora_families", {}),
             added_dates=lambda: self._choices().get("lora_added_dates", {}),
             sort_state=self._state,
@@ -2010,6 +2017,7 @@ class QueuePage:
             "search",
             "LoRA weight",
             weights=self._offered_loras,
+            catalogue=self._lora_catalogue_names,
             families=lambda: self._choices().get("lora_families", {}),
             added_dates=lambda: self._choices().get("lora_added_dates", {}),
             sort_state=self._state,

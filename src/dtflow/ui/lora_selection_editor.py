@@ -273,7 +273,6 @@ class LoraSelectionCache:
     apply_marks: Callable[[dict[str, str]], None] | None = None
     marks_token: object | None = None
     catalogue: set[str] = field(default_factory=set)
-    offers: dict[str, set[str]] = field(default_factory=dict)
 
 
 def edit_lora_selection(
@@ -325,9 +324,11 @@ def edit_lora_selection(
         if caches is None:
             caches = window._lora_selection_caches = {}
         cache = caches.setdefault(multi_weight, LoraSelectionCache())
-        cache.offers[cache_scope] = set(candidate_order)
         if catalogue_names is not None:
+            # Replace only from the full provider catalogue, never from a filtered offer.
             cache.catalogue = set(catalogue_names)
+        else:
+            cache.catalogue.update(candidate_order)
         cache.marks_token = marks_token
 
     def deliver_marks(new_marks: dict[str, str]) -> None:
@@ -347,8 +348,7 @@ def edit_lora_selection(
             added_dates,
             notice,
             sort_state,
-            cache.catalogue.union(*cache.offers.values()),
-            catalogue_names,
+            cache.catalogue,
             callback,
             timing,
         )
@@ -748,7 +748,7 @@ def edit_lora_selection(
             else:
                 spinner.timer.stop()
 
-    def set_pending(known_names, opening_timing) -> None:
+    def set_pending(known_names: set[str], opening_timing: PickerOpenTiming | None) -> None:
         nonlocal build_timing, visible_logged
         builder.stop()
         build_timing = opening_timing
@@ -756,7 +756,7 @@ def edit_lora_selection(
         visible_pending.update(active_names - rows.keys())
         pending.clear()
         pending.extend(sorted_names(visible_pending))
-        pending.extend(sorted_names((known_names or set()) - active_names - rows.keys()))
+        pending.extend(sorted_names(known_names - active_names - rows.keys()))
         visible_logged = not visible_pending
         loading = editor.loraSelectionLoading
         policy = loading.sizePolicy()
@@ -838,7 +838,7 @@ def edit_lora_selection(
 
     builder.timeout.connect(build_slice)
     if cache is not None:
-        set_pending(catalogue_names, timing)
+        set_pending(cache.catalogue, timing)
     filter_rows()
     update_count()
 
@@ -894,7 +894,6 @@ def edit_lora_selection(
         new_dates,
         new_notice,
         new_sort_state,
-        keep_names,
         known_names,
         new_callback,
         opening_timing,
@@ -922,7 +921,7 @@ def edit_lora_selection(
         active_names.clear()
         active_names.update(offered)
         label_counts = Counter(_display_label(name) for name in offered)
-        allowed = offered | keep_names
+        allowed = offered | known_names
         for name in rows.keys() - allowed:
             drop_row(name)
 

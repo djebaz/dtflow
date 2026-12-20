@@ -66,6 +66,7 @@ class ValueChips(QWidget):
         self._options: Callable[[], list[str]] = list
         self._custom: str | None = None
         self._weights: Callable[[], dict[str, float | None]] | None = None
+        self._catalogue: Callable[[], set[str] | None] | None = None
         self._families: Callable[[], dict[str, str]] | None = None
         self._added_dates: Callable[[], dict[str, str]] | None = None
         self._sort_state: Path | None = None
@@ -139,6 +140,7 @@ class ValueChips(QWidget):
         step: float = 1,
         decimals: int = 1,
         weights: Callable[[], dict[str, float | None]] | None = None,
+        catalogue: Callable[[], set[str] | None] | None = None,
         families: Callable[[], dict[str, str]] | None = None,
         added_dates: Callable[[], dict[str, str]] | None = None,
         sort_state: Path | None = None,
@@ -169,6 +171,7 @@ class ValueChips(QWidget):
         """
         self._kind, self._title, self._options, self._custom = kind, title, options, custom
         self._weights, self._families, self._convert, self._initial = weights, families, convert, initial
+        self._catalogue = catalogue
         self._notice = notice
         self._added_dates, self._sort_state = added_dates, sort_state
         self._edit_chip, self._replace_all, self._group = edit_chip, replace_all, group
@@ -374,6 +377,7 @@ class ValueChips(QWidget):
             notice=self._notice() if self._notice is not None else None,
             multi_weight=self._multi_weight,
             cache_scope="queues",
+            catalogue_names=self._catalogue() if self._catalogue is not None else None,
             callback=lambda chosen: apply(convert(chosen)),
             hint=self._editor_hint
             or (

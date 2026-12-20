@@ -1322,7 +1322,8 @@ class WorkflowsPage(QObject):
             elif not models:
                 layout.addWidget(_label("Refresh models on Generate to list this backend's checkpoints.", "secondary"))
         elif param.kind == "loras":
-            loras = choices.get("loras") or {}
+            catalogue = choices.get("loras")
+            loras = catalogue or {}
             node_model = choices.get("node_model")
             node_models = [node_model] if node_model and not str(node_model).startswith(PLACEHOLDER) else []
             node_versions = [
@@ -1360,6 +1361,7 @@ class WorkflowsPage(QObject):
                     title=f"LoRAs · node {node_id}",
                     notice=lora_notice,
                     cache_scope="workflows",
+                    catalogue_names=set(catalogue) if catalogue is not None else None,
                     callback=lambda chosen: self._set_loras(node_id, param, chosen),
                 )
 
