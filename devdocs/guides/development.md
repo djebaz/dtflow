@@ -243,10 +243,12 @@ For F6 New at 1.6 s, compare these events during and after an owner-selected bur
 After editing the row in Designer, regenerate the Python module from the repository root with the project's pinned PySide6 environment:
 
 ```bash
-uv run pyside6-uic --no-autoconnection src/dtflow/ui/forms/lora_selection_row.ui -o src/dtflow/ui/_lora_selection_row_form.py
+uv run --locked python tools/ci/qt_form_codegen.py --write
 ```
 
-Commit the `.ui` and regenerated module together. Make changes to the Designer form, not to the generated widget implementation.
+The script calls the locked `pyside6-uic --no-autoconnection` compiler and preserves the generated file's Ruff directives. Commit the `.ui` and regenerated module together. Make changes to the Designer form, not to the generated widget implementation.
+
+Fast and Full CI, as well as the local `uv run test` shortcut, run the script in check mode before pytest. It generates a temporary copy and fails on a diff without rewriting the checkout. Run it without `--write` for a standalone check.
 
 ## LoRA Picker performance diagnostics
 

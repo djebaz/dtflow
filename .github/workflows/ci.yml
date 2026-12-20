@@ -356,6 +356,15 @@ jobs:
             -f state=pending -f context="CI · tests (manual)" -f description="$TEST_SUITE tests in progress" \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
+      - name: Check generated Qt form
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          if [ -f tools/ci/qt_form_codegen.py ]; then
+            uv run --locked python tools/ci/qt_form_codegen.py
+          else
+            echo "Qt form generation check is not present at this revision."
+          fi
+
       - name: SQLite version
         if: steps.changes.outputs.run == 'true'
         run: uv run python -c "import sqlite3; print(sqlite3.sqlite_version)"

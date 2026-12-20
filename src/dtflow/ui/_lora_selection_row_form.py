@@ -1,7 +1,9 @@
 # ruff: noqa
 # fmt: off
 # Regenerate from the canonical Designer source at the repository root:
-# pyside6-uic --no-autoconnection src/dtflow/ui/forms/lora_selection_row.ui -o src/dtflow/ui/_lora_selection_row_form.py
+# uv run --locked python tools/ci/qt_form_codegen.py --write
+
+# -*- coding: utf-8 -*-
 
 ################################################################################
 ## Form generated from reading UI file 'lora_selection_row.ui'
