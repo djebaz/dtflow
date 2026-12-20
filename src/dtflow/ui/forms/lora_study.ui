@@ -144,7 +144,7 @@
       </layout></item>
       <item><layout class="QHBoxLayout" name="selectionLayout" stretch="0,1,0,0">
        <item><widget class="QLabel" name="previousAnswerStatus"><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
-       <item><widget class="QLabel" name="selectionStatus"><property name="textRole" stdset="0"><string>supporting</string></property><property name="role" stdset="0"><string>studySelectionCount</string></property></widget></item>
+       <item><widget class="QLabel" name="selectionStatus"><property name="role" stdset="0"><string>studySelectionCount</string></property></widget></item>
        <item><widget class="QPushButton" name="editPreviousAnswer"><property name="text"><string>Edit answer 1</string></property></widget></item>
        <item><widget class="QPushButton" name="saveSelection"><property name="text"><string>Save selection · Enter</string></property><property name="role" stdset="0"><string>primary</string></property></widget></item>
       </layout></item>

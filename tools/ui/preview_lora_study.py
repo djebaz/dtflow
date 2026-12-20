@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QIODevice, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap, QPolygonF
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QLineEdit, QPushButton, QTabWidget, QWidget
+from PySide6.QtWidgets import QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QWidget
 
 from dtflow.ui.gallery_detail_preview import ASSETS
 
@@ -89,11 +89,14 @@ def preview_lora_study(shell, out, state_names, capture):
             widget(QLabel, "caseStatus").setText("Refine weight" if refining else "Discovery · Case 1 of 4")
             widget(QLabel, "questionNumber").setText(f"Question {2 if effect or companions else 1} of 2")
             if effect:
-                context = ("Target LoRA:", "demo-paper-grain", "Fixed companions (not rated):", "demo-ink-outline")
+                context = ("", "", "Fixed companions (not rated):", "demo-ink-outline")
+                chips = ("Target LoRA: demo-paper-grain",)
             elif companions:
-                context = ("Other LoRAs:", "demo-ink-outline · demo-soft-glow", "Target LoRA:", "demo-paper-grain")
+                context = ("Other LoRAs:", "", "Target LoRA:", "demo-paper-grain")
+                chips = ("demo-ink-outline", "demo-soft-glow")
             else:
                 context = ("Prompt:", "Illustrated hills under a paper moon.", "", "")
+                chips = ()
             for object_name, value in zip(
                 ("primaryContextLabel", "primaryContextValue", "secondaryContextLabel", "secondaryContextValue"),
                 context,
@@ -102,6 +105,14 @@ def preview_lora_study(shell, out, state_names, capture):
                 field = widget(QLabel, object_name)
                 field.setTextFormat(Qt.TextFormat.PlainText)
                 field.setText(value)
+                field.setVisible(bool(value))
+            primary = widget(QWidget, "primaryContext")
+            chip_row = widget(QHBoxLayout, "primaryContextLayout")
+            for name_text in chips:
+                chip = QLabel(name_text, primary)
+                chip.setTextFormat(Qt.TextFormat.PlainText)
+                chip.setProperty("role", "studyContextChip")
+                chip_row.addWidget(chip)
             widget(QWidget, "secondaryContext").setVisible(effect or companions)
             widget(QPushButton, "fullPrompt").setVisible(not effect and not companions)
             widget(QLabel, "voteQuestion").setText(
@@ -122,6 +133,8 @@ def preview_lora_study(shell, out, state_names, capture):
             selection = widget(QLabel, "selectionStatus")
             selection.setText(f"{len(selected)} selected · {', '.join(selected)}" if selected else "No images selected")
             selection.setProperty("nonzero", bool(selected))
+            selection.style().unpolish(selection)
+            selection.style().polish(selection)
             widget(QPushButton, "editPreviousAnswer").setVisible(companions or effect)
             widget(QPushButton, "saveSelection").setEnabled(bool(selected))
             widget(QPushButton, "nonePass").setText(

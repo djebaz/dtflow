@@ -1619,6 +1619,19 @@ QWidget#LoRAStudy QLabel[role="studySelectionMark"] {
   border-color: ${color.runStart};
   color: ${color.ratingQualitySplit};
 }
+QWidget#LoRAStudy QFrame#caseContextBand QLabel[role="studyContextChip"] {
+  background: ${color.selection};
+  border: 1px solid ${color.selectionBorder};
+  border-radius: ${size.inputRadius};
+  color: ${color.selectionText};
+  font-weight: ${type.weightStrong};
+  padding: 2px 6px;
+}
+QWidget#LoRAStudy QLabel[role="studySelectionCount"] {
+  color: ${color.secondary};
+  font-size: ${type.small};
+  font-weight: ${type.weightEmphasis};
+}
 QWidget#LoRAStudy QLabel[role="studySelectionCount"][nonzero="true"] {
   color: ${color.ratingQualitySplit};
 }
