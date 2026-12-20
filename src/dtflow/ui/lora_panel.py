@@ -633,6 +633,7 @@ class LoraAssetPanel:
             timing.mark("storage_marks")
         families = self.family_labels()
         added_dates = self.added_dates()
+        catalogue_names = {name for name, _ in self.all_choices()}
         if timing is not None:
             timing.mark("family_labels_and_dates")
         self._picker_marks = edit_lora_selection(
@@ -654,6 +655,7 @@ class LoraAssetPanel:
             callback=apply_selection,
             timing=timing,
             cache=self._picker_cache,
+            catalogue_names=catalogue_names,
         )
 
     def remove(self) -> None:
