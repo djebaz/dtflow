@@ -18,6 +18,7 @@ from dtflow.core.models import LoRASelection
 from dtflow.diagnostics import measurement
 from dtflow.persistence.settings import SettingsError, load_lora_picker_sort, save_lora_picker_sort
 from dtflow.services.lora_naming import display_label
+from dtflow.ui._lora_selection_row_form import Ui_LoraSelectionRow
 from dtflow.ui.inline_feedback import feedback
 from dtflow.ui.lora_hints import LoRAHover
 
@@ -107,6 +108,14 @@ def _load(name: str, parent: QWidget | None) -> QWidget:
 
 
 _display_label = display_label  # one shared format for every LoRA picker and summary
+
+
+class _LoraSelectionRow(QWidget, Ui_LoraSelectionRow):
+    """Instantiate the compiled Designer form without parsing XML per LoRA."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setupUi(self)
 
 
 class _ToggleRow(QObject):
@@ -464,7 +473,7 @@ def edit_lora_selection(
         name: str, *, checked: bool, weight: float, top: bool = False, opening_timing: PickerOpenTiming | None = None
     ) -> QWidget:
         form_started = monotonic_ns() if opening_timing is not None else 0
-        row = _load("lora_selection_row.ui", editor.loraSelectionRows)
+        row = _LoraSelectionRow(editor.loraSelectionRows)
         if opening_timing is not None:
             opening_timing.row_form_ns += monotonic_ns() - form_started
             opening_timing.rows_built += 1
