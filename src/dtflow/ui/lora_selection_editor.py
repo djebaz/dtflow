@@ -857,7 +857,6 @@ def edit_lora_selection(
             if name not in rows:
                 add_row(name, checked=True, weight=requested[name], opening_timing=opening_timing)
                 reorder = True
-        set_pending(known_names, opening_timing)
         if opening_timing is not None:
             opening_timing.mark("reconcile_catalogue_rows")
 
@@ -872,6 +871,7 @@ def edit_lora_selection(
                     reorder = True
             except SettingsError:
                 log.warning("LoRA picker sort preference could not be read.")
+        set_pending(known_names, opening_timing)
         for name in ordered_names:
             row = rows.get(name)
             if row is None:
