@@ -43,7 +43,9 @@ def main() -> int:
         return 0
 
     sys.stderr.writelines(
-        unified_diff(actual.splitlines(keepends=True), expected.splitlines(keepends=True), str(GENERATED), "regenerated")
+        unified_diff(
+            actual.splitlines(keepends=True), expected.splitlines(keepends=True), str(GENERATED), "regenerated"
+        )
     )
     print(f"Regenerate from the repository root: {REGENERATE}", file=sys.stderr)
     return 1
