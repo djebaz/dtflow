@@ -72,7 +72,13 @@ from dtflow.ui.activity_strip import activity_strip
 from dtflow.ui.file_dialogs import QFileDialog
 from dtflow.ui.latest_relay import LatestRelay
 from dtflow.ui.lora_weight_row import LIST_HEIGHT, LoraWeightRow
-from dtflow.ui.lora_selection_editor import NOT_ON_KEY, PickerOpenTiming, _display_label, edit_lora_selection
+from dtflow.ui.lora_selection_editor import (
+    NOT_ON_KEY,
+    LoraSelectionCache,
+    PickerOpenTiming,
+    _display_label,
+    edit_lora_selection,
+)
 from dtflow.ui.prepare_lora_editor import PrepareBatchEditor
 from dtflow.ui.runner import AsyncRunner
 from dtflow.ui.source_details_view import safe_tooltip
@@ -141,6 +147,7 @@ class LoraAssetPanel:
         self.refresh_holdings: Callable[[], None] = lambda: None  # the window re-reads the key's stored list
         self._holdings: KeyHoldings | None = None
         self._picker_marks: Callable[[dict[str, str]], None] | None = None  # updates the open picker's pills
+        self._picker_cache = LoraSelectionCache()
         self._prepare_storage_revision = 0
         self._prepare_files: tuple[str, ...] = ()
         self._prepare_metadata: dict[str, LoraPrepareMetadata] = {}
@@ -646,6 +653,7 @@ class LoraAssetPanel:
             ),
             callback=apply_selection,
             timing=timing,
+            cache=self._picker_cache,
         )
 
     def remove(self) -> None:
