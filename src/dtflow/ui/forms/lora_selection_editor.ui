@@ -35,6 +35,23 @@
     </layout>
    </item>
    <item>
+    <widget class="QWidget" name="loraSelectionLoading" native="true">
+     <property name="visible"><bool>false</bool></property>
+     <layout class="QHBoxLayout" name="loraSelectionLoadingLayout">
+      <property name="leftMargin"><number>0</number></property>
+      <property name="topMargin"><number>0</number></property>
+      <property name="rightMargin"><number>0</number></property>
+      <property name="bottomMargin"><number>0</number></property>
+      <item>
+       <widget class="QLabel" name="loraSelectionLoadingLabel">
+        <property name="text"><string>Loading compatible LoRAs…</string></property>
+        <property name="role" stdset="0"><string>secondary</string></property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
     <layout class="QHBoxLayout" name="loraSelectionBodyLayout" stretch="5,2">
      <property name="spacing"><number>10</number></property>
      <item>
