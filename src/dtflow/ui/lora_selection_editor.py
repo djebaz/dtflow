@@ -284,11 +284,11 @@ def edit_lora_selection(
     candidate_order = tuple(dict.fromkeys(name for name in candidates if name))
     if multi_weight:  # Queue multi-weight drafts remain disposable.
         cache = None
-    key = None
+    cache_key = None
     if cache is not None:
         offered = set(candidate_order)
         names_in_cache = offered | {item.identifier for item in selected}
-        key = (
+        cache_key = (
             candidate_order,
             frozenset(names_in_cache - offered),
             tuple(
@@ -300,7 +300,7 @@ def edit_lora_selection(
             notice,
             sort_state,
         )
-        if cache.key == key and cache.editor is not None and isValid(cache.editor):
+        if cache.key == cache_key and cache.editor is not None and isValid(cache.editor):
             cache.reopen(selected, marks, callback, timing)
             return cache.apply_marks
         if cache.editor is not None and isValid(cache.editor):
@@ -695,7 +695,7 @@ def edit_lora_selection(
     base_names = frozenset(rows)
     show_picker(timing)
     if cache is not None:
-        cache.key = key
+        cache.key = cache_key
         cache.editor = editor
         cache.reopen = reopen
         cache.apply_marks = apply_marks
