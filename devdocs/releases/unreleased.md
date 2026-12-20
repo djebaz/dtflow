@@ -11,3 +11,10 @@ Changes through the 6.6.2 release candidate are consolidated in [DTFlow 6.6.2](v
 ## Fixed
 
 ## Upgrade and compatibility
+
+## Validations checklist
+
+## Release audit
+
+- PRs: #711.
+- Scope: Version bump 6.6.2.
