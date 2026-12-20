@@ -1716,6 +1716,15 @@ def serve_gallery(
         for field in ("advanced", "num_frames", "pose_control", "start_image", "start_image_sha256"):
             if request.get(field) is None:
                 request.pop(field, None)
+        if isinstance(advanced := request.get("advanced"), dict) and advanced:
+            # Older image records predate the optional video Shift controls.
+            request["advanced"] = {
+                key: value
+                for key, value in advanced.items()
+                if key not in ("shift", "resolution_dependent_shift") or value is not None
+            }
+            if not request["advanced"]:
+                request.pop("advanced")
         return {**output.settings, "request": request}
 
     def linked_output(attempt, base, index, variant):

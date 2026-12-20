@@ -14,6 +14,8 @@ Changes through the 6.6.2 release candidate are consolidated in [DTFlow 6.6.2](v
 
 ## Fixed
 
+- The standalone LoRA Stack Pilot can link already-saved refinement images when older source requests omitted unset Shift and Auto Shift fields.
+
 ## Upgrade and compatibility
 
 ## Validations checklist
