@@ -464,12 +464,12 @@ def edit_lora_selection(
             return
         sort.setToolTip(SORT_CHOICES[index][2])
         sort.setAccessibleDescription(SORT_CHOICES[index][2])
-        ordered = refresh_row_ranks()
         reorder_rows()
         if pending:
             later = {name for name in pending if name not in visible_pending}
             pending.clear()
-            pending.extend(name for name in ordered if name in visible_pending)
+            if visible_pending:
+                pending.extend(name for name in refresh_row_ranks() if name in visible_pending)
             pending.extend(sorted_names(later))
         if sort_state is not None:
             try:
@@ -718,7 +718,8 @@ def edit_lora_selection(
             return
         if name not in active_names:
             active_names.add(name)
-            refresh_row_ranks()
+            if visible_pending:
+                refresh_row_ranks()
             label_counts[_display_label(name)] += 1
             if name in rows:  # Manual re-adds must not inherit hidden draft weights.
                 drop_row(name)
@@ -782,7 +783,8 @@ def edit_lora_selection(
         visible_pending.clear()
         visible_pending.update(active_names - rows.keys())
         pending.clear()
-        pending.extend(name for name in refresh_row_ranks() if name in visible_pending)
+        if visible_pending:
+            pending.extend(name for name in refresh_row_ranks() if name in visible_pending)
         pending.extend(sorted_names(known_names - active_names - rows.keys()))
         visible_logged = not visible_pending
         loading = editor.loraSelectionLoading
