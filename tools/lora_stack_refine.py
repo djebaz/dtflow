@@ -9,8 +9,8 @@ import re
 import sqlite3
 
 
-PREFIX = "dtflow-pilot-refine-"
-MAX_STACK_WEIGHT = 1.0
+from dtflow.services.lora_study.refinement import MAX_STACK_WEIGHT as MAX_STACK_WEIGHT, PREFIX as PREFIX
+
 STACK_WEIGHT_NOTICE = "The pilot requires every LoRA weight to be 1.0 or below."
 QUEUE_SOURCE = "pilot-refinement"
 QUESTIONS = ("prompt_fidelity", "target_effect")
