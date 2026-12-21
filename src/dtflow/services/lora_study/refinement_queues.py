@@ -289,8 +289,22 @@ class RefinementQueues:
         self.review._prepare()
         with closing(self._db()) as db:
             db.execute("BEGIN")
-            offer, _ = self._proposal(context, mode, db)
-            return offer
+            offer, descriptor = self._proposal(context, mode, db)
+        if not offer["missing"]:
+            return {**offer, "manual_eligible": False}
+        try:
+            self._requests(offer, descriptor, "queue")
+        except (ValueError, TypeError, KeyError) as error:
+            raise RefinementError(
+                "The saved request or exact LoRA receipts cannot be replayed. No queue was created."
+            ) from error
+        try:
+            self._requests({**offer, "missing": offer["missing"][:1]}, descriptor, "manual")
+        except (ValueError, TypeError, KeyError):
+            manual = False
+        else:
+            manual = True
+        return {**offer, "manual_eligible": manual}
 
     def _requests(self, offer, descriptor, kind):
         target, base, _, _, _, _ = descriptor

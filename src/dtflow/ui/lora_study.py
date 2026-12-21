@@ -499,6 +499,9 @@ class LoRAStudy(QObject):
         self.vote.hide()
         if not self.results_page.isVisible():
             return
+        if not proposal["missing"]:
+            self._load_results()
+            return
         dialog = QDialog(self.root)
         dialog.setWindowTitle("Refinement proposal")
         layout = QVBoxLayout(dialog)
@@ -531,7 +534,7 @@ class LoRAStudy(QObject):
         create = self.button("Create paused queue", row, dialog.accept)
         create.setProperty("role", "primary")
         create.setEnabled(bool(proposal["missing"]))
-        manual.setVisible(not queue_only)
+        manual.setVisible(not queue_only and proposal.get("manual_eligible", False))
         manual.setEnabled(bool(proposal["missing"]))
         dialog.resize(640, 320)
         outcome = dialog.exec()
