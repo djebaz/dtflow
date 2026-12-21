@@ -127,22 +127,40 @@ class RefinementQueues:
             or len(queue["items"]) != len(record["slots"])
         ):
             raise RefinementError("The recorded queue no longer matches this refinement. No new batch was submitted.")
-        retries = defaultdict(list)
+        transitions = defaultdict(list)
         for event in queue["events"]:
             detail = event["detail"]
-            if event["kind"] == "item_retried":
-                retries[detail["position"]].append(detail)
+            if event["kind"] in {"item_retried", "item_returned"}:
+                transitions[detail.get("item_id")].append(detail)
+
+        def refuse():
+            return RefinementError("The recorded queue items changed outside the allowed retry or pause flow.")
+
         for position, (slot, item) in enumerate(zip(record["slots"], queue["items"], strict=True), start=1):
-            events = retries[position]
-            previous = [retry.get("previous_request_id") for retry in events]
-            if (
-                item["position"] != position
-                or (not previous and item["request_id"] != slot["request_id"])
-                or (previous and previous[0] != slot["request_id"])
-                or any(retry.get("item_id") != item["item_id"] for retry in events)
-                or item["request_id"] in previous
-            ):
-                raise RefinementError("The recorded queue items changed outside the allowed retry flow.")
+            if item["position"] != position:
+                raise refuse()
+            events = transitions.pop(item["item_id"], [])
+            expected = slot["request_id"]
+            visited = {expected}
+            for index, event in enumerate(events):
+                if event.get("position") != position or event.get("previous_request_id") != expected:
+                    raise refuse()
+                # Older events record only the outgoing ID. The next event's outgoing
+                # ID (or the current queue item for the last event) closes that edge.
+                if "request_id" in event:
+                    next_id = event["request_id"]
+                elif index + 1 < len(events):
+                    next_id = events[index + 1].get("previous_request_id")
+                else:
+                    next_id = item["request_id"]
+                if not isinstance(next_id, str) or not next_id or next_id in visited:
+                    raise refuse()
+                visited.add(next_id)
+                expected = next_id
+            if item["request_id"] != expected:
+                raise refuse()
+        if transitions:
+            raise refuse()
 
     def _verified(self, descriptor, handoff, source, queue):
         """Trust committed matching attempts only, tied to the exact handoff IDs."""

@@ -377,7 +377,7 @@ def _result_destination(stack, results, caption):
     return page, column, title
 
 
-def _refine_plan(stack, results, start_state, submit_preview):
+def _refine_plan(stack, results, start_state, create_preview_queue):
     plan, column, title = _result_destination(stack, results, "Refine weight")
     status = _label("")
     column.addWidget(status)
@@ -424,17 +424,13 @@ def _refine_plan(stack, results, start_state, submit_preview):
     def set_confirmation(active):
         nonlocal confirming
         confirming = active
-        generate.setText(
-            f"Confirm generation · {item_count()}"
-            if active
-            else f"Generate {len(missing)} missing " + ("image" if len(missing) == 1 else "images")
-        )
+        generate.setText("Create paused queue" if active else f"Review {item_count()} for Queues")
         confirmation.setVisible(active)
 
     def toggle():
         if confirming:
             set_confirmation(False)
-            submit_preview()
+            create_preview_queue()
         else:
             set_confirmation(True)
 
@@ -532,7 +528,10 @@ def _refine_plan(stack, results, start_state, submit_preview):
         in_batch.setVisible(action != "Check for saved images")
         copy_all.setVisible(len(commands) > 1)
         prepare.setVisible(action == "Prepare commands")
-        disclosure.setText(f"DT+ Cloud · {item_count()} · parallelism up to 2. Uses DT+ credits.")
+        disclosure.setText(
+            f"DT+ Cloud · {item_count()} · up to 2 in parallel. "
+            "Creating the paused queue costs nothing. Starting it in Queues can consume DT+ credits."
+        )
         weight_list.setText(" · ".join(f"{target} at {value}" for value in missing))
         set_confirmation(confirm)
         stack.setCurrentWidget(plan)
@@ -632,6 +631,7 @@ def _follow_up(stack, results, open_queues, start_vote):
 
     def show(state):
         title, detail = {
+            "paused": ("Queue created · paused", "Start it in Queues when you are ready to generate."),
             "running": ("2 of 3 variants ready", "1 image is running. Follow generation in the activity bar below."),
             "failed": ("2 of 3 variants ready · 1 failed", "Review the failure or retry the image in Queues."),
             "ready": ("3 of 3 variants ready", "All variants are saved. The comparison is ready for blind voting."),
@@ -644,7 +644,7 @@ def _follow_up(stack, results, open_queues, start_vote):
     return show
 
 
-def preview_results(page, state, *, open_queues, show_progress, artwork):
+def preview_results(page, state, *, open_queues, artwork):
     stack = QStackedWidget(page)
     page.layout().addWidget(stack)
     results = QWidget()
@@ -654,11 +654,7 @@ def preview_results(page, state, *, open_queues, show_progress, artwork):
     inspect_case = _saved_case(stack, results)
     follow_up = _follow_up(stack, results, open_queues, start_vote)
 
-    def simulate_submission():
-        follow_up("running")
-        show_progress()
-
-    plan = _refine_plan(stack, results, state, simulate_submission)
+    plan = _refine_plan(stack, results, state, lambda: follow_up("paused"))
     if state in FOLLOWUP_STATES:
         follow_up(FOLLOWUP_STATES[state])
     header = _row(layout)

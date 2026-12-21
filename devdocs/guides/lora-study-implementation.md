@@ -40,7 +40,7 @@ Project enabled actions from the actual pilot state and recorded engine. Do not 
 
 - Keep the effective prompt, seed, checkpoint, companion stack and other recorded controls fixed within each comparison. Prefer eligible saved images; vary only the target according to the pilot’s rules.
 - Confirmation shows image count, engine, credit implications and applicable asset handling. **Create paused queue** creates no generation request to the provider and opens the exact lot. Only **Start** in Queues permits dispatch. Never dispatch from opening a view, checking saved images, preparing PowerShell commands, or running Preview.
-- Return to the blind vote only when the required outputs are verified. The native review database pins the queue ID and the original slot requests; explicit in-place Queue retries retain the slot, and only the latest matching committed PNG and sidecar can unlock its vote. A missing queue or an unknown outcome is not permission to recreate a batch. Standalone review files stay separate.
+- Return to the blind vote only when the required outputs are verified. The native review database pins the queue ID and the original slot requests; in-place retries and variants returned to pending before submission retain the slot, including on restart. Only the matching committed PNG and sidecar from its current request can unlock its vote. A missing queue or an unknown outcome is not permission to recreate a batch. Standalone review files stay separate.
 
 ## Review and validation
 
