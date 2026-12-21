@@ -1,5 +1,9 @@
 # Current development status
 
+## In review: LoRA Study refinement queues (#717; 2026-12-21)
+
+Native Results proposes saved and missing variants, records explicit paused-queue or manual-command handoffs, and returns verified outputs to the same blind refinement. Dispatch, progress, retry and cancellation remain in Queues and the existing Activity Bar. Windows end-to-end acceptance remains separate.
+
 ## In review: LoRA Study Results and scope (#715; 2026-12-21)
 
 Images → Analysis → LoRA Study reads the native vote history for evidence, filters and drill-down. LoRAs to test applies an explicit target and companion scope without deleting votes. Saved refinements can start from Results; missing-image, grid and boundary views do not dispatch. Standalone session files and existing star ratings remain independent.

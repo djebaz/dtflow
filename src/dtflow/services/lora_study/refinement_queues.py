@@ -1,6 +1,7 @@
 """Native LoRA refinement handoffs. Queue creation is paused; this module never dispatches."""
 
 import asyncio
+from collections import defaultdict
 from contextlib import closing
 from dataclasses import asdict, replace
 import hashlib
@@ -19,6 +20,10 @@ from .refinement_requests import validated_config
 TABLE = "native_refinement_handoffs"
 MODES = {"refine", "grid", "boundary"}
 PENDING = "refinement_threshold_pending"
+
+
+class RefinementError(ValueError):
+    """An expected refinement refusal with an actionable local message."""
 
 
 def _table(db, table):
@@ -69,14 +74,14 @@ class RefinementQueues:
     def _attempts(self):
         path = self.state / "attempts.sqlite3"
         if path.resolve() != path or not path.is_file():
-            raise ValueError("The original attempts database is unavailable.")
+            raise RefinementError("The original attempts database is unavailable.")
         return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
 
     def _descriptor(self, context):
         for anchor, descriptor in self.review._contexts():
             if descriptor[-1] == context:
                 return anchor, descriptor
-        raise ValueError("This controlled context is no longer available in the active LoRA scope.")
+        raise RefinementError("This controlled context is no longer available in the active LoRA scope.")
 
     def _handoffs(self, db, context=None):
         if not _table(db, TABLE):
@@ -112,14 +117,42 @@ class RefinementQueues:
                 return None
             raise
 
+    @staticmethod
+    def _verify_queue_link(record, queue):
+        if queue is None:
+            return
+        if (
+            queue.get("origin") != REFINEMENT_ORIGIN
+            or queue.get("backend", {}).get("name") != "cloud"
+            or len(queue["items"]) != len(record["slots"])
+        ):
+            raise RefinementError("The recorded queue no longer matches this refinement. No new batch was submitted.")
+        retries = defaultdict(list)
+        for event in queue["events"]:
+            detail = event["detail"]
+            if event["kind"] == "item_retried":
+                retries[detail["position"]].append(detail)
+        for position, (slot, item) in enumerate(zip(record["slots"], queue["items"], strict=True), start=1):
+            events = retries[position]
+            previous = [retry.get("previous_request_id") for retry in events]
+            if (
+                item["position"] != position
+                or (not previous and item["request_id"] != slot["request_id"])
+                or (previous and previous[0] != slot["request_id"])
+                or any(retry.get("item_id") != item["item_id"] for retry in events)
+                or item["request_id"] in previous
+            ):
+                raise RefinementError("The recorded queue items changed outside the allowed retry flow.")
+
     def _verified(self, descriptor, handoff, source, queue):
         """Trust committed matching attempts only, tied to the exact handoff IDs."""
-        found, states = {}, {}
+        found, states, matched_requests = {}, {}, {}
         _, base, index, _, _, _ = descriptor
-        by_request = {item["request_id"]: item for item in queue["items"]} if queue else {}
-        for slot in handoff.get("slots", []):
+        by_position = {item["position"]: item for item in queue["items"]} if queue else {}
+        for position, slot in enumerate(handoff.get("slots", []), 1):
             rid, name = slot.get("request_id"), slot["config"]
-            item = by_request.get(rid, {})
+            item = by_position.get(position, {})
+            current_rid = item.get("request_id", rid)
             attempts = source.execute(
                 """SELECT a.attempt_id, a.backend_id, a.request_json, a.artifacts_json, a.state, a.request_id,
                           a.remote_outcome
@@ -129,7 +162,7 @@ class RefinementQueues:
                         WHERE json_extract(entry.value, '$[0]')='config_file'
                         AND json_extract(entry.value, '$[1]')=?))
                    ORDER BY a.updated_at_utc DESC, a.attempt_id""",
-                (rid, rid, item.get("attempt_id"), item.get("attempt_id"), rid, name),
+                (current_rid, current_rid, item.get("attempt_id"), item.get("attempt_id"), rid, name),
             ).fetchall()
             states[slot["weight"]] = item.get("state", "unsubmitted")
             if handoff["kind"] == "queue" and queue is None:
@@ -142,9 +175,7 @@ class RefinementQueues:
                 evidence = json.loads(attempt[2]).get("resolution_evidence", [])
                 if ["config_file", name] not in evidence:
                     continue
-                if rid and attempt[5] != rid and not item.get("attempt_id") == attempt[0]:
-                    continue
-                if rid and attempt[5] != rid and ["retry.automatic_of_request", rid] not in evidence:
+                if rid and attempt[5] != current_rid:
                     continue
                 try:
                     row, exploratory, _ = refine.linked_output(self.state, attempt, base, index, slot)
@@ -155,9 +186,10 @@ class RefinementQueues:
                     states[slot["weight"]] = "saved controls did not match"
                     continue
                 found[slot["weight"]] = row
+                matched_requests[slot["weight"]] = attempt[5]
                 states[slot["weight"]] = "ready"
                 break
-        return found, states
+        return found, states, matched_requests
 
     def context_snapshot(self, descriptor, history, *, include_queue=True):
         """Sketch readiness from saved artifacts, not age or UI presence."""
@@ -165,38 +197,48 @@ class RefinementQueues:
         active = []
         if not history:
             return variants, active
+        saved_by_id = {row.identity: row for row in self.review.rows}
         with closing(self._attempts()) as source:
             for handoff in history:
                 queue = self._queue(handoff.get("queue")) if include_queue else None
-                if queue and queue.get("origin") != REFINEMENT_ORIGIN:
-                    raise ValueError("The recorded queue does not belong to LoRA refinement.")
-                verified, states = self._verified(descriptor, handoff, source, queue)
+                self._verify_queue_link(handoff, queue)
+                verified, states, matched_requests = self._verified(descriptor, handoff, source, queue)
                 variants.update(verified)
                 ready = {weight: row.identity for weight, row in verified.items()}
-                ready.update({weight: output for weight, output in handoff["saved"]})
+                for weight, output in handoff["saved"]:
+                    row, exemplar = saved_by_id.get(output), variants.get(weight)
+                    if (
+                        row
+                        and exemplar
+                        and row.key == exemplar.key
+                        and row.stack == exemplar.stack
+                        and row.image.is_file()
+                    ):
+                        ready[weight] = output
                 active.append(
                     {
                         **handoff,
                         "status": queue["status"]
                         if queue
                         else ("commands prepared" if handoff["kind"] == "manual" else "queue unavailable"),
+                        "recover_setup": bool(
+                            handoff["kind"] == "queue" and not handoff.get("queued") and queue is None
+                        ),
                         "verified": ready,
                         "states": states,
-                        "complete": all(
-                            weight in ready and weight in variants and variants[weight].identity == ready[weight]
-                            for weight in handoff["weights"]
-                        ),
+                        "matched_requests": matched_requests,
+                        "complete": all(weight in ready for weight in handoff["weights"]),
                     }
                 )
         return variants, active
 
     def _proposal(self, context, mode, db):
         if mode not in MODES:
-            raise ValueError("Invalid refinement action.")
+            raise RefinementError("Invalid refinement action.")
         anchor, descriptor = self._descriptor(context)
         target, base, _, _, _, _ = descriptor
         if base.settings["backend"] != "drawthings-cloud":
-            raise ValueError("This recorded engine has no verified exact-asset refinement handoff.")
+            raise RefinementError("This recorded engine has no verified exact-asset refinement handoff.")
         history = self._handoffs(db, context)
         variants, active = self.context_snapshot(descriptor, history)
         records = self.review._refine_records(db, context)
@@ -208,7 +250,7 @@ class RefinementQueues:
         else:
             weights, reason = refine.refinement_offer(variants, records)
         if not weights:
-            raise ValueError(reason)
+            raise RefinementError(reason)
         saved = [(weight, variants[weight].identity) for weight in weights if weight in variants]
         missing = [weight for weight in weights if weight not in variants]
         # An unresolved previous submission is not permission to create a
@@ -216,19 +258,20 @@ class RefinementQueues:
         reserved = {
             float(slot["weight"]) for job in active for slot in job["slots"] if slot["weight"] not in job["verified"]
         }
-        overlap = reserved.intersection(missing)
-        if overlap:
-            raise ValueError("These missing variants already have a queue or prepared commands. Check that handoff.")
+        if reserved and missing:
+            raise RefinementError(
+                "These missing variants already have a queue or prepared commands. Check that handoff."
+            )
         if any(
             refine.below_generation_gap(weight, other) for weight in missing for other in weights if other != weight
         ):
-            raise ValueError(refine.FINE_ENOUGH)
+            raise RefinementError(refine.FINE_ENOUGH)
         if _table(db, PENDING):
             old = db.execute(
                 f"SELECT data FROM {PENDING} WHERE session=? AND context=?", (self.review.session, context)
             ).fetchone()
             if old and missing:
-                raise ValueError("Finish the active saved-image comparison before preparing another one.")
+                raise RefinementError("Finish the active saved-image comparison before preparing another one.")
         slots = {
             "context": context,
             "mode": mode,
@@ -243,6 +286,7 @@ class RefinementQueues:
         return {**slots, "pair": _key([self.review.session, slots])}, descriptor
 
     def proposal(self, context, mode):
+        self.review._prepare()
         with closing(self._db()) as db:
             db.execute("BEGIN")
             offer, _ = self._proposal(context, mode, db)
@@ -256,7 +300,7 @@ class RefinementQueues:
                 (base.identity.rsplit(":", 1)[0],),
             ).fetchone()
         if row is None:
-            raise ValueError("The original saved generation no longer matches this comparison.")
+            raise RefinementError("The original saved generation no longer matches this comparison.")
         raw = json.loads(row[0])
         slots, requests, bodies = [], [], []
         for position, weight in enumerate(offer["missing"]):
@@ -280,8 +324,9 @@ class RefinementQueues:
         return slots, requests, bodies
 
     def _reserve(self, offer, kind):
+        self.review._prepare()
         if not offer["missing"]:
-            raise ValueError("All variants are saved. Open the vote instead of making another queue.")
+            raise RefinementError("All variants are saved. Open the vote instead of making another queue.")
         with closing(self._db(write=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             prior = next(
@@ -289,8 +334,10 @@ class RefinementQueues:
             )
             if prior:
                 if prior["kind"] != kind:
-                    raise ValueError("This proposal already has a different handoff.")
-                if kind == "manual" or self._queue(prior["queue"]) is not None:
+                    raise RefinementError("This proposal already has a different handoff.")
+                existing = self._queue(prior["queue"])
+                self._verify_queue_link(prior, existing)
+                if kind == "manual" or existing is not None:
                     return prior, (), ()
                 with closing(self._attempts()) as source:
                     seen = any(
@@ -298,17 +345,19 @@ class RefinementQueues:
                         for slot in prior["slots"]
                     )
                 if prior.get("queued") or seen:
-                    raise ValueError(
+                    raise RefinementError(
                         "The earlier queue is unavailable. Reconcile it in Queues; no replacement was created."
                     )
                 _, descriptor = self._descriptor(prior["context"])
                 slots, requests, bodies = self._requests(prior, descriptor, kind)
                 if slots != prior["slots"]:
-                    raise ValueError("The original reservation no longer matches the recorded configuration.")
+                    raise RefinementError("The original reservation no longer matches the recorded configuration.")
                 return prior, requests, bodies
             current, descriptor = self._proposal(offer["context"], offer["mode"], db)
             if current["pair"] != offer["pair"]:
-                raise ValueError("Saved variants or concurrency changed. Review the new proposal before confirming.")
+                raise RefinementError(
+                    "Saved variants or concurrency changed. Review the new proposal before confirming."
+                )
             slots, requests, bodies = self._requests(current, descriptor, kind)
             record = {
                 **current,
@@ -334,8 +383,9 @@ class RefinementQueues:
             except Exception:
                 # The durable ID also resolves a lost acknowledgement/concurrent submit.
                 existing = await asyncio.to_thread(self._queue, record["queue"])
-                if not existing or existing.get("origin") != REFINEMENT_ORIGIN:
+                if existing is None:
                     raise
+                self._verify_queue_link(record, existing)
 
         def remember():
             with closing(self._db(write=True)) as db, db:
@@ -348,33 +398,42 @@ class RefinementQueues:
         record, _, bodies = self._reserve(offer, "manual")
         directory = self.state / "lora-study-refinement"
         if directory.resolve() != directory:
-            raise ValueError("Cannot write prepared commands through a redirected folder.")
+            raise RefinementError("Cannot write prepared commands through a redirected folder.")
         directory.mkdir(mode=0o700, exist_ok=True)
         for name, content, _ in bodies:
             path = directory / name
             if path.resolve() != path:
-                raise ValueError("Cannot replace a redirected refinement configuration.")
+                raise RefinementError("Cannot replace a redirected refinement configuration.")
             with path.open("xb") as file:
                 file.write(content)
 
+        return self.manual_commands(record["context"], record["pair"])
+
+    def manual_commands(self, context, pair):
+        with closing(self._db()) as db:
+            record = next(
+                (item for item in self._handoffs(db, context) if item["pair"] == pair and item["kind"] == "manual"),
+                None,
+            )
+        if record is None:
+            raise RefinementError("The prepared commands are no longer available.")
+        directory = self.state / "lora-study-refinement"
+        if directory.resolve() != directory:
+            raise RefinementError("The refinement configuration folder is redirected.")
+        _, descriptor = self._descriptor(context)
+        _, _, original = self._requests(record, descriptor, "manual")
+
         def quote(value):
             if "\n" in str(value) or "\r" in str(value):
-                raise ValueError("This path cannot be safely represented on one command line.")
+                raise RefinementError("This path cannot be safely represented on one command line.")
             return "'" + str(value).replace("'", "''") + "'"
 
         commands = []
-        receipt_sets = {name: assets for name, _, assets in bodies}
-        if not receipt_sets:
-            _, descriptor = self._descriptor(record["context"])
-            _, _, existing = self._requests(record, descriptor, "manual")
-            receipt_sets = {name: assets for name, _, assets in existing}
-        for slot in record["slots"]:
-            name = slot["config"]
+        for name, content, assets in original:
             path = directory / name
-            if not path.is_file() or path.resolve() != path:
-                raise ValueError("A prepared configuration is missing. No replacement command was issued.")
-            assets = receipt_sets[name]
-            flags = " ".join(f"--asset {quote(f'{identifier}={receipt}')}" for identifier, receipt in assets.items())
+            if not path.is_file() or path.resolve() != path or path.read_bytes() != content:
+                raise RefinementError("A prepared configuration is missing or has changed; no command is offered.")
+            flags = " ".join(f"--asset {quote(receipt)}" for receipt in dict.fromkeys(assets.values()))
             commands.append(
                 f"uv run dtflow generate --backend cloud --state {quote(self.state)} --config {quote(path)} {flags}"
             )
@@ -387,7 +446,7 @@ class RefinementQueues:
             db.execute("BEGIN IMMEDIATE")
             records = self.review._refine_records(db, context)
             if pair in records and all(key in refine.judgments(records[pair]) for key in refine.criteria):
-                raise ValueError("This controlled comparison was already reviewed.")
+                raise RefinementError("This controlled comparison was already reviewed.")
             pending = (
                 db.execute(
                     f"SELECT data FROM {PENDING} WHERE session=? AND context=?", (self.review.session, context)
@@ -398,24 +457,26 @@ class RefinementQueues:
             if pending:
                 plan = json.loads(pending[0])
                 if plan["pair"] != pair:
-                    raise ValueError("Finish the existing blind comparison first.")
+                    raise RefinementError("Finish the existing blind comparison first.")
                 view = self.review._open_refine_plan(descriptor, plan, db)
                 if view is None:
-                    raise ValueError("The original comparison images are no longer verified.")
+                    raise RefinementError("The original comparison images are no longer verified.")
                 return view
             handoffs = self._handoffs(db, context)
             _, states = self.context_snapshot(descriptor, handoffs)
             ready = next((item for item in states if item["pair"] == pair and item["complete"]), None)
             if not ready:
-                raise ValueError("The required saved images are not ready.")
+                raise RefinementError("The required saved images are not ready.")
             plan = _plan_data(ready, ready["verified"], records)
             handoff_slots = {slot["weight"]: slot for slot in ready["slots"]}
             for slot in plan["variants"]:
                 if source := handoff_slots.get(slot["weight"]):
                     slot.update(source)
+                    if source.get("request_id"):
+                        slot["request_id"] = ready["matched_requests"][slot["weight"]]
             view = self.review._open_refine_plan(descriptor, plan, db)
             if view is None:
-                raise ValueError("The original comparison images are no longer verified.")
+                raise RefinementError("The original comparison images are no longer verified.")
             db.execute(f"CREATE TABLE IF NOT EXISTS {PENDING} ({self.review.refine_pending_schema})")
             db.execute(f"INSERT INTO {PENDING} VALUES (?, ?, ?)", (self.review.session, context, rules.canonical(plan)))
             return view

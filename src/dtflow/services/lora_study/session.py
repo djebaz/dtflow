@@ -393,6 +393,11 @@ class ReviewSession:
                 context
                 for (context,) in db.execute(f"SELECT context FROM {REFINE_PENDING} WHERE session=?", (self.session,))
             }
+        active_contexts = {
+            record["context"]
+            for record in self.refinement_queues._handoffs(db)
+            if record["pair"] not in self._refine_records(db, record["context"])
+        }
         seen = set()
         for identity, descriptor in self._contexts():
             name, *_, context = descriptor
@@ -403,8 +408,8 @@ class ReviewSession:
             ):
                 continue
             seen.add(name)
-            if context in pending:
-                continue  # never replace a frozen pilot comparison
+            if context in pending or context in active_contexts:
+                continue  # existing native queue or frozen comparison stays authoritative
             variants = self._matching_variants(descriptor)
             records = self._refine_records(db, context)
             weights, reason = refine.refinement_offer(variants, records)
