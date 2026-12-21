@@ -1,5 +1,9 @@
 # Current development status
 
+## In review: native LoRA Study voting (#716; 2026-12-21)
+
+Images → Analysis → LoRA Study reviews eligible saved images in Discovery and Refine, keeps native votes and Reveal state across restarts, and leaves standalone sessions alone. See the [handoff](guides/lora-study-implementation.md#716-voting-and-session-continuity) for the boundary with Results, the LoRA checklist and generation. Windows shortcut/smoke acceptance is separate from local offline tests.
+
 ## In review: LoRA Picker responsiveness (PR #713; 2026-12-20)
 
 Generate, Queues and Workflows display compatible LoRA rows progressively and reuse a window-scoped single-weight cache; Queue multi-weight controls have a separate cache. Both populate from the full provider catalogue without mounting incompatible rows in the current view. The owner verified Windows reuse for both modes and Apply/Cancel behavior. See the [desktop guide](guides/desktop.md#lora-picker-loading-and-reuse) and [performance diagnostics](guides/development.md#lora-picker-performance-diagnostics) for behavior and measurement details.

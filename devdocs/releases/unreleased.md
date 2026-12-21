@@ -6,6 +6,8 @@ Changes through the 6.6.2 release candidate are consolidated in [DTFlow 6.6.2](v
 
 ## Added
 
+- Review saved LoRA comparisons in Images → Analysis → LoRA Study, with native blind voting and session resumption. Standalone pilot sessions remain separate; this does not add generation or import (#716).
+
 - Rate saved video clips for Fidelity and Quality in Generate, Images Detail and F6 Rate. Each rating covers the whole clip, follows it between views and can be used in Gallery filters without changing still-image Analysis (#710).
 
 ## Changed

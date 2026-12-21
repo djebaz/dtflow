@@ -88,6 +88,10 @@ WSL shared-drive original-file and removal-batch leases now use the narrow sourc
 
 `image_recycle.sqlite3` schema 2 preserves schema-1 records and adds permanent intent/outcomes without altering attempt metadata/history. Old applications reject the upgraded ledger. Environment-specific `image_removal.<environment>.json` files (schema `dtflow.image-removal`, version 1) contain only mode preferences, not consent/identities; cache cleanup and `--no-cache` do not own them. See [removal architecture](image-recycling.md) for exact eligibility, helper, uncertainty and no-replay boundaries. Source presence and lock-only probes do not establish removal runtime acceptance.
 
+## Native LoRA Study sessions
+
+`<state>/lora-study.sqlite3` is a private durable review database with a separate application ID and schema version. It stores stable case/attempt identities, the pending queue, shuffled label assignments, committed answers and notes, Reveal state and saved-image refinement judgments. It contains no credentials, never changes Gallery ratings or generation records, and is not owned by cache cleanup. Case eligibility and image paths come from committed local attempts and sidecars. Do not copy standalone pilot databases into the native store; the pilot retains its own independent session files. See the [implementation handoff](../guides/lora-study-implementation.md#716-voting-and-session-continuity).
+
 ## Manual output ratings
 
 `attempts.sqlite3` stores optional human feedback in the additive

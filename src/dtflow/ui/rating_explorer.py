@@ -48,6 +48,7 @@ TABS = (
     ("combinations", "Combinations", "waypoints"),
     ("terms", "Prompt Terms", "type"),
     ("triggers", "Triggers", "zap"),
+    ("study", "LoRA Study", "flask-conical"),
 )
 UNCLASSIFIED = "__unclassified__"
 ALL_CHECKPOINTS = "All checkpoints"
@@ -269,6 +270,7 @@ class RatingExplorer(QObject):
         self.first.clicked.connect(self.start)
         self.overlay = _Overlay(self.pages, self.first)
         self.page = {}
+        self.study = None
         for key, _text, _icon in TABS:
             self.page[key] = getattr(self, f"_page_{key}")()
 
@@ -335,6 +337,28 @@ class RatingExplorer(QObject):
         self._refresh.timeout.connect(self._auto_start)
         self.minimum.valueChanged.connect(lambda _=0: self.timer.start())
         QTimer.singleShot(0, self._sync_overlay)  # after the pages exist, so the cover is above them
+
+    def _page_study(self):
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.pages.addWidget(host)
+        return host
+
+    def _sync_study(self):
+        selected = self.tab == "study"
+        for widget in (self.analyze, self.info, self.selected_label, self.caps):
+            widget.parentWidget().setVisible(not selected)
+        if selected and self.gallery.mode == "Analysis" and self.gallery._active:
+            if self.study is None:
+                from dtflow.ui.lora_study import LoRAStudy
+
+                self.study = LoRAStudy(self.page["study"], self.gallery)
+            self.study.activate()
+        elif self.study is not None:
+            self.study.deactivate()
+        self.gallery._sync_canvas_loading()
+        self._sync_overlay()
 
     @staticmethod
     def _row_of(widget) -> QWidget:
@@ -652,6 +676,7 @@ class RatingExplorer(QObject):
             self.info.setText("No saved still images have been recorded yet.")
         elif self.scan is None and not self._scanning:
             self.info.setText(EMPTY)
+        self._sync_study()
         self._auto_start()
 
     def _fill_checkpoints(self) -> None:
@@ -687,7 +712,7 @@ class RatingExplorer(QObject):
 
         Never overlaps a running scan (``start`` is skipped; ``done`` schedules exactly one follow-up while the
         result is still stale) and never repeats a fresh result."""
-        if not self._auto_pending:
+        if self.tab == "study" or not self._auto_pending:
             return
         if not self._shown():  # left Analysis before it could run: the next entry decides again
             self._auto_pending = False
@@ -716,7 +741,9 @@ class RatingExplorer(QObject):
     def _sync_overlay(self) -> None:
         self.first.setText("Computing view…" if self._projecting else "Analyze first")
         self.first.setEnabled(not self._projecting)
-        self.overlay.setVisible(self._projecting or (self.scan is None and not self._scanning))
+        self.overlay.setVisible(
+            self.tab != "study" and (self._projecting or (self.scan is None and not self._scanning))
+        )
         self.overlay.raise_()
 
     def _scope_key(self) -> tuple:
@@ -738,6 +765,8 @@ class RatingExplorer(QObject):
         self._request_refresh()
 
     def shutdown(self) -> None:
+        if self.study is not None:
+            self.study.deactivate()
         self.timer.stop()
         self._refresh.stop()
         self._cancel.set()
@@ -914,7 +943,10 @@ class RatingExplorer(QObject):
         self.tab = key
         self._clear_caps()  # the previous tab's note must not outlive it
         self.pages.setCurrentIndex([k for k, _, _i in TABS].index(key))
-        self._reproject()
+        self._sync_study()
+        if key != "study":
+            self._auto_start()
+            self._reproject()
 
     def _view(self) -> View:
         return View(
@@ -935,7 +967,7 @@ class RatingExplorer(QObject):
     _phrase = ""
 
     def _reproject(self, *_args) -> None:
-        if self._setting or (self.scan is None and self._candidate is None):
+        if self.tab == "study" or self._setting or (self.scan is None and self._candidate is None):
             return
         view = self._view()
         self._view_revision += 1
@@ -1000,9 +1032,10 @@ class RatingExplorer(QObject):
         self._setting = True
         try:
             view = self.result_view
-            self.tab = view.tab
-            self.tab_buttons[view.tab].setChecked(True)
-            self.pages.setCurrentIndex([k for k, _, _i in TABS].index(view.tab))
+            if self.tab != "study":
+                self.tab = view.tab
+                self.tab_buttons[view.tab].setChecked(True)
+                self.pages.setCurrentIndex([k for k, _, _i in TABS].index(view.tab))
             self.minimum.setValue(view.min_samples)
             for combo, value in (
                 (self.lora, view.lora),

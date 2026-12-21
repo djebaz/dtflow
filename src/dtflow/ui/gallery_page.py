@@ -2316,7 +2316,8 @@ class GalleryPage(QObject):
 
     def _sync_canvas_loading(self) -> None:
         """Indicate pending reads only when no committed cards are displayed."""
-        if not self._active or self.items:
+        study_open = self.mode == "Analysis" and self.explorer is not None and self.explorer.tab == "study"
+        if not self._active or self.items or study_open:
             self.canvas_loading.clear()
         elif self._loading:
             # The same query may return either live SQLite rows or snapshot fallback.
@@ -4137,6 +4138,8 @@ class GalleryPage(QObject):
             self._prefetch_zone_hint = None
         self.mode = mode
         self.stack.setCurrentWidget(self.modes[mode])
+        if was_analysis and mode != "Analysis":
+            self._sync_canvas_loading()
         self._widget(f"gallery{mode}Button", QPushButton).setChecked(True)
         analysis = mode == "Analysis"
         self._widget("galleryNavigationRow").setVisible(not analysis and self._inspect is None)
