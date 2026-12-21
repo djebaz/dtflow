@@ -3724,8 +3724,16 @@ def render_mapped_gallery_states(app, state, out):
                     shell.gallery.refresh()
                     wait_for(lambda: not shell.gallery._loading)
                 shell.gallery.refresh()
-                wait_for(lambda: not shell.gallery._loading)
-                QTest.qWait(100)
+                # The query may be done while its Detail refresh is still decoding.
+                # Preserve the snapshot image as evidence that only the warning was dismissed.
+                if not wait_for(
+                    lambda: (
+                        not shell.gallery._loading
+                        and not shell.gallery._image_pending
+                        and not shell.gallery.surface_painter.pixmap.isNull()
+                    )
+                ):
+                    raise RuntimeError("The dismissed snapshot did not restore its saved Detail image.")
                 target = out / "images-23-snapshot-warning-dismissed.png"
                 if not write_capture(target, lambda: shell.form.grab()):
                     raise RuntimeError(f"Could not save {target.name}")
