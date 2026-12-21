@@ -1,5 +1,9 @@
 # Current development status
 
+## In review: LoRA Study Results and scope (#715; 2026-12-21)
+
+Images → Analysis → LoRA Study reads the native vote history for evidence, filters and drill-down. LoRAs to test applies an explicit target and companion scope without deleting votes. Saved refinements can start from Results; missing-image, grid and boundary views do not dispatch. Standalone session files and existing star ratings remain independent.
+
 ## In review: native LoRA Study voting (#716; 2026-12-21)
 
 Images → Analysis → LoRA Study reviews eligible saved images in Discovery and Refine, keeps native votes and Reveal state across restarts, and leaves standalone sessions alone. See the [handoff](guides/lora-study-implementation.md#716-voting-and-session-continuity) for the boundary with Results, the LoRA checklist and generation. Windows shortcut/smoke acceptance is separate from local offline tests.

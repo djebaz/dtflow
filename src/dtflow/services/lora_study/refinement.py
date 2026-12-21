@@ -1,9 +1,11 @@
 """Shared saved-image refinement controls, grading and linked-output validation."""
 
 from dataclasses import replace
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+from itertools import pairwise
 
 from . import matching as rules
 
@@ -222,3 +224,78 @@ def asset_identity_digest(assets):
     return hashlib.sha256(
         rules.canonical([[asset[key] for key in fields] for asset in assets]).encode("utf-8")
     ).hexdigest()
+
+
+MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
+REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
+PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
+FINE_ENOUGH = "Refinement is fine enough. New images require a weight difference of at least 0.08."
+
+
+def intermediate(low, high, matching, tested):
+    midpoint = (Decimal(str(low)) + Decimal(str(high))) / 2
+    existing = [value for value in matching if low < value < high and value not in tested]
+    if existing:
+        weight = min(existing, key=lambda value: (abs(Decimal(str(value)) - midpoint), value))
+        return weight, matching[weight]
+    bounds = sorted({low, high, *(value for value in tested if value is not None and low < value < high)})
+    for left, right in sorted(pairwise(bounds), key=lambda gap: (-(gap[1] - gap[0]), gap[0])):
+        mid = (Decimal(str(left)) + Decimal(str(right))) / 2
+        if mid <= 3:
+            weight = float(mid.quantize(Decimal("0.01")))
+            if left < weight < right:
+                return weight, None
+    return None
+
+
+def below_generation_gap(left, right):
+    return (
+        left is not None
+        and right is not None
+        and abs(Decimal(str(right)) - Decimal(str(left))) < MIN_GENERATED_REFINEMENT_GAP
+    )
+
+
+def boundary_weights(variants, records):
+    """Optionally explore accepted/rejected boundaries after initial coverage."""
+    grades = evidence(records)
+    positive = sorted(weight for weight in variants if weight is not None and weight > 0)
+    confirmed = confirmed_weights(grades, positive)
+    rejected = {
+        weight for weight in positive if any(status(grades, criterion, weight) == "rejected" for criterion in criteria)
+    }
+    brackets = []
+    for left, right in zip(positive, positive[1:], strict=False):
+        if left in rejected and right in confirmed:
+            brackets.append((left, right, right))
+        elif left in confirmed and right in rejected:
+            brackets.append((left, right, left))
+    if not brackets:
+        return None, no_pair
+
+    tested = set(variants) | {weight for _, weight in grades}
+    missing = []
+    reference = brackets[0][2]
+    for low, high, anchor in brackets:
+        candidate = intermediate(low, high, {}, tested | set(missing))
+        preferred = [weight for weight in REFINEMENT_GRID if low < weight < high and weight not in tested]
+        if candidate:
+            weight = candidate[0]
+            preferred.append(PREFERRED_REFINEMENT_MIDPOINTS.get(weight, weight))
+        for weight in preferred:
+            if (
+                len(missing) >= max_refine_images - 2
+                or weight <= 0
+                or not low < weight < high
+                or weight in tested
+                or weight in missing
+                or below_generation_gap(0, weight)
+                or below_generation_gap(anchor, weight)
+                or below_generation_gap(reference, weight)
+                or any(below_generation_gap(other, weight) for other in missing)
+            ):
+                continue
+            missing.append(weight)
+    if missing:
+        return with_control([reference, *missing]), "Explore the boundaries of usable weights."
+    return None, FINE_ENOUGH

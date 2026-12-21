@@ -22,6 +22,7 @@ The design Preview for #718 (part of #714, following #652) is the visual referen
 - Render Prompt match and LoRA effect on the same axis. Directly judged accepted bands, direct overlap, separate Discovery halos and estimated sweet spots are distinct evidence. Rejected/uncertain grades interrupt confirmed runs; Discovery barriers clip halos. Axis ticks are judged weights. Keep an estimate visually distinct from acceptance, and keep removal outside the numeric axis.
 - Use the existing pilot projection for counts, denominators, coverage and ordering. The same saved session and filters should produce the same results. Preserve star-rating charts separately; opening LoRA Study must not rewrite them.
 - Match the checklist: filter names, check or uncheck all, apply or reset a draft. Unchecked LoRAs are excluded as targets **and companions**; saved votes remain intact. Applying changes updates eligibility and the results projection. Do not silently drop votes when the scope changes.
+- Results read the native review session only, with one result per case identity; standalone votes and sessions remain in the standalone tool. A saved case can be inspected without silently revealing the variant mapping. Saved-image voting is live; missing-image, grid and boundary views are read-only until #717 owns preparation/dispatch.
 
 ## #717: refinement and Queues
 

@@ -247,3 +247,72 @@ def test_study_is_lazy_in_the_real_analysis_shell(qtbot, tmp_path):
         assert not explorer.study.active
     finally:
         shell.runner.shutdown()
+
+
+def test_native_results_scope_filters_completed_votes_without_deleting_them(tmp_path):
+    _populate(tmp_path, ("Vote here", (1.0, 0.5, 0.0)))
+    review = ReviewSession(tmp_path)
+    view = review.load()
+    identity = view["case"]["id"]
+    assert review.results()["coverage"]["opened_only"] == 1
+    partial = _act(review, view, "answer", question="prompt_fidelity", choice="A")
+    _act(review, partial, "answer", question="other_loras", choice="B")
+    snapshot = review.results()
+    assert snapshot["coverage"]["blind"] == 1
+    assert snapshot["agreement"]["different_image"] == 1
+    assert snapshot["completed"][0]["id"] == identity
+    assert review.completed_case(identity)["details"] is None
+    review.save_result_order("alphabetical")
+    choices = review.available_targets()
+    assert choices == {"companion.safetensors": True, "target.safetensors": True}
+    choices["companion.safetensors"] = False
+    review.apply_target_scope(choices)
+    assert review.results()["completed"] == []
+    restored = ReviewSession(tmp_path)
+    restored.load()
+    assert restored.available_targets() == choices
+    choices["companion.safetensors"] = True
+    restored.apply_target_scope(choices)
+    after = restored.results()
+    assert after["order"] == "alphabetical"
+    assert after["coverage"]["blind"] == 1
+    assert [row["id"] for row in after["completed"]] == [identity]
+
+
+def test_results_and_target_tabs_drive_the_native_store(qtbot, tmp_path):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from dtflow.ui.lora_study import LoRAStudy
+    from dtflow.ui.runner import AsyncRunner
+
+    _populate(tmp_path, ("Vote here", (1.0, 0.5, 0.0)))
+    host = QWidget()
+    QVBoxLayout(host)
+    qtbot.addWidget(host)
+    runner = AsyncRunner(host)
+    try:
+        study = LoRAStudy(host, SimpleNamespace(state_dir=tmp_path, runner=runner))
+        host.resize(1200, 760)
+        host.show()
+        study.activate()
+        qtbot.waitUntil(lambda: study.question == "prompt_fidelity", timeout=10000)
+        study.tabs.setCurrentWidget(study.results_page)
+        qtbot.waitUntil(lambda: study.results.snapshot is not None, timeout=10000)
+        assert study.results.snapshot["coverage"]["opened_only"] == 1
+        study.tabs.setCurrentWidget(study.targets_page)
+        qtbot.waitUntil(lambda: bool(study.targets.baseline), timeout=10000)
+        study.targets.choices["target.safetensors"].setChecked(False)
+        assert study.targets.apply.isEnabled()
+        study.targets.reset.click()
+        assert study.targets.choices["target.safetensors"].isChecked()
+        study.targets.choices["target.safetensors"].setChecked(False)
+        study.targets.apply.click()
+        qtbot.waitUntil(lambda: not study.busy and not study.targets.baseline["target.safetensors"], timeout=10000)
+        study.tabs.setCurrentWidget(study.tab)
+        qtbot.waitUntil(lambda: not study.busy and study.view is not None, timeout=10000)
+        assert study.view["case"] is None
+        study.tabs.setCurrentWidget(study.results_page)
+        qtbot.waitUntil(lambda: not study.busy, timeout=10000)
+        assert study.results.snapshot["targets"] == []
+    finally:
+        runner.shutdown()

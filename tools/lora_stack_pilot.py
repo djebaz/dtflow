@@ -74,7 +74,6 @@ from dtflow.services.lora_study.refinement import (
     status,
     untested_weight,
     confirmed_weights,
-    with_control,
     asset_identity_digest,
     control_label,
 )
@@ -94,7 +93,7 @@ SCAN_CACHE_NAME = "lora-stack-pilot-scan-cache.jsonl"
 # Version 1 entries were validated against script hashes, not a shared compatibility contract.
 SCAN_CACHE_VERSION = 2
 MIN_GENERATED_REFINEMENT_GAP = Decimal("0.08")
-REFINEMENT_GRID = (0, 0.2, 0.5, 0.8, 1)
+REFINEMENT_GRID = shared_refine.REFINEMENT_GRID
 PREFERRED_REFINEMENT_MIDPOINTS = {0.25: 0.2, 0.75: 0.8}
 CLOUD_KEY_DISPATCH_NOTICE = "No image was sent to DT+. Set DRAWTHINGS_API_KEY before starting the pilot."
 
@@ -469,14 +468,10 @@ def serve_gallery(
     no_valid_weight = "No weight passed both criteria in this context. No further generation is suggested."
     max_refine_images = 10
 
-    refinement_fine_enough = "Refinement is fine enough. New images require a weight difference of at least 0.08."
+    refinement_fine_enough = shared_refine.FINE_ENOUGH
 
     def below_generation_gap(left, right):
-        return (
-            left is not None
-            and right is not None
-            and abs(Decimal(str(right)) - Decimal(str(left))) < MIN_GENERATED_REFINEMENT_GAP
-        )
+        return shared_refine.below_generation_gap(left, right)
 
     def narrow_plan(plan):
         slots = plan["variants"]
@@ -928,50 +923,7 @@ def serve_gallery(
         return exploratory
 
     def boundary_weights(variants, records):
-        """Optionally explore accepted/rejected boundaries after initial coverage."""
-        grades = evidence(records)
-        positive = sorted(weight for weight in variants if weight is not None and weight > 0)
-        confirmed = confirmed_weights(grades, positive)
-        rejected = {
-            weight
-            for weight in positive
-            if any(status(grades, criterion, weight) == "rejected" for criterion in criteria)
-        }
-        brackets = []
-        for left, right in zip(positive, positive[1:], strict=False):
-            if left in rejected and right in confirmed:
-                brackets.append((left, right, right))
-            elif left in confirmed and right in rejected:
-                brackets.append((left, right, left))
-        if not brackets:
-            return None, no_pair
-
-        tested = set(variants) | {weight for _, weight in grades}
-        missing = []
-        reference = brackets[0][2]
-        for low, high, anchor in brackets:
-            candidate = refine.intermediate(low, high, {}, tested | set(missing))
-            preferred = [weight for weight in REFINEMENT_GRID if low < weight < high and weight not in tested]
-            if candidate:
-                weight = candidate[0]
-                preferred.append(PREFERRED_REFINEMENT_MIDPOINTS.get(weight, weight))
-            for weight in preferred:
-                if (
-                    len(missing) >= max_refine_images - 2
-                    or weight <= 0
-                    or not low < weight < high
-                    or weight in tested
-                    or weight in missing
-                    or below_generation_gap(0, weight)
-                    or below_generation_gap(anchor, weight)
-                    or below_generation_gap(reference, weight)
-                    or any(below_generation_gap(other, weight) for other in missing)
-                ):
-                    continue
-                missing.append(weight)
-        if missing:
-            return with_control([reference, *missing]), "Explore the boundaries of usable weights."
-        return None, refinement_fine_enough
+        return shared_refine.boundary_weights(variants, records)
 
     def threshold_action(action):
         if not isinstance(action, dict):
