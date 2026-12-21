@@ -23,6 +23,7 @@ CATEGORY_ORDER = (
     "scripts",
     "workflows",
     "images",
+    "lora-study",
     "logs",
 )
 STAGE_ORDER = ("empty", "setup", "ready", "running", "results", "failure", "recovery", "layout")
@@ -40,6 +41,7 @@ WORKER_FIXTURES = {
     "scripts": ("scripts",),
     "workflows": ("workflows",),
     "gallery": ("gallery-composition",),
+    "lora-study": ("lora-study",),
     "images-windows": ("mapped-gallery", "trash-unavailable", "initial-refresh-recovery"),
     "splash": ("startup-splash",),
 }
@@ -54,6 +56,7 @@ WORKER_ORDER = (
     "scripts",
     "workflows",
     "images-windows",
+    "lora-study",
     "splash",
 )  # also the order they run in one process
 # Rough seconds of render work: (window build + setup, per selected state). Used only to balance processes.
@@ -70,6 +73,7 @@ WORKER_COST = {
     "workflows": (3.0, 0.27),
     "gallery": (3.0, 0.20),
     "images-windows": (3.0, 0.15),
+    "lora-study": (2.0, 0.15),
     "splash": (0.1, 0.1),
 }
 

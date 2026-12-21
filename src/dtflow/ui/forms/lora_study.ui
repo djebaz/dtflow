@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>LoRAStudy</class>
+ <widget class="QWidget" name="LoRAStudy">
+  <property name="windowTitle"><string>Images → Analysis → LoRA Study</string></property>
+  <layout class="QVBoxLayout" name="studyLayout">
+   <item><widget class="QTabWidget" name="studyTabs">
+    <widget class="QWidget" name="studyVote">
+     <attribute name="title"><string>Vote</string></attribute>
+     <layout class="QVBoxLayout" name="voteHostLayout">
+     <item><widget class="QWidget" name="voteScreen">
+     <layout class="QVBoxLayout" name="voteLayout" stretch="0,0,1,0,0,0,0">
+      <item><widget class="QWidget" name="caseHeader">
+       <property name="minimumSize"><size><width>0</width><height>44</height></size></property>
+       <property name="maximumSize"><size><width>16777215</width><height>44</height></size></property>
+       <layout class="QHBoxLayout" name="caseNavigation" stretch="0,0,1,0,0,0,0">
+       <property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property>
+       <item><widget class="QLabel" name="caseStatus"><property name="textRole" stdset="0"><string>caption</string></property></widget></item>
+       <item><widget class="QLabel" name="questionNumber"><property name="textRole" stdset="0"><string>value</string></property></widget></item>
+       <item><widget class="QLabel" name="voteQuestion">
+        <property name="textRole" stdset="0"><string>section</string></property>
+        <property name="wordWrap"><bool>true</bool></property>
+       </widget></item>
+       <item><spacer name="caseSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
+       <item><widget class="QPushButton" name="previousCase"><property name="text"><string>Previous</string></property></widget></item>
+       <item><widget class="QPushButton" name="nextCase"><property name="text"><string>Next</string></property></widget></item>
+       <item><widget class="QPushButton" name="backToResults"><property name="text"><string>Back to Results</string></property></widget></item>
+      </layout></widget></item>
+      <item><widget class="QFrame" name="caseContextBand">
+       <property name="role" stdset="0"><string>usageRow</string></property>
+       <property name="minimumSize"><size><width>0</width><height>48</height></size></property>
+       <property name="maximumSize"><size><width>16777215</width><height>48</height></size></property>
+       <layout class="QHBoxLayout" name="caseContextLayout" stretch="0,0,1,0">
+        <item><widget class="QWidget" name="primaryContext">
+         <layout class="QHBoxLayout" name="primaryContextLayout">
+          <property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property>
+          <property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property>
+          <property name="spacing"><number>4</number></property>
+          <item><widget class="QLabel" name="primaryContextLabel"><property name="textRole" stdset="0"><string>value</string></property></widget></item>
+          <item><widget class="QLabel" name="primaryContextValue"/></item>
+         </layout>
+        </widget></item>
+        <item><widget class="QWidget" name="secondaryContext">
+         <layout class="QHBoxLayout" name="secondaryContextLayout">
+          <property name="leftMargin"><number>8</number></property><property name="topMargin"><number>0</number></property>
+          <property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property>
+          <property name="spacing"><number>4</number></property>
+          <item><widget class="QLabel" name="secondaryContextLabel"><property name="textRole" stdset="0"><string>caption</string></property></widget></item>
+          <item><widget class="QLabel" name="secondaryContextValue"><property name="role" stdset="0"><string>studyMutedValue</string></property></widget></item>
+         </layout>
+        </widget></item>
+        <item><spacer name="contextSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
+        <item><widget class="QPushButton" name="fullPrompt"><property name="text"><string>Full prompt</string></property></widget></item>
+       </layout>
+      </widget></item>
+      <item><layout class="QHBoxLayout" name="variantLayout">
+       <item><widget class="QGroupBox" name="variantACard">
+        <property name="accessibleName"><string>Image A</string></property>
+        <property name="role" stdset="0"><string>sectionCard</string></property>
+        <layout class="QVBoxLayout" name="variantALayout" stretch="0,1,0">
+         <item><layout class="QHBoxLayout" name="variantABadges">
+          <item><widget class="QLabel" name="badgeA"><property name="role" stdset="0"><string>studyVariantBadge</string></property><property name="text"><string>A</string></property></widget></item>
+          <item><widget class="QLabel" name="controlA"><property name="textRole" stdset="0"><string>caption</string></property><property name="text"><string>Zero control</string></property></widget></item>
+          <item><spacer name="badgeSpacerA"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
+          <item><widget class="QLabel" name="selectedA"><property name="role" stdset="0"><string>studySelectionMark</string></property><property name="text"><string>✓ Selected</string></property></widget></item>
+         </layout></item>
+         <item><widget class="QLabel" name="variantA"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+         <item><widget class="QPushButton" name="inspectA"><property name="text"><string>Inspect A</string></property></widget></item>
+        </layout>
+       </widget></item>
+       <item><widget class="QGroupBox" name="variantBCard">
+        <property name="accessibleName"><string>Image B</string></property>
+        <property name="role" stdset="0"><string>sectionCard</string></property>
+        <layout class="QVBoxLayout" name="variantBLayout" stretch="0,1,0">
+         <item><layout class="QHBoxLayout" name="variantBBadges">
+          <item><widget class="QLabel" name="badgeB"><property name="role" stdset="0"><string>studyVariantBadge</string></property><property name="text"><string>B</string></property></widget></item>
+          <item><widget class="QLabel" name="controlB"><property name="textRole" stdset="0"><string>caption</string></property><property name="text"><string>Zero control</string></property></widget></item>
+          <item><spacer name="badgeSpacerB"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
+          <item><widget class="QLabel" name="selectedB"><property name="role" stdset="0"><string>studySelectionMark</string></property><property name="text"><string>✓ Selected</string></property></widget></item>
+         </layout></item>
+         <item><widget class="QLabel" name="variantB"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+         <item><widget class="QPushButton" name="inspectB"><property name="text"><string>Inspect B</string></property></widget></item>
+        </layout>
+       </widget></item>
+       <item><widget class="QGroupBox" name="variantCCard">
+        <property name="accessibleName"><string>Image C</string></property>
+        <property name="role" stdset="0"><string>sectionCard</string></property>
+        <layout class="QVBoxLayout" name="variantCLayout" stretch="0,1,0">
+         <item><layout class="QHBoxLayout" name="variantCBadges">
+          <item><widget class="QLabel" name="badgeC"><property name="role" stdset="0"><string>studyVariantBadge</string></property><property name="text"><string>C</string></property></widget></item>
+          <item><widget class="QLabel" name="controlC"><property name="textRole" stdset="0"><string>caption</string></property><property name="text"><string>Zero control</string></property></widget></item>
+          <item><spacer name="badgeSpacerC"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
+          <item><widget class="QLabel" name="selectedC"><property name="role" stdset="0"><string>studySelectionMark</string></property><property name="text"><string>✓ Selected</string></property></widget></item>
+         </layout></item>
+         <item><widget class="QLabel" name="variantC"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+         <item><widget class="QPushButton" name="inspectC"><property name="text"><string>Inspect C</string></property></widget></item>
+        </layout>
+       </widget></item>
+       <item><widget class="QGroupBox" name="variantDCard">
+        <property name="accessibleName"><string>Image D</string></property>
+        <property name="role" stdset="0"><string>sectionCard</string></property>
+        <layout class="QVBoxLayout" name="variantDLayout" stretch="0,1,0">
+         <item><layout class="QHBoxLayout" name="variantDBadges">
+          <item><widget class="QLabel" name="badgeD"><property name="role" stdset="0"><string>studyVariantBadge</string></property><property name="text"><string>D</string></property></widget></item>
+          <item><widget class="QLabel" name="controlD"><property name="textRole" stdset="0"><string>caption</string></property><property name="text"><string>Zero control</string></property></widget></item>
+          <item><spacer name="badgeSpacerD"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
+          <item><widget class="QLabel" name="selectedD"><property name="role" stdset="0"><string>studySelectionMark</string></property><property name="text"><string>✓ Selected</string></property></widget></item>
+         </layout></item>
+         <item><widget class="QLabel" name="variantD"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+         <item><widget class="QPushButton" name="inspectD"><property name="text"><string>Inspect D</string></property></widget></item>
+        </layout>
+       </widget></item>
+       <item><widget class="QGroupBox" name="variantECard">
+        <property name="accessibleName"><string>Image E</string></property>
+        <property name="role" stdset="0"><string>sectionCard</string></property>
+        <layout class="QVBoxLayout" name="variantELayout" stretch="0,1,0">
+         <item><layout class="QHBoxLayout" name="variantEBadges">
+          <item><widget class="QLabel" name="badgeE"><property name="role" stdset="0"><string>studyVariantBadge</string></property><property name="text"><string>E</string></property></widget></item>
+          <item><widget class="QLabel" name="controlE"><property name="textRole" stdset="0"><string>caption</string></property><property name="text"><string>Zero control</string></property></widget></item>
+          <item><spacer name="badgeSpacerE"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item>
+          <item><widget class="QLabel" name="selectedE"><property name="role" stdset="0"><string>studySelectionMark</string></property><property name="text"><string>✓ Selected</string></property></widget></item>
+         </layout></item>
+         <item><widget class="QLabel" name="variantE"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+         <item><widget class="QPushButton" name="inspectE"><property name="text"><string>Inspect E</string></property></widget></item>
+        </layout>
+       </widget></item>
+      </layout></item>
+      <item><widget class="QLabel" name="keyboardHint">
+       <property name="wordWrap"><bool>true</bool></property>
+       <property name="textRole" stdset="0"><string>supporting</string></property>
+       <property name="text"><string>Ctrl+click or number keys to select · Enter to save · Click an image to inspect</string></property>
+      </widget></item>
+      <item><layout class="QHBoxLayout" name="answersLayout">
+       <item><widget class="QPushButton" name="answerA"><property name="text"><string>A · Image A</string></property></widget></item>
+       <item><widget class="QPushButton" name="answerB"><property name="text"><string>B · Image B</string></property></widget></item>
+       <item><widget class="QPushButton" name="answerC"><property name="text"><string>C · Image C</string></property></widget></item>
+       <item><widget class="QPushButton" name="answerD"><property name="text"><string>D · Image D</string></property></widget></item>
+       <item><widget class="QPushButton" name="answerE"><property name="text"><string>5 · E</string></property></widget></item>
+       <item><widget class="QPushButton" name="nonePass"><property name="text"><string>None fit · N</string></property></widget></item>
+       <item><widget class="QPushButton" name="tieAnswer"><property name="text"><string>Tie · T</string></property></widget></item>
+       <item><widget class="QPushButton" name="cannotTell"><property name="text"><string>Cannot tell · U</string></property></widget></item>
+       <item><widget class="QPushButton" name="skipQuestion"><property name="text"><string>Skip · S</string></property></widget></item>
+      </layout></item>
+      <item><layout class="QHBoxLayout" name="selectionLayout" stretch="0,1,0,0">
+       <item><widget class="QLabel" name="previousAnswerStatus"><property name="textRole" stdset="0"><string>supporting</string></property></widget></item>
+       <item><widget class="QLabel" name="selectionStatus"><property name="role" stdset="0"><string>studySelectionCount</string></property></widget></item>
+       <item><widget class="QPushButton" name="editPreviousAnswer"><property name="text"><string>Edit answer 1</string></property></widget></item>
+       <item><widget class="QPushButton" name="saveSelection"><property name="text"><string>Save selection · Enter</string></property><property name="role" stdset="0"><string>primary</string></property></widget></item>
+      </layout></item>
+      <item><layout class="QHBoxLayout" name="voteNotesLayout">
+       <item><widget class="QLineEdit" name="voteNote"><property name="placeholderText"><string>Optional note</string></property></widget></item>
+       <item><widget class="QPushButton" name="saveNote"><property name="text"><string>Save note</string></property></widget></item>
+       <item><widget class="QLabel" name="revealWarning"><property name="textRole" stdset="0"><string>caption</string></property><property name="text"><string>Revealing ends blind voting for this case.</string></property></widget></item>
+       <item><widget class="QPushButton" name="revealSettings"><property name="text"><string>Reveal weights and settings</string></property><property name="toolTip"><string>Revealing ends blind voting for this case.</string></property></widget></item>
+      </layout></item>
+     </layout>
+     </widget></item>
+     </layout>
+    </widget>
+    <widget class="QWidget" name="studyResults">
+     <attribute name="title"><string>Results</string></attribute>
+     <layout class="QVBoxLayout" name="studyResultsLayout"/>
+    </widget>
+    <widget class="QWidget" name="studyTargets">
+     <attribute name="title"><string>LoRAs to test</string></attribute>
+     <layout class="QVBoxLayout" name="studyTargetsLayout"/>
+    </widget>
+   </widget></item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

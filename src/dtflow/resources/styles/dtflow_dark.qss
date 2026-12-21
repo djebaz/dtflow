@@ -1598,6 +1598,61 @@ QFrame[role="usageRow"] {
 }
 QFrame[role="usageRow"] QLabel { background: transparent; }
 QLabel#usageCount { font-size: ${type.section}; }
+QWidget#LoRAStudy QPushButton[controlVariant="studyAction"] {
+  min-height: ${size.controlContent};
+}
+QWidget#LoRAStudy QPushButton#saveSelection:enabled {
+  background: ${color.runStart};
+  border-color: ${color.runStart};
+}
+QWidget#LoRAStudy QPushButton#saveSelection:hover:enabled {
+  border-color: ${color.ratingQualitySplit};
+}
+QWidget#LoRAStudy QPushButton#saveSelection:pressed:enabled {
+  background: ${color.ratingQuality4};
+}
+QWidget#LoRAStudy QPushButton#saveSelection[keyboardFocus="true"]:enabled {
+  border-color: ${color.focus};
+}
+QWidget#LoRAStudy QGroupBox[role="sectionCard"][selected="true"] {
+  border-color: ${color.runStart};
+}
+QWidget#LoRAStudy QLabel[role="studyVariantBadge"],
+QWidget#LoRAStudy QLabel[role="studySelectionMark"] {
+  background: ${color.sectionHeader};
+  border: 1px solid ${color.sectionBorder};
+  border-radius: ${size.inputRadius};
+  color: ${color.text};
+  font-size: ${type.small};
+  font-weight: ${type.weightStrong};
+  padding: 3px 9px;
+}
+QWidget#LoRAStudy QLabel[role="studySelectionMark"] {
+  border-color: ${color.runStart};
+  color: ${color.ratingQualitySplit};
+}
+QWidget#LoRAStudy QFrame#caseContextBand QLabel[role="studyContextChip"] {
+  background: ${color.selection};
+  border: 1px solid ${color.selectionBorder};
+  border-radius: ${size.inputRadius};
+  color: ${color.selectionText};
+  font-weight: ${type.weightStrong};
+  padding: 2px 6px;
+}
+QWidget#LoRAStudy QLabel[role="studySelectionCount"] {
+  color: ${color.secondary};
+  font-size: ${type.small};
+  font-weight: ${type.weightEmphasis};
+}
+QWidget#LoRAStudy QLabel[role="studySelectionCount"][nonzero="true"] {
+  color: ${color.ratingQualitySplit};
+}
+QWidget#LoRAStudy QLabel[role="studyMutedValue"] {
+  color: ${color.secondary};
+  font-size: ${type.small};
+  font-weight: ${type.weightBody};
+}
+
 QLabel[textRole="section"] {
   font-size: ${type.section};
   font-weight: ${type.weightEmphasis};
