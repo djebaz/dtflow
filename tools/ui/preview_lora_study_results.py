@@ -99,7 +99,10 @@ def _table(column, title, headers, rows):
     column.addWidget(_label(title, "section"))
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
+    table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+    table.verticalHeader().setDefaultSectionSize(22)
     table.verticalHeader().hide()
+    table.horizontalHeader().setFixedHeight(24)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     column.addWidget(table)
@@ -109,7 +112,7 @@ def _table(column, title, headers, rows):
 
 def _fill_table(table, rows):
     table.setRowCount(len(rows))
-    table.setFixedHeight(45 + 32 * max(1, len(rows)))
+    table.setFixedHeight(32 + 22 * max(1, len(rows)))
     table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     for i, row in enumerate(rows):
         for j, value in enumerate(row):
@@ -310,26 +313,25 @@ def _target_card(parent, item, category, mount, activate, *, open_details=False,
             )
         )
         column.addWidget(_label("Removed (not zero) · Prompt: pass · Effect: not judged", "caption"))
-    details = _button("Details")
+    details = _button("LoRA details")
     details.setCheckable(True)
     detail = QWidget()
     evidence = QVBoxLayout(detail)
     evidence.setContentsMargins(0, 0, 0, 0)
+    evidence.setSpacing(3)
     evidence.addWidget(_label(f"LoRA identifier: {name} · Case ID: demo-07 · Companion stack: demo-ink-outline @ 0.7"))
     if show_evidence:
         evidence.addWidget(_label("Discovery estimates and vote provenance", "section"))
         evidence.addWidget(_label("Weight 0.8 · demo context · Prompt: vote 12 / B · Visible companion: vote 13 / B"))
         _table(
             evidence,
-            "Answers on all offered images",
-            ("Criterion", "Weight", "Result", "Case", "Output"),
-            (("Prompt match", "0.5", "Pass", "demo-07", "B"), ("Companion effects", "0.5", "Pass", "demo-07", "B")),
-        )
-        _table(
-            evidence,
-            "Evidence attributed to this LoRA",
-            ("Weight", "Criterion", "Result", "Case", "Output"),
-            (("0.5", "Companions preserved", "Pass", "demo-07", "B"),),
+            "Vote evidence",
+            ("Scope", "Criterion", "Weight", "Result", "Case", "Output"),
+            (
+                ("All offered images", "Prompt match", "0.5", "Pass", "demo-07", "B"),
+                ("All offered images", "Companion effects", "0.5", "Pass", "demo-07", "B"),
+                ("Attributed to this LoRA", "Companions preserved", "0.5", "Pass", "demo-07", "B"),
+            ),
         )
         evidence.addWidget(_label("Recorded settings · demo checkpoint · seed 42 · companion fixed", "caption"))
     detail.setVisible(open_details)
@@ -497,7 +499,7 @@ def preview_results(page, state, *, open_queues, show_progress):
     cards = QWidget()
     card_layout = QVBoxLayout(cards)
     body.addWidget(cards)
-    overview = state == "lora-study-results"
+    expand_card = state == "lora-study-results-card-detail"
     compact = state == "lora-study-results-compact"
     action_review = state == "lora-study-results-actions" or compact
     grouped = [(category, item) for category, items in GROUPS for item in items]
@@ -523,7 +525,7 @@ def preview_results(page, state, *, open_queues, show_progress):
                 category,
                 i,
                 activate,
-                open_details=overview and not i,
+                open_details=expand_card and not i,
                 show_evidence=not action_review,
             ),
         )
@@ -538,7 +540,7 @@ def preview_results(page, state, *, open_queues, show_progress):
 
     order.currentIndexChanged.connect(reorder)
 
-    details_button = _button("Details")
+    details_button = _button("Session details")
     details_button.setCheckable(True)
     body.addWidget(details_button, alignment=Qt.AlignmentFlag.AlignLeft)
     details = QWidget()
