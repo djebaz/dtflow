@@ -294,6 +294,8 @@ def _target_card(parent, item, category, mount, activate, *, open_details=False,
 
     def add_action(text):
         button = _button(text, primary=text == "Vote on saved images")
+        if text != "Vote on saved images":
+            button.setProperty("controlVariant", "studyAction")
         button.setAccessibleName(f"{text}: {name}")
         button.clicked.connect(lambda: activate(text, name))
         header.addWidget(button)
@@ -501,7 +503,7 @@ def preview_results(page, state, *, open_queues, show_progress):
     body.addWidget(cards)
     expand_card = state == "lora-study-results-card-detail"
     compact = state == "lora-study-results-compact"
-    action_review = state == "lora-study-results-actions" or compact
+    action_review = state == "lora-study-results-actions"
     grouped = [(category, item) for category, items in GROUPS for item in items]
     if compact:
         # Keep the two multi-action cards and the no-action blocked case in-frame.

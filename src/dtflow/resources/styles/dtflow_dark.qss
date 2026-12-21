@@ -1598,6 +1598,9 @@ QFrame[role="usageRow"] {
 }
 QFrame[role="usageRow"] QLabel { background: transparent; }
 QLabel#usageCount { font-size: ${type.section}; }
+QWidget#LoRAStudy QPushButton[controlVariant="studyAction"] {
+  min-height: ${size.controlContent};
+}
 QWidget#LoRAStudy QPushButton#saveSelection:enabled {
   background: ${color.runStart};
   border-color: ${color.runStart};

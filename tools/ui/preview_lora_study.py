@@ -179,7 +179,7 @@ def preview_lora_study(shell, out, state_names, capture):
             editing = name == "lora-study-vote-edit"
             effect = name in {"lora-study-refine-effect", "lora-study-refine-compact"}
             refining = effect or name == "lora-study-refine-prompt"
-            companions = name == "lora-study-discovery-companions"
+            companions = name == "lora-study-discovery-companions" or revealed
             variants = "ABCDE" if refining else "ABCD"
             selected = "BD" if effect or companions else "B" if editing else ""
             widget(QLabel, "caseStatus").setText("Refine weight" if refining else "Discovery · Case 1 of 4")
@@ -257,6 +257,8 @@ def preview_lora_study(shell, out, state_names, capture):
                 mark.setVisible(variant in selected)
                 widget(QLabel, f"control{variant}").setVisible(effect and variant == "A")
                 answer = widget(QPushButton, f"answer{variant}")
+                answer.setProperty("controlVariant", "studyAction")
+                widget(QPushButton, f"inspect{variant}").setProperty("controlVariant", "studyAction")
                 answer.setVisible(variant in variants)
                 if refining:
                     answer.setText(f"{position} · {variant}")
@@ -276,23 +278,28 @@ def preview_lora_study(shell, out, state_names, capture):
                 widget(QGroupBox, "variantACard").setAccessibleName("Image A, zero control")
                 widget(QPushButton, "answerA").setEnabled(False)
                 widget(QPushButton, "answerA").setText("A · Zero control")
+            for object_name in ("nonePass", "tieAnswer", "cannotTell", "skipQuestion"):
+                widget(QPushButton, object_name).setProperty("controlVariant", "studyAction")
             if revealed:
                 vote = widget(QWidget, "voteScreen")
-                widget(QLabel, "questionNumber").setText("Settings revealed")
-                widget(QLabel, "voteQuestion").setText("Answers entered after Reveal are not blind.")
-                for object_name in ("keyboardHint", "selectionStatus", "revealWarning"):
-                    widget(QLabel, object_name).hide()
-                for object_name in ("saveSelection", "revealSettings"):
-                    widget(QPushButton, object_name).hide()
-                for i in range(widget(QHBoxLayout, "answersLayout").count()):
-                    widget(QHBoxLayout, "answersLayout").itemAt(i).widget().hide()
-                panel = QGroupBox("Revealed weights and settings")
+                widget(QLabel, "caseStatus").setText("Discovery · Case 1 of 4 · Revealed")
+                widget(QLabel, "revealWarning").setText("Answers entered after Reveal are not blind.")
+                reveal_settings = widget(QPushButton, "revealSettings")
+                reveal_settings.setText("Hide revealed settings")
+                panel = QGroupBox()
+                panel.setProperty("role", "sectionCard")
                 panel_layout = QVBoxLayout(panel)
-                panel_layout.setContentsMargins(16, 14, 16, 12)
+                panel_layout.setContentsMargins(12, 8, 12, 8)
                 panel_layout.addWidget(QLabel("Target LoRA: demo-paper-grain · Checkpoint: demo-checkpoint"))
                 panel_layout.addWidget(QLabel("A: 1.0    B: 0.5    C: 0    D: Removed"))
-                panel_layout.addWidget(QLabel("Prompt fidelity: B · Companion effects: B, D"))
                 vote.layout().insertWidget(vote.layout().count() - 1, panel)
+
+                def toggle_settings(_checked=False, panel=panel, button=reveal_settings):
+                    opening = panel.isHidden()
+                    panel.setVisible(opening)
+                    button.setText("Hide revealed settings" if opening else "View revealed settings")
+
+                reveal_settings.clicked.connect(toggle_settings)
             explorer.pages.addWidget(root)
             explorer.pages.setCurrentWidget(root)
             if compact:
