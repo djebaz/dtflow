@@ -1,6 +1,6 @@
 """Native review storage, separate from the standalone pilot’s files."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 import json
 from pathlib import Path
@@ -48,6 +48,7 @@ class ReviewSession:
         self.session = DEFAULT_SESSION
         self.image_paths = {}
         self.rows = []
+        self.rows_by_context = {}
         self.keys = {}
         self.refine_plan = None
         self.votes_since_refresh = 0
@@ -58,6 +59,9 @@ class ReviewSession:
             self.rows = [row for row in scanned if rules.eligible_weights(item.weight for item in row.stack)]
         else:
             self.rows = []
+        self.rows_by_context = defaultdict(list)
+        for row in self.rows:
+            self.rows_by_context[row.key].append(row)
         self.cases, self.metadata, self.keys = rules.build_cases(self.rows)
         self.queue, _, _, _ = rules.prepare_review(
             self.path,
@@ -182,7 +186,7 @@ class ReviewSession:
     def _matching_variants(self, descriptor):
         _, base, index, asset, stack, _ = descriptor
         variants = {}
-        for row in self.rows:
+        for row in self.rows_by_context.get(base.key, []):
             # Unlike exploratory Discovery, this evidence is attributable to a
             # target weight only if every other recorded control agrees.
             if row.key != base.key or len(row.stack) != len(base.stack):
@@ -283,7 +287,7 @@ class ReviewSession:
         self.refine_plan = (descriptor, plan, variants, exploratory)
         return self._refine_view(answers, old.get("prompt_revision", 0))
 
-    def resume_refinement(self):
+    def resume_refinement(self, target=None):
         with closing(rules.review_connection(self.path, read_only=True)) as db:
             if not _has_table(db, REFINE_PENDING):
                 return None
@@ -291,37 +295,60 @@ class ReviewSession:
             for context, raw in db.execute(
                 f"SELECT context, data FROM {REFINE_PENDING} WHERE session=? ORDER BY rowid DESC", (self.session,)
             ):
-                if descriptor := descriptors.get(context):
+                if (descriptor := descriptors.get(context)) and (target is None or target == descriptor[0]):
                     view = self._open_refine_plan(descriptor, json.loads(raw), db)
                     if view is not None:
                         return view
         return None
 
-    def start_refinement(self):
-        """Open an existing ready refinement, or the next saved-image offer."""
-        if resumed := self.resume_refinement():
-            return resumed
-        with closing(rules.review_connection(self.path)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute(f"CREATE TABLE IF NOT EXISTS {REFINE_PENDING} ({REFINE_TABLES[REFINE_PENDING][0]})")
+    def _refine_offers(self, db, target=None):
+        pending = set()
+        if _has_table(db, REFINE_PENDING):
             pending = {
                 context
                 for (context,) in db.execute(f"SELECT context FROM {REFINE_PENDING} WHERE session=?", (self.session,))
             }
-            seen = set()
-            for identity, descriptor in self._contexts():
+        seen = set()
+        for identity, descriptor in self._contexts():
+            name, *_, context = descriptor
+            if name in seen or (target is not None and name != target):
+                continue
+            seen.add(name)
+            if context in pending:
+                continue  # never replace a frozen pilot comparison
+            variants = self._matching_variants(descriptor)
+            records = self._refine_records(db, context)
+            weights, reason = refine.refinement_offer(variants, records)
+            if weights and all(weight in variants for weight in weights):
+                yield identity, descriptor, variants, records, weights, reason
+
+    def refinement_targets(self):
+        """List only targets with validated saved variants; never start a case."""
+        with closing(rules.review_connection(self.path, read_only=True)) as db:
+            targets = {offer[1][0] for offer in self._refine_offers(db)}
+            descriptors = {value[-1]: value for _, value in self._contexts()}
+            original, image_paths = self.refine_plan, self.image_paths
+            try:
+                if _has_table(db, REFINE_PENDING):
+                    for context, raw in db.execute(
+                        f"SELECT context, data FROM {REFINE_PENDING} WHERE session=?", (self.session,)
+                    ):
+                        descriptor = descriptors.get(context)
+                        if descriptor and self._open_refine_plan(descriptor, json.loads(raw), db):
+                            targets.add(descriptor[0])
+            finally:
+                self.refine_plan, self.image_paths = original, image_paths
+            return sorted(targets, key=lambda name: (name.casefold(), name))
+
+    def start_refinement(self, target=None):
+        """Open a ready refinement or saved-image offer for the selected target."""
+        if resumed := self.resume_refinement(target):
+            return resumed
+        with closing(rules.review_connection(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(f"CREATE TABLE IF NOT EXISTS {REFINE_PENDING} ({REFINE_TABLES[REFINE_PENDING][0]})")
+            for identity, descriptor, variants, records, weights, reason in self._refine_offers(db, target):
                 context = descriptor[-1]
-                target = descriptor[0]
-                if target in seen:
-                    continue
-                seen.add(target)
-                if context in pending:
-                    continue  # never replace a frozen pilot comparison
-                variants = self._matching_variants(descriptor)
-                records = self._refine_records(db, context)
-                weights, reason = refine.refinement_offer(variants, records)
-                if not weights or not all(weight in variants for weight in weights):
-                    continue
                 random.SystemRandom().shuffle(weights)
                 grades = refine.evidence(records)
                 plan = {

@@ -137,7 +137,10 @@ def test_saved_refine_keeps_one_context_and_persists_pending_question(tmp_path):
     _populate(tmp_path, ("Refine this", (1.0, 0.8, 0.5, 0.2, 0.0)))
     review = ReviewSession(tmp_path)
     review.load()
-    view = review.start_refinement()
+    assert review.refinement_targets() == ["target.safetensors"]
+    assert review.resume_refinement() is None
+    assert review.start_refinement("not eligible.safetensors") is None
+    view = review.start_refinement("target.safetensors")
     assert view["refine"] and len(view["case"]["images"]) == 5
     assert len({row.key for row in review.refine_plan[2]}) == 1
     control = view["control"]

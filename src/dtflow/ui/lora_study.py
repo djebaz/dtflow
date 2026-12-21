@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QPushButton,
     QScrollArea,
@@ -291,11 +292,29 @@ class LoRAStudy(QObject):
     def _open_refine(self):
         def prepared(result, paths, images):
             if result is None:
-                self.status.setText("No refinements have all required saved images. No generation was started.")
+                self.status.setText("Those saved refinement images are no longer available.")
             else:
                 self._present(result, paths, images)
 
-        self._save_note_then(self.session.start_refinement, done=prepared, label="Checking saved refinement images…")
+        def choose(targets, _paths, _images):
+            if not self.root.isVisible():
+                return
+            if not targets:
+                self.status.setText("No refinements have all required saved images. No generation was started.")
+                return
+            target = targets[0]
+            if len(targets) > 1:
+                selected, accepted = QInputDialog.getItem(
+                    self.root, "Refine saved images", "Target LoRA:", targets, 0, False
+                )
+                if not accepted:
+                    return
+                target = selected
+            self._save_note_then(
+                lambda: self.session.start_refinement(target), done=prepared, label="Opening refinement…"
+            )
+
+        self._submit(self.session.refinement_targets, choose, decode=False, label="Checking saved refinement images…")
 
     def _note_action(self, kind, **fields):
         return {
