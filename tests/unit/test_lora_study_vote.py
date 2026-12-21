@@ -247,3 +247,164 @@ def test_study_is_lazy_in_the_real_analysis_shell(qtbot, tmp_path):
         assert not explorer.study.active
     finally:
         shell.runner.shutdown()
+
+
+def test_native_results_scope_filters_completed_votes_without_deleting_them(tmp_path):
+    _populate(tmp_path, ("Vote here", (1.0, 0.5, 0.0)))
+    review = ReviewSession(tmp_path)
+    view = review.load()
+    identity = view["case"]["id"]
+    assert review.results()["coverage"]["opened_only"] == 1
+    partial = _act(review, view, "answer", question="prompt_fidelity", choice="A")
+    _act(review, partial, "answer", question="other_loras", choice="B")
+    snapshot = review.results()
+    assert snapshot["coverage"]["blind"] == 1
+    assert snapshot["agreement"]["different_image"] == 1
+    assert snapshot["completed"][0]["id"] == identity
+    assert review.completed_case(identity)["details"] is None
+    review.save_result_order("alphabetical")
+    choices = review.available_targets()
+    assert choices == {"companion.safetensors": True, "target.safetensors": True}
+    choices["companion.safetensors"] = False
+    review.apply_target_scope(choices)
+    assert review.results()["completed"] == []
+    restored = ReviewSession(tmp_path)
+    restored.load()
+    assert restored.available_targets() == choices
+    choices["companion.safetensors"] = True
+    restored.apply_target_scope(choices)
+    after = restored.results()
+    assert after["order"] == "alphabetical"
+    assert after["coverage"]["blind"] == 1
+    assert [row["id"] for row in after["completed"]] == [identity]
+
+
+def test_results_and_target_tabs_drive_the_native_store(qtbot, tmp_path):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from dtflow.ui.lora_study import LoRAStudy
+    from dtflow.ui.runner import AsyncRunner
+
+    _populate(tmp_path, ("Vote here", (1.0, 0.5, 0.0)))
+    host = QWidget()
+    QVBoxLayout(host)
+    qtbot.addWidget(host)
+    runner = AsyncRunner(host)
+    try:
+        study = LoRAStudy(host, SimpleNamespace(state_dir=tmp_path, runner=runner))
+        host.resize(1200, 760)
+        host.show()
+        study.activate()
+        qtbot.waitUntil(lambda: study.question == "prompt_fidelity", timeout=10000)
+        study.tabs.setCurrentWidget(study.results_page)
+        qtbot.waitUntil(lambda: study.results.snapshot is not None, timeout=10000)
+        assert study.results.snapshot["coverage"]["opened_only"] == 1
+        study.tabs.setCurrentWidget(study.targets_page)
+        qtbot.waitUntil(lambda: bool(study.targets.baseline), timeout=10000)
+        study.targets.choices["target.safetensors"].setChecked(False)
+        assert study.targets.apply.isEnabled()
+        study.targets.reset.click()
+        assert study.targets.choices["target.safetensors"].isChecked()
+        study.targets.choices["target.safetensors"].setChecked(False)
+        study.targets.apply.click()
+        qtbot.waitUntil(lambda: not study.busy and not study.targets.baseline["target.safetensors"], timeout=10000)
+        study.tabs.setCurrentWidget(study.tab)
+        qtbot.waitUntil(lambda: not study.busy and study.view is not None, timeout=10000)
+        assert study.view["case"] is None
+        study.tabs.setCurrentWidget(study.results_page)
+        qtbot.waitUntil(lambda: not study.busy, timeout=10000)
+        assert study.results.snapshot["targets"] == []
+    finally:
+        runner.shutdown()
+
+
+def test_results_refresh_can_open_the_exact_saved_refinement(qtbot, tmp_path):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+    from dtflow.ui.lora_study import LoRAStudy
+    from dtflow.ui.runner import AsyncRunner
+
+    _populate(tmp_path, ("Refine this", (1.0, 0.8, 0.5, 0.2, 0.0)))
+    host = QWidget()
+    QVBoxLayout(host)
+    qtbot.addWidget(host)
+    runner = AsyncRunner(host)
+    try:
+        study = LoRAStudy(host, SimpleNamespace(state_dir=tmp_path, runner=runner))
+        host.resize(1200, 760)
+        host.show()
+        study.activate()
+        qtbot.waitUntil(lambda: not study.busy and study.view is not None, timeout=10000)
+        study.tabs.setCurrentWidget(study.results_page)
+        qtbot.waitUntil(lambda: not study.busy and study.results.snapshot is not None, timeout=10000)
+        study._load_results(refresh=True)
+        qtbot.waitUntil(lambda: not study.busy and study.view is None, timeout=10000)
+        action = next(
+            control
+            for control in study.results_page.findChildren(QPushButton)
+            if control.text() == "Vote on saved images" and control.isVisible()
+        )
+        action.click()
+        qtbot.waitUntil(lambda: not study.busy and study.view is not None, timeout=10000)
+        assert study.tabs.currentWidget() is study.tab
+        assert study.view["case"]["target"] == "target.safetensors"
+        assert study.view["refine"] and len(study.view["case"]["images"]) == 5
+        study.w("backToResults").click()
+        qtbot.waitUntil(lambda: not study.busy, timeout=10000)
+        assert study.tabs.currentWidget() is study.results_page
+    finally:
+        runner.shutdown()
+
+
+def test_results_cards_display_and_order_pilot_names_without_merging_identifiers(qtbot):
+    from PySide6.QtCore import QLocale
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from dtflow.ui.lora_study_results import StudyResults, display_result_name, ordered_cards
+
+    assert display_result_name(r"Z:\models\Éclat_bleu.SAFETENSORS") == "Éclat bleu"
+    assert display_result_name("/saved/Alpha_ink.ckpt") == "Alpha ink"
+    assert display_result_name("/saved/no_extension") == "no extension"
+    assert display_result_name("root/") == "root/"
+
+    def card(identifier, priority):
+        return {
+            "target": identifier,
+            "model": "/checkpoints/Base_model.ckpt",
+            "stack": [],
+            "points": [],
+            "discovery_signals": {},
+            "discovery_stops": {},
+            "estimated_weights": [],
+            "estimate_support": [],
+            "context": identifier,
+            "analysis_group": "vote",
+            "analysis_priority": priority,
+            "action": "Vote on saved images",
+        }
+
+    alpha = card("/z/Alpha_ink.ckpt", 1)
+    duplicate = card("/a/Alpha_ink.safetensors", 1)
+    accent = card(r"A:\Éclat_bleu.safetensors", 1)
+    zed = card("/a/Zulu.safetensors", 3)
+    cards = [zed, alpha, accent, duplicate]
+    expected = [duplicate["target"], alpha["target"], accent["target"], zed["target"]]
+    assert [item["target"] for item in ordered_cards(cards, locale=QLocale("fr_FR"))] == expected
+
+    host = QWidget()
+    QVBoxLayout(host)
+    qtbot.addWidget(host)
+    actions, saved = [], []
+    results = StudyResults(host, lambda: None, saved.append, actions.append, lambda _: None)
+    results.present({"targets": cards, "order": "alphabetical"})
+    assert [results.cards.itemAt(i).widget().accessibleName() for i in range(4)] == expected
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    first = results.cards.itemAt(0).widget()
+    assert first.findChildren(QLabel)[0].text() == "Alpha ink"
+    first.findChildren(QPushButton)[0].click()
+    assert actions == [duplicate]
+
+    results.order.setCurrentIndex(results.order.findData("priority"))
+    group = results.cards.itemAt(1).widget().layout()
+    assert [group.itemAt(i).widget().accessibleName() for i in range(4)] == [zed["target"], *expected[:-1]]
+    assert saved == ["priority"]

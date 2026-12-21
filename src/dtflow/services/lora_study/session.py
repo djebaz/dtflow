@@ -8,7 +8,7 @@ import sqlite3
 import random
 import uuid
 
-from . import discovery
+from . import analysis, discovery, native_results
 from . import matching as rules
 from . import refinement as refine
 
@@ -48,6 +48,7 @@ class ReviewSession:
         self.session = DEFAULT_SESSION
         self.image_paths = {}
         self.rows = []
+        self.all_rows = []
         self.rows_by_context = {}
         self.keys = {}
         self.refine_plan = None
@@ -56,9 +57,19 @@ class ReviewSession:
     def _prepare(self):
         if (self.state / "attempts.sqlite3").exists() and (self.state / "outputs").exists():
             scanned = rules.outputs(self.state, Counter(), lambda: None, {}, None)
-            self.rows = [row for row in scanned if rules.eligible_weights(item.weight for item in row.stack)]
+            self.all_rows = [row for row in scanned if rules.eligible_weights(item.weight for item in row.stack)]
         else:
-            self.rows = []
+            self.all_rows = []
+        selection = None
+        if self.path.is_file():
+            with closing(rules.review_connection(self.path, read_only=True)) as db:
+                selection = self.read_results_preferences(db)["selected"]
+        self._prepare_scope(selection)
+
+    def _prepare_scope(self, selection):
+        self.rows = [
+            row for row in self.all_rows if selection is None or all(item.name in selection for item in row.stack)
+        ]
         self.rows_by_context = defaultdict(list)
         for row in self.rows:
             self.rows_by_context[row.key].append(row)
@@ -175,13 +186,75 @@ class ReviewSession:
             self.queue = updated
 
     def _contexts(self):
-        for identity, (target, variants) in self.cases.items():
-            if self.metadata[identity]["kind"] == "stack":
-                continue
-            base = variants[0][1]
-            index = next((i for i, item in enumerate(base.stack) if item.name == target), None)
-            if index is not None:
-                yield identity, refine.describe_context(base, index)
+        _, contexts, _, _ = analysis.index_contexts(self.cases, self.metadata, self.rows, {})
+        return contexts.items()
+
+    def read_results_preferences(self, db):
+        result = {"order": "priority", "selected": None}
+        if _has_table(db, "native_results_preferences"):
+            prefs = dict(db.execute("SELECT key, value FROM native_results_preferences"))
+            if prefs.get("order") in ("priority", "alphabetical"):
+                result["order"] = prefs["order"]
+            if "selected" in prefs:
+                selection = json.loads(prefs["selected"])
+                if not isinstance(selection, list) or not all(isinstance(item, str) for item in selection):
+                    raise ValueError("Invalid native LoRA scope.")
+                result["selected"] = set(selection)
+        return result
+
+    @staticmethod
+    def _save_preference(db, key, value):
+        db.execute("CREATE TABLE IF NOT EXISTS native_results_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute(
+            "INSERT INTO native_results_preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+
+    def save_result_order(self, order):
+        if order not in ("priority", "alphabetical"):
+            raise ValueError("Invalid Results order.")
+        with closing(rules.review_connection(self.path)) as db, db:
+            self._save_preference(db, "order", order)
+
+    def available_targets(self):
+        names = sorted(
+            {item.name for row in self.all_rows for item in row.stack}, key=lambda name: (name.casefold(), name)
+        )
+        with closing(rules.review_connection(self.path, read_only=True)) as db:
+            selected = self.read_results_preferences(db)["selected"]
+        return {name: selected is None or name in selected for name in names}
+
+    def apply_target_scope(self, choices):
+        offered = self.available_targets()
+        if offered.keys() != choices.keys() or any(type(value) is not bool for value in choices.values()):
+            raise ValueError("The saved LoRA scope changed. Refresh before applying.")
+        if offered == choices:
+            return offered
+        with closing(rules.review_connection(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = self.read_results_preferences(db)["selected"] or set()
+            selection = prior - choices.keys() | {key for key, checked in choices.items() if checked}
+            self._save_preference(db, "selected", rules.canonical(sorted(selection)))
+        self._prepare_scope(selection)
+        return self.available_targets()
+
+    def results(self, *, refresh=False):
+        if refresh or not self.path.exists():
+            self._prepare()
+        return native_results.snapshot(self)
+
+    def completed_case(self, identity):
+        with closing(rules.review_connection(self.path, read_only=True)) as db:
+            saved = rules.stored_record(db, self.session, identity)
+            if saved is None or not saved[2]:
+                raise ValueError("Only completed comparisons can be inspected from Results.")
+            record, revision, _, _ = saved
+            case = self.cases.get(identity)
+            if case is None:
+                return {"id": identity, "target": record["target_lora"], "note": record["note"], "available": False}
+            position = self.queue.index(identity) if identity in self.queue else -1
+            view = rules.case_view(case, record, revision, position, len(self.queue), {}, self.metadata[identity])
+            return {**view, "available": True}
 
     def _matching_variants(self, descriptor):
         _, base, index, asset, stack, _ = descriptor
@@ -189,7 +262,12 @@ class ReviewSession:
         for row in self.rows_by_context.get(base.key, []):
             # Unlike exploratory Discovery, this evidence is attributable to a
             # target weight only if every other recorded control agrees.
-            if row.key != base.key or len(row.stack) != len(base.stack):
+            if row.stack == stack:
+                current = variants.get(None)
+                if current is None or row.identity < current.identity:
+                    variants[None] = row
+                continue
+            if len(row.stack) != len(base.stack):
                 continue
             entry = row.stack[index]
             if (
@@ -287,7 +365,7 @@ class ReviewSession:
         self.refine_plan = (descriptor, plan, variants, exploratory)
         return self._refine_view(answers, old.get("prompt_revision", 0))
 
-    def resume_refinement(self, target=None):
+    def resume_refinement(self, target=None, context_id=None):
         with closing(rules.review_connection(self.path, read_only=True)) as db:
             if not _has_table(db, REFINE_PENDING):
                 return None
@@ -295,13 +373,17 @@ class ReviewSession:
             for context, raw in db.execute(
                 f"SELECT context, data FROM {REFINE_PENDING} WHERE session=? ORDER BY rowid DESC", (self.session,)
             ):
-                if (descriptor := descriptors.get(context)) and (target is None or target == descriptor[0]):
+                if (
+                    (context_id is None or context_id == context)
+                    and (descriptor := descriptors.get(context))
+                    and (target is None or target == descriptor[0])
+                ):
                     view = self._open_refine_plan(descriptor, json.loads(raw), db)
                     if view is not None:
                         return view
         return None
 
-    def _refine_offers(self, db, target=None):
+    def _refine_offers(self, db, target=None, context_id=None):
         pending = set()
         if _has_table(db, REFINE_PENDING):
             pending = {
@@ -311,7 +393,11 @@ class ReviewSession:
         seen = set()
         for identity, descriptor in self._contexts():
             name, *_, context = descriptor
-            if name in seen or (target is not None and name != target):
+            if (
+                (context_id is not None and context != context_id)
+                or name in seen
+                or (target is not None and name != target)
+            ):
                 continue
             seen.add(name)
             if context in pending:
@@ -340,14 +426,14 @@ class ReviewSession:
                 self.refine_plan, self.image_paths = original, image_paths
             return sorted(targets, key=lambda name: (name.casefold(), name))
 
-    def start_refinement(self, target=None):
+    def start_refinement(self, target=None, context_id=None):
         """Open a ready refinement or saved-image offer for the selected target."""
-        if resumed := self.resume_refinement(target):
+        if resumed := self.resume_refinement(target, context_id):
             return resumed
         with closing(rules.review_connection(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(f"CREATE TABLE IF NOT EXISTS {REFINE_PENDING} ({REFINE_TABLES[REFINE_PENDING][0]})")
-            for identity, descriptor, variants, records, weights, reason in self._refine_offers(db, target):
+            for identity, descriptor, variants, records, weights, reason in self._refine_offers(db, target, context_id):
                 context = descriptor[-1]
                 random.SystemRandom().shuffle(weights)
                 grades = refine.evidence(records)

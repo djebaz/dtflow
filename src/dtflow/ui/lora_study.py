@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
 
 from dtflow.services.lora_study.session import ReviewSession
 from dtflow.ui.image_ratings import _editing_text, _rating_key
+from dtflow.ui.lora_study_results import StudyResults, table as result_table, weight_text
+from dtflow.ui.lora_study_targets import TargetScope
 
 FORM = Path(__file__).with_name("forms") / "lora_study.ui"
 LETTERS = "ABCDEFGHIJ"
@@ -92,8 +94,20 @@ class LoRAStudy(QObject):
         self.refine = self.button("Refine saved images", self.toolbar, self._open_refine)
         self.refresh = self.button("Refresh saved images", self.toolbar, self._load)
         self.toolbar.addStretch(1)
-        self.tabs.setTabEnabled(self.tabs.indexOf(self.w("studyResults")), False)
-        self.tabs.setTabEnabled(self.tabs.indexOf(self.w("studyTargets")), False)
+        self.results_page = self.w("studyResults")
+        self.targets_page = self.w("studyTargets")
+        self.results = StudyResults(
+            self.results_page,
+            lambda: self._load_results(refresh=True),
+            self._save_order,
+            self._result_action,
+            self._inspect_saved_case,
+        )
+        self.targets = TargetScope(self.targets_page, self._apply_scope)
+        self._results_dirty = True
+        self._targets_loaded = False
+        self._return_to_results = False
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.view = None
         self.question = None
         self.selected = set()
@@ -125,7 +139,7 @@ class LoRAStudy(QObject):
         for obj, fn in (
             ("previousCase", lambda: self._navigate(-1)),
             ("nextCase", lambda: self._navigate(1)),
-            ("backToResults", self._open_discovery),
+            ("backToResults", self._back_from_refinement),
             ("saveNote", lambda: self._save_discovery("note")),
             ("revealSettings", self._reveal),
             ("fullPrompt", lambda: self._show_text("Prompt", self.view["case"]["prompt"])),
@@ -234,8 +248,11 @@ class LoRAStudy(QObject):
 
     def activate(self):
         self.active = True
-        if self.view is None and not self.busy:
-            self._load()
+        if not self.busy:
+            if self.view is None:
+                self._load()
+            else:
+                self._tab_changed()
 
     def deactivate(self):
         self.active = False
@@ -248,6 +265,9 @@ class LoRAStudy(QObject):
             return
         self.busy = True
         self.vote.setEnabled(False)
+        self.tabs.tabBar().setEnabled(False)
+        self.results_page.setEnabled(False)
+        self.targets_page.setEnabled(False)
         for button in (self.discovery, self.refine, self.refresh):
             button.setEnabled(False)
         self.status.setText(label)
@@ -264,10 +284,17 @@ class LoRAStudy(QObject):
         def finished(payload, error):
             self.busy = False
             self.vote.setEnabled(True)
+            self.tabs.tabBar().setEnabled(True)
+            self.results_page.setEnabled(True)
+            self.targets_page.setEnabled(True)
             for button in (self.discovery, self.refine, self.refresh):
                 button.setEnabled(True)
             if error is not None:
                 self.status.setText("LoRA Study could not complete this action. Existing saved votes were kept.")
+                if self.tabs.currentWidget() is self.results_page:
+                    self.results.status.setText(self.status.text())
+                elif self.tabs.currentWidget() is self.targets_page:
+                    self.targets.status.setText(self.status.text())
                 return
             result, paths, images = payload
             self.status.clear()
@@ -316,6 +343,159 @@ class LoRAStudy(QObject):
 
         self._submit(self.session.refinement_targets, choose, decode=False, label="Checking saved refinement images…")
 
+    def _tab_changed(self, *_):
+        if self.busy or not self.active:
+            return
+        current = self.tabs.currentWidget()
+        if current is self.tab and self.view is None:
+            self._load()
+        elif current is self.results_page and self._results_dirty:
+            self._load_results()
+        elif current is self.targets_page and not self._targets_loaded:
+            self._submit(
+                self.session.available_targets,
+                lambda result, *_: self._present_scope(result),
+                decode=False,
+                label="Reading available LoRAs…",
+            )
+
+    def _present_scope(self, baseline):
+        self.targets.present(baseline)
+        self._targets_loaded = True
+
+    def _load_results(self, *, refresh=False):
+        def loaded(result, *_):
+            self._results_dirty = False
+            if refresh:
+                self._targets_loaded = False
+                self.loaded_case = None
+                self.view = None
+                self.vote.hide()
+            self.results.present(result)
+
+        self.results.status.setText("Reading saved votes…")
+        self._save_note_then(lambda: self.session.results(refresh=refresh), done=loaded, decode=False)
+
+    def _save_order(self, order):
+        self._submit(lambda: self.session.save_result_order(order), lambda *_: None, decode=False)
+
+    def _apply_scope(self, choices):
+        def applied(baseline, *_):
+            self._present_scope(baseline)
+            self._results_dirty = True
+            self.view = None
+            self.loaded_case = None
+            self.vote.hide()
+
+        self._save_note_then(
+            lambda: self.session.apply_target_scope(choices),
+            done=applied,
+            decode=False,
+            label="Applying the LoRA selection…",
+        )
+
+    def _result_action(self, card):
+        if card["action"] != "Vote on saved images":
+            key = {"Plan refinement grid": "grid_weights", "Explore a boundary": "boundary_weights"}.get(
+                card["action"], "required"
+            )
+            requested = card.get(key, ())
+            saved = set(card["saved_weights"])
+            required = ", ".join(weight_text(weight) for weight in requested)
+            missing = ", ".join(weight_text(weight) for weight in requested if weight not in saved)
+
+            self._show_text(
+                card["action"],
+                f"{card['target']}\nRequired: {required or '—'}\nMissing: {missing or '—'}\n\n"
+                "Refresh Results after saving matching images. Generation is not available in this phase.",
+            )
+            return
+
+        def opened(result, paths, images):
+            if result is None:
+                self.results.status.setText("That comparison is not ready. Refresh Results to check the saved images.")
+                return
+            self._return_to_results = True
+            self._present(result, paths, images)
+            self.tabs.setCurrentWidget(self.tab)
+            self.w("voteQuestion").setFocus()
+
+        self._save_note_then(lambda: self.session.start_refinement(card["target"], card["context"]), done=opened)
+
+    def _back_from_refinement(self):
+        if not self._return_to_results:
+            self._open_discovery()
+            return
+        self._return_to_results = False
+        self._results_dirty = True
+        self.tabs.setCurrentWidget(self.results_page)
+
+    def _inspect_saved_case(self, identity):
+        def loaded(result, *_):
+            if not self.results_page.isVisible():
+                return
+            dialog = QDialog(self.root)
+            dialog.setWindowTitle("Saved comparison")
+            layout = QVBoxLayout(dialog)
+            title = _label(f"Saved case · {identity}")
+            title.setProperty("textRole", "section")
+            layout.addWidget(title)
+            if not result["available"]:
+                detail = _label(f"{result['target']} · Original saved images are no longer available.")
+                detail.setWordWrap(True)
+                layout.addWidget(detail)
+            else:
+                case, view = result["case"], result["state"]
+                detail = _label(f"Target LoRA: {case['target']}\nPrompt: {case['prompt']}")
+                detail.setWordWrap(True)
+                layout.addWidget(detail)
+                details = result["details"] or {}
+                weights = {item["label"]: item["target_weight"] for item in details.get("images", [])}
+                answers = view["answers"]
+
+                def cell(letter, answer):
+                    if answer["choice"] == "set":
+                        status = "Pass" if letter in answer["selected"] else "Fail"
+                    elif answer["choice"] and answer["choice"] in LETTERS:
+                        status = "Preferred" if answer["choice"] == letter else "—"
+                    else:
+                        status = self._caption(answer)
+                    return status
+
+                result_table(
+                    layout,
+                    "Recorded settings and answers",
+                    ("Variant", "Target weight", "Prompt fidelity", "Companion effects"),
+                    [
+                        (
+                            letter,
+                            weight if (weight := weights.get(letter)) is not None else "Hidden",
+                            *(cell(letter, answers[key]) for key in DISCOVERY),
+                        )
+                        for letter in (image["label"] for image in case["images"])
+                    ],
+                )
+                note = _label(view["note"])
+                note.setWordWrap(True)
+                note.setVisible(bool(view["note"]))
+                layout.addWidget(note)
+                if weights:
+                    self.button(
+                        "Recorded settings…",
+                        layout,
+                        lambda: self._show_text(
+                            "Recorded settings", json.dumps(details.get("settings", {}), indent=2, ensure_ascii=False)
+                        ),
+                    )
+                else:
+                    layout.addWidget(_label("Variant weights remain hidden. Use Reveal in Vote to disclose them."))
+            layout.addStretch()
+            self.button("Close", layout, dialog.accept)
+            dialog.resize(720, 390)
+            dialog.exec()
+
+        self._submit(lambda: self.session.completed_case(identity), loaded, decode=False)
+
     def _note_action(self, kind, **fields):
         return {
             "kind": kind,
@@ -325,18 +505,29 @@ class LoRAStudy(QObject):
             **fields,
         }
 
-    def _save_note_then(self, operation, *, done=None, force_decode=False, label="Opening comparison…"):
+    def _save_note_then(self, operation, *, done=None, force_decode=False, decode=True, label="Opening comparison…"):
         note = None
         if self.view and self.view["case"] and not self.view.get("refine"):
             if self.w("voteNote").text() != self.view["state"]["note"]:
                 note = self._note_action("note")
 
+        synced = None
+
         def work():
+            nonlocal synced
             if note:
-                self.session.save(note)
+                synced = self.session.save(note)
             return operation()
 
-        self._submit(work, done, force_decode=force_decode, label=label)
+        def completed(result, paths, images):
+            if synced is not None and self.view is not None:
+                self.view["state"] = synced["state"]
+            if done is not None:
+                done(result, paths, images)
+            else:
+                self._present(result, paths, images)
+
+        self._submit(work, completed, force_decode=force_decode, decode=decode, label=label)
 
     def _navigate(self, offset):
         index = self.view["index"] + offset
@@ -384,7 +575,7 @@ class LoRAStudy(QObject):
         self.w("nextCase").setVisible(not refining)
         self.w("nextCase").setEnabled(self._remaining() is None)
         self.w("backToResults").setVisible(refining)
-        self.w("backToResults").setText("Back to Discovery")
+        self.w("backToResults").setText("Back to Results" if self._return_to_results else "Back to Discovery")
         for name in ("voteNote", "saveNote", "revealWarning", "revealSettings"):
             self.w(name).setVisible(not refining)
         self.w("revealWarning").setText(
@@ -646,6 +837,7 @@ class LoRAStudy(QObject):
             return
         if self.view.get("refine"):
             question, revision, editing = self.question, self.view["state"]["revision"], self.editing
+            self._results_dirty = True
             self._submit(lambda: self.session.save_refinement(question, choice, selected or [], revision, edit=editing))
         else:
             fields = {"question": self.question, "choice": choice}
@@ -654,6 +846,8 @@ class LoRAStudy(QObject):
             self._save_discovery("answer", **fields)
 
     def _save_discovery(self, kind, **fields):
+        if kind in ("answer", "reveal"):
+            self._results_dirty = True
         action = self._note_action(kind, **fields)
         index = self.view["index"]
 
