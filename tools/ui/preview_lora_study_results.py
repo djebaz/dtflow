@@ -1,16 +1,15 @@
 """Synthetic Results and LoRAs-to-test fixtures for the native design review."""
 
-from PySide6.QtCore import QLineF, QRectF, Qt
+from PySide6.QtCore import QLineF, QRectF, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -625,15 +624,16 @@ def preview_targets(page):
     check_all, uncheck_all = _button("Check all"), _button("Uncheck all")
     filter_row.addWidget(check_all)
     filter_row.addWidget(uncheck_all)
-    choices = QListWidget()
-    choices.setAccessibleName("Available LoRAs")
-    layout.addWidget(choices, 1)
+    scroll, choice_layout = _scroll(layout)
+    scroll.setAccessibleName("Available LoRAs")
+    choice_layout.setSpacing(6)
     names = sorted(item[0] for _, items in GROUPS for item in items)
     baseline = {name: not name.endswith("wash") for name in names}
-    for name in names:
-        item = QListWidgetItem(name, choices)
-        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        item.setCheckState(Qt.CheckState.Checked if baseline[name] else Qt.CheckState.Unchecked)
+    choices = {name: QCheckBox(name) for name in names}
+    for name, checkbox in choices.items():
+        checkbox.setChecked(baseline[name])
+        choice_layout.addWidget(checkbox)
+    choice_layout.addStretch()
     status = _label("", "caption")
     layout.addWidget(status)
     actions = _row(layout)
@@ -643,13 +643,14 @@ def preview_targets(page):
     actions.addStretch()
 
     def current():
-        return {name: choices.item(i).checkState() == Qt.CheckState.Checked for i, name in enumerate(names)}
+        return {name: checkbox.isChecked() for name, checkbox in choices.items()}
 
     def sync():
         shown = 0
-        for i, name in enumerate(names):
-            visible = search.text().casefold() in name.casefold()
-            choices.item(i).setHidden(not visible)
+        query = search.text().casefold()
+        for name, checkbox in choices.items():
+            visible = query in name.casefold()
+            checkbox.setVisible(visible)
             shown += visible
         checked = current()
         status.setText(f"{sum(checked.values())} of {len(names)} selected · {shown} shown")
@@ -657,24 +658,21 @@ def preview_targets(page):
         reset.setEnabled(checked != baseline)
 
     def set_checked(value):
-        choices.blockSignals(True)
-        try:
-            for i, name in enumerate(names):
-                checked = value if value is not None else baseline[name]
-                choices.item(i).setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-        finally:
-            choices.blockSignals(False)
+        for name, checkbox in choices.items():
+            with QSignalBlocker(checkbox):
+                checkbox.setChecked(value if value is not None else baseline[name])
         sync()
 
     def apply_preview():
         baseline.update(current())
         sync()
 
-    choices.itemChanged.connect(sync)
+    for checkbox in choices.values():
+        checkbox.toggled.connect(sync)
     search.textChanged.connect(sync)
     check_all.clicked.connect(lambda: set_checked(True))
     uncheck_all.clicked.connect(lambda: set_checked(False))
     reset.clicked.connect(lambda: set_checked(None))
     apply.clicked.connect(apply_preview)
-    choices.item(1).setCheckState(Qt.CheckState.Unchecked)
+    choices[names[1]].setChecked(False)
     sync()
