@@ -1,6 +1,7 @@
 """Synthetic Results and LoRAs-to-test fixtures for the native design review."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QLineF, QRectF, Qt
+from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
     QGroupBox,
@@ -12,11 +13,14 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+from dtflow.ui.rating_charts import palette
 
 # One fixture per distinct readiness outcome; buttons are projections, not dispatch controls.
 GROUPS = (
@@ -26,7 +30,7 @@ GROUPS = (
         "Images needed",
         (
             ("demo-film-grain", "View commands", (), "Estimated Sweet Spot · 0.2"),
-            ("demo-ink-outline", "View missing images", ("Plan refinement grid",), "Sweet spot not established yet."),
+            ("demo-ink-outline", "Find missing images", ("Plan refinement grid",), "Sweet spot not established yet."),
             ("demo-edge-contrast", "Check for saved images", (), "The proposed interval is already narrow."),
         ),
     ),
@@ -106,7 +110,66 @@ def _fill_table(table, rows):
             table.setItem(i, j, QTableWidgetItem(value))
 
 
-def _target_card(parent, item, category, mount, note, *, open_details=False):
+class _WeightEvidence(QWidget):
+    """Two lanes on the pilot's common weight axis, with synthetic evidence only."""
+
+    def __init__(self, *, has_sweet_spot):
+        super().__init__()
+        self._sweet_spot = has_sweet_spot
+        self.setFixedHeight(92)
+        self.setAccessibleName("Controlled LoRA weight evidence")
+        self.setAccessibleDescription(
+            "Prompt match confirmed from 0 to 0.65. "
+            + ("LoRA effect confirmed from 0.5 to 1." if has_sweet_spot else "LoRA effect confirmed at 1 only.")
+            + " Faded regions are estimates, not confirmed evidence."
+        )
+        self.setToolTip(self.accessibleDescription())
+
+    def paintEvent(self, _event):
+        colors = palette()
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            start, end = 140.0, float(max(141, self.width() - 15))
+
+            def x(weight):
+                return start + (end - start) * weight / 1.5
+
+            for title, y, color, first, last in (
+                ("Prompt match", 8, colors["accent"], 0, 0.65),
+                ("LoRA effect", 32, colors["runStart"], 0.5 if self._sweet_spot else 1, 1),
+            ):
+                painter.setPen(colors["text"])
+                painter.drawText(QRectF(0, y, start - 8, 24), Qt.AlignmentFlag.AlignVCenter, title)
+                painter.setPen(Qt.PenStyle.NoPen)
+                faded = QColor(color)
+                faded.setAlpha(100)
+                clear = QColor(color)
+                clear.setAlpha(0)
+                estimate = QLinearGradient(x(0.65), 0, x(0.95), 0)
+                estimate.setColorAt(0, clear)
+                estimate.setColorAt(0.55, faded)
+                estimate.setColorAt(1, clear)
+                painter.fillRect(QRectF(x(0.65), y, x(0.95) - x(0.65), 22), estimate)
+                painter.setBrush(color)
+                painter.drawRoundedRect(QRectF(x(first), y, max(8, x(last) - x(first)), 22), 4, 4)
+            painter.setPen(colors["secondary"])
+            painter.drawLine(QLineF(start, 65, end, 65))
+            right = -1.0
+            for weight in (0, 0.2, 0.5, 0.65, 1):
+                at = x(weight)
+                painter.drawLine(QLineF(at, 62, at, 68))
+                label = str(weight)
+                width = painter.fontMetrics().horizontalAdvance(label) + 4
+                left = at - width / 2
+                if left >= right:
+                    painter.drawText(QRectF(left, 69, width, 18), Qt.AlignmentFlag.AlignCenter, label)
+                    right = left + width
+        finally:
+            painter.end()
+
+
+def _target_card(parent, item, category, mount, activate, *, open_details=False, show_evidence=True):
     name, action, extras, verdict = item
     card = QGroupBox(name)
     card.setProperty("role", "sectionCard")
@@ -118,7 +181,7 @@ def _target_card(parent, item, category, mount, note, *, open_details=False):
     def add_action(text):
         button = _button(text, primary=text == "Vote on saved images")
         button.setAccessibleName(f"{text}: {name}")
-        button.clicked.connect(lambda: note.setText(f"Synthetic preview · {text}: {name}"))
+        button.clicked.connect(lambda: activate(text, name))
         header.addWidget(button)
 
     if action:
@@ -127,16 +190,10 @@ def _target_card(parent, item, category, mount, note, *, open_details=False):
         add_action(extra)
     column.addWidget(_label("Demo checkpoint · With demo-ink-outline", "caption"))
     column.addWidget(_label(verdict, "section"))
-    _table(
-        column,
-        "Controlled evidence · target weight",
-        ("Criterion", "0 (control)", "0.2", "0.5", "0.8", "1"),
-        (
-            ("Prompt match", "Pass", "Not judged", "Pass", "Pass", "Fail"),
-            ("LoRA effect", "Control", "Not judged", "Pass", "Fail", "Fail"),
-        ),
-    )
-    column.addWidget(_label("Removed (not zero) · Prompt: pass · Effect: not judged", "caption"))
+    if show_evidence:
+        column.addWidget(_WeightEvidence(has_sweet_spot=verdict.startswith("Sweet spot ·")))
+        column.addWidget(_label("Solid: confirmed · Faded: estimate · Ticks: directly judged weights", "caption"))
+        column.addWidget(_label("Removed (not zero) · Prompt: pass · Effect: not judged", "caption"))
     details = _button("Details")
     details.setCheckable(True)
     detail = _label(f"LoRA identifier: {name} · Case ID: demo-07 · Companion stack: demo-ink-outline @ 0.7")
@@ -149,8 +206,95 @@ def _target_card(parent, item, category, mount, note, *, open_details=False):
     return card
 
 
+def _refine_plan(stack, results, start_state):
+    plan = QWidget()
+    stack.addWidget(plan)
+    column = QVBoxLayout(plan)
+    header = _row(column)
+    title = _label("", "section")
+    header.addWidget(title, 1)
+    back = _button("Back to Results")
+    header.addWidget(back)
+    back.clicked.connect(lambda: stack.setCurrentWidget(results))
+    column.addWidget(_label("Synthetic preview · no images will be submitted", "caption"))
+    column.addWidget(_label("Saved images", "section"))
+    column.addWidget(_label("One saved image found; another weight is needed."))
+    for name, message in (
+        ("Weight 0.5 · Image ready", "Verified synthetic saved image linked."),
+        ("Weight 0.8 · Not linked", "No matching saved image. Generate the missing variant or check again."),
+    ):
+        card = QGroupBox()
+        card.setProperty("role", "sectionCard")
+        card_column = QVBoxLayout(card)
+        card_column.addWidget(_label(name, "section"))
+        card_column.addWidget(_label(message))
+        column.addWidget(card)
+    actions = _row(column)
+    generate = _button("Generate 1 missing image", primary=True)
+    in_batch = _button("Add comparison to batch")
+    check = _button("Check for saved images")
+    for button in (generate, in_batch, check):
+        actions.addWidget(button)
+    actions.addStretch()
+
+    confirmation = QWidget()
+    confirms = QVBoxLayout(confirmation)
+    confirms.setContentsMargins(0, 0, 0, 0)
+    confirms.addWidget(_label("DT+ Cloud · 1 image · parallelism up to 2. Uses DT+ credits."))
+    confirms.addWidget(
+        _label(
+            "If DT+ confirms a required LoRA is missing, DTFlow can upload its verified exact local copy. "
+            "Only an image proven not to have started can resume once after restoration.",
+            "caption",
+        )
+    )
+    weight = _label("")
+    confirms.addWidget(weight)
+    cancel = _button("Cancel confirmation")
+    confirms.addWidget(cancel, alignment=Qt.AlignmentFlag.AlignLeft)
+    column.addWidget(confirmation)
+    status = _label("", "caption")
+    column.addWidget(status)
+    column.addStretch()
+    confirming = False
+
+    def set_confirmation(active):
+        nonlocal confirming
+        confirming = active
+        generate.setText("Confirm generation · 1 image" if active else "Generate 1 missing image")
+        confirmation.setVisible(active)
+
+    def toggle():
+        if confirming:
+            set_confirmation(False)
+            status.setText("Synthetic preview · no images submitted.")
+        else:
+            set_confirmation(True)
+
+    def show(target, confirm=False):
+        title.setText(f"Refine weight · {target}")
+        weight.setText(f"{target} · weight 0.8")
+        status.clear()
+        set_confirmation(confirm)
+        stack.setCurrentWidget(plan)
+
+    generate.clicked.connect(toggle)
+    cancel.clicked.connect(lambda: set_confirmation(False))
+    in_batch.clicked.connect(lambda: status.setText("Synthetic preview · comparison added to the draft batch."))
+    check.clicked.connect(lambda: status.setText("Synthetic preview · the 0.8 variant is still missing."))
+    set_confirmation(False)
+    if start_state in {"lora-study-refine-missing", "lora-study-generation-confirmation"}:
+        show("demo-ink-outline", start_state == "lora-study-generation-confirmation")
+    return show
+
+
 def preview_results(page, state):
-    layout = page.layout()
+    stack = QStackedWidget(page)
+    page.layout().addWidget(stack)
+    results = QWidget()
+    stack.addWidget(results)
+    layout = QVBoxLayout(results)
+    plan = _refine_plan(stack, results, state)
     header = _row(layout)
     header.addWidget(_label("LoRA weight evidence", "section"), 1)
     order = _adjacent_combo(header, "Order", ("Analysis priority", "Alphabetical (A–Z)"))
@@ -185,8 +329,27 @@ def preview_results(page, state):
     overview = state == "lora-study-results"
     action_review = state == "lora-study-results-actions"
     grouped = [(category, item) for category, items in GROUPS for item in items]
+
+    def activate(action, target):
+        if action in {"Find missing images", "Check for saved images"}:
+            plan(target)
+        else:
+            note.setText(f"Synthetic preview · {action}: {target}")
+
     rendered = [
-        (category, item[0], _target_card(card_layout, item, category, i, note, open_details=overview and not i))
+        (
+            category,
+            item[0],
+            _target_card(
+                card_layout,
+                item,
+                category,
+                i,
+                activate,
+                open_details=overview and not i,
+                show_evidence=not action_review,
+            ),
+        )
         for i, (category, item) in enumerate(grouped)
     ]
 
@@ -264,14 +427,6 @@ def preview_results(page, state):
     if filtered:
         target.setCurrentIndex(1)
         companions.setCurrentIndex(3)
-    if action_review:
-        # Keep every readiness action visible in one synthetic review state.
-        for _, _, card in rendered:
-            for child in card.findChildren(QTableWidget):
-                child.hide()
-            for child in card.findChildren(QLabel):
-                if child.text().startswith(("Controlled evidence", "Removed (")):
-                    child.hide()
     body.addStretch()
     return scroll, filtered
 

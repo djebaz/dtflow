@@ -8,6 +8,8 @@
     {"id": "lora-study-results", "category": "lora-study", "subcategory": "results", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-results.png"},
     {"id": "lora-study-results-filtered", "category": "lora-study", "subcategory": "results", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-results-filtered.png"},
     {"id": "lora-study-results-actions", "category": "lora-study", "subcategory": "results", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-results-actions.png"},
+    {"id": "lora-study-refine-missing", "category": "lora-study", "subcategory": "results", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-refine-missing.png"},
+    {"id": "lora-study-generation-confirmation", "category": "lora-study", "subcategory": "results", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-generation-confirmation.png"},
     {"id": "lora-study-targets", "category": "lora-study", "subcategory": "targets", "fixture": "lora-study", "stage": "ready", "level": "f", "path": "lora-study/lora-study-targets.png"},
     {"id": "lora-prepare-wide", "category": "lora", "subcategory": "prepare", "fixture": "lora-prepare", "stage": "ready", "level": "f", "path": "lora-prepare-wide.png"},
     {"id": "lora-prepare-compact", "category": "lora", "subcategory": "prepare", "fixture": "lora-prepare", "stage": "layout", "level": "f", "path": "lora-prepare-compact.png"},

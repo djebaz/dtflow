@@ -83,7 +83,11 @@ def preview_lora_study(shell, out, state_names, capture):
                     raise RuntimeError(f"Missing LoRA Study object: {object_name}")
                 return child
 
-            if name.startswith("lora-study-results") or name == "lora-study-targets":
+            if name.startswith("lora-study-results") or name in {
+                "lora-study-targets",
+                "lora-study-refine-missing",
+                "lora-study-generation-confirmation",
+            }:
                 targets = name == "lora-study-targets"
                 page = widget(QWidget, "studyTargets" if targets else "studyResults")
                 scroll_to_details = False
