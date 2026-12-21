@@ -316,3 +316,41 @@ def test_results_and_target_tabs_drive_the_native_store(qtbot, tmp_path):
         assert study.results.snapshot["targets"] == []
     finally:
         runner.shutdown()
+
+
+def test_results_refresh_can_open_the_exact_saved_refinement(qtbot, tmp_path):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+    from dtflow.ui.lora_study import LoRAStudy
+    from dtflow.ui.runner import AsyncRunner
+
+    _populate(tmp_path, ("Refine this", (1.0, 0.8, 0.5, 0.2, 0.0)))
+    host = QWidget()
+    QVBoxLayout(host)
+    qtbot.addWidget(host)
+    runner = AsyncRunner(host)
+    try:
+        study = LoRAStudy(host, SimpleNamespace(state_dir=tmp_path, runner=runner))
+        host.resize(1200, 760)
+        host.show()
+        study.activate()
+        qtbot.waitUntil(lambda: not study.busy and study.view is not None, timeout=10000)
+        study.tabs.setCurrentWidget(study.results_page)
+        qtbot.waitUntil(lambda: not study.busy and study.results.snapshot is not None, timeout=10000)
+        study._load_results(refresh=True)
+        qtbot.waitUntil(lambda: not study.busy and study.view is None, timeout=10000)
+        action = next(
+            control
+            for control in study.results_page.findChildren(QPushButton)
+            if control.text() == "Vote on saved images" and control.isVisible()
+        )
+        action.click()
+        qtbot.waitUntil(lambda: not study.busy and study.view is not None, timeout=10000)
+        assert study.tabs.currentWidget() is study.tab
+        assert study.view["case"]["target"] == "target.safetensors"
+        assert study.view["refine"] and len(study.view["case"]["images"]) == 5
+        study.w("backToResults").click()
+        qtbot.waitUntil(lambda: not study.busy, timeout=10000)
+        assert study.tabs.currentWidget() is study.results_page
+    finally:
+        runner.shutdown()

@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from collections import defaultdict
 
 from . import analysis, matching, refinement
 from .results import summarize_votes
@@ -115,8 +116,13 @@ def snapshot(review):
         selected, contexts, by_context, attribution = analysis.index_contexts(
             review.cases, review.metadata, review.rows, {key: value.get("anchor") for key, value in plans.items()}
         )
-        records = {context: review._refine_records(db, context) for context in by_context} if _table(db, table) else {}
-        records = {context: rows for context, rows in records.items() if rows}
+        records = defaultdict(dict)
+        if _table(db, table):
+            for context, pair, raw in db.execute(
+                f"SELECT context, pair, data FROM {table} WHERE session=?", (review.session,)
+            ):
+                if context in by_context:
+                    records[context][pair] = json.loads(raw)
         signals, signed, sets = analysis.discovery_signals(
             db, review.session, review.cases, review.metadata, contexts, attribution
         )

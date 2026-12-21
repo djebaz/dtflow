@@ -266,6 +266,8 @@ class LoRAStudy(QObject):
         self.busy = True
         self.vote.setEnabled(False)
         self.tabs.tabBar().setEnabled(False)
+        self.results_page.setEnabled(False)
+        self.targets_page.setEnabled(False)
         for button in (self.discovery, self.refine, self.refresh):
             button.setEnabled(False)
         self.status.setText(label)
@@ -283,12 +285,16 @@ class LoRAStudy(QObject):
             self.busy = False
             self.vote.setEnabled(True)
             self.tabs.tabBar().setEnabled(True)
+            self.results_page.setEnabled(True)
+            self.targets_page.setEnabled(True)
             for button in (self.discovery, self.refine, self.refresh):
                 button.setEnabled(True)
             if error is not None:
                 self.status.setText("LoRA Study could not complete this action. Existing saved votes were kept.")
                 if self.tabs.currentWidget() is self.results_page:
                     self.results.status.setText(self.status.text())
+                elif self.tabs.currentWidget() is self.targets_page:
+                    self.targets.status.setText(self.status.text())
                 return
             result, paths, images = payload
             self.status.clear()
@@ -410,8 +416,9 @@ class LoRAStudy(QObject):
                 self.results.status.setText("That comparison is not ready. Refresh Results to check the saved images.")
                 return
             self._return_to_results = True
-            self.tabs.setCurrentWidget(self.tab)
             self._present(result, paths, images)
+            self.tabs.setCurrentWidget(self.tab)
+            self.w("voteQuestion").setFocus()
 
         self._save_note_then(lambda: self.session.start_refinement(card["target"], card["context"]), done=opened)
 
