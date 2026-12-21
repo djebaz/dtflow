@@ -3,6 +3,7 @@
 from PySide6.QtCore import QLineF, QRectF, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QGroupBox,
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -25,6 +27,16 @@ FOLLOWUP_STATES = {
     "lora-study-refine-running": "running",
     "lora-study-refine-failed": "failed",
     "lora-study-refine-ready": "ready",
+}
+
+ACTION_STATES = {
+    "lora-study-results-commands": ("View commands", "demo-film-grain"),
+    "lora-study-results-prepare": ("Prepare commands", "demo-film-grain"),
+    "lora-study-results-grid": ("Plan refinement grid", "demo-ink-outline"),
+    "lora-study-results-boundary": ("Explore a boundary", "demo-soft-glow"),
+    "lora-study-results-check-saved": ("Check for saved images", "demo-edge-contrast"),
+    "lora-study-results-case-detail": ("Inspect saved case", "demo-paper-grain"),
+    "lora-study-results-start-vote": ("Vote on saved images", "demo-paper-grain"),
 }
 
 # One fixture per distinct readiness outcome; buttons are projections, not dispatch controls.
@@ -50,6 +62,12 @@ CASES = (
     ("demo-03", "3", "demo-paper-grain", "1", "0.8 / 0.5 / Removed", "0.5", "0.5", "Before reveal · Same image"),
     ("demo-02", "2", "demo-soft-glow", "0", "0.8 / 0", "0.8", "None visible", "Before reveal · Not two image choices"),
 )
+
+CASE_EVIDENCE = {
+    "demo-07": (("A", "1.0", "Fail", "Pass"), ("B", "0.5", "Pass", "Fail"), ("C", "0", "Fail", "Fail")),
+    "demo-03": (("A", "0.8", "Fail", "Fail"), ("B", "0.5", "Pass", "Pass"), ("C", "Removed", "Fail", "Fail")),
+    "demo-02": (("A", "0.8", "Pass", "None visible"), ("B", "0", "Fail", "None visible")),
+}
 
 
 def _label(text, role=None):
@@ -345,42 +363,43 @@ def _target_card(parent, item, category, mount, activate, *, open_details=False,
     return card
 
 
-def _refine_plan(stack, results, start_state, submit_preview):
-    plan = QWidget()
-    stack.addWidget(plan)
-    column = QVBoxLayout(plan)
+def _result_destination(stack, results, caption):
+    page = QWidget()
+    stack.addWidget(page)
+    column = QVBoxLayout(page)
     header = _row(column)
-    title = _label("", "section")
+    title = _label(caption, "section")
     header.addWidget(title, 1)
     back = _button("Back to Results")
     header.addWidget(back)
     back.clicked.connect(lambda: stack.setCurrentWidget(results))
     column.addWidget(_label("Synthetic preview · no images will be submitted", "caption"))
-    column.addWidget(_label("Saved images", "section"))
-    column.addWidget(_label("One saved image found; another weight is needed."))
-    for name, message in (
-        ("Weight 0.5 · Image ready", "Verified synthetic saved image linked."),
-        ("Weight 0.8 · Not linked", "No matching saved image. Generate the missing variant or check again."),
-    ):
-        card = QGroupBox()
-        card.setProperty("role", "sectionCard")
-        card_column = QVBoxLayout(card)
-        card_column.setContentsMargins(16, 12, 16, 12)
-        card_column.addWidget(_label(name, "section"))
-        card_column.addWidget(_label(message))
-        column.addWidget(card)
+    return page, column, title
+
+
+def _refine_plan(stack, results, start_state, submit_preview):
+    plan, column, title = _result_destination(stack, results, "Refine weight")
+    status = _label("")
+    column.addWidget(status)
+    slots = QWidget()
+    slot_layout = QVBoxLayout(slots)
+    slot_layout.setContentsMargins(0, 0, 0, 0)
+    column.addWidget(slots)
     actions = _row(column)
-    generate = _button("Generate 1 missing image", primary=True)
+    generate = _button("", primary=True)
     in_batch = _button("Add comparison to batch")
     check = _button("Check for saved images")
-    for button in (generate, in_batch, check):
+    copy_all = _button("Copy all commands")
+    prepare = _button("Prepare 2 commands")
+    for button in (generate, in_batch, check, copy_all, prepare):
         actions.addWidget(button)
     actions.addStretch()
 
     confirmation = QWidget()
     confirms = QVBoxLayout(confirmation)
     confirms.setContentsMargins(0, 0, 0, 0)
-    confirms.addWidget(_label("DT+ Cloud · 1 image · parallelism up to 2. Uses DT+ credits."))
+    disclosure = _label("")
+    confirms.addWidget(disclosure)
     confirms.addWidget(
         _label(
             "If DT+ confirms a required LoRA is missing, DTFlow can upload its verified exact local copy. "
@@ -388,20 +407,28 @@ def _refine_plan(stack, results, start_state, submit_preview):
             "caption",
         )
     )
-    weight = _label("")
-    confirms.addWidget(weight)
+    weight_list = _label("")
+    confirms.addWidget(weight_list)
     cancel = _button("Cancel confirmation")
     confirms.addWidget(cancel, alignment=Qt.AlignmentFlag.AlignLeft)
     column.addWidget(confirmation)
-    status = _label("", "caption")
-    column.addWidget(status)
     column.addStretch()
-    confirming = False
+    confirming = batch_selected = False
+    current_target = ""
+    missing = ()
+    commands = ()
+
+    def item_count():
+        return f"{len(missing)} image" + ("s" if len(missing) != 1 else "")
 
     def set_confirmation(active):
         nonlocal confirming
         confirming = active
-        generate.setText("Confirm generation · 1 image" if active else "Generate 1 missing image")
+        generate.setText(
+            f"Confirm generation · {item_count()}"
+            if active
+            else f"Generate {len(missing)} missing " + ("image" if len(missing) == 1 else "images")
+        )
         confirmation.setVisible(active)
 
     def toggle():
@@ -411,24 +438,170 @@ def _refine_plan(stack, results, start_state, submit_preview):
         else:
             set_confirmation(True)
 
-    def show(target, confirm=False):
-        title.setText(f"Refine weight · {target}")
-        weight.setText(f"{target} · weight 0.8")
-        status.clear()
+    def set_batch():
+        nonlocal batch_selected
+        batch_selected = not batch_selected
+        in_batch.setText("Remove comparison from batch" if batch_selected else "Add comparison to batch")
+        message = "added to" if batch_selected else "removed from"
+        status.setText(f"Synthetic preview · comparison {message} the draft batch.")
+
+    def copy_commands(values):
+        clipboard = QApplication.clipboard()
+        clipboard.setText("\n".join(values))
+        status.setText("Synthetic example copied. No runnable command was copied.")
+
+    def show(target, action="Find missing images", *, confirm=False):
+        nonlocal missing, commands, batch_selected, current_target
+        current_target = target
+        mode, saved, missing, explanation = {
+            "Find missing images": (
+                "Refine weight",
+                ("0.5",),
+                ("0.8",),
+                "One saved image found; another weight is needed.",
+            ),
+            "Check for saved images": (
+                "Check for saved images",
+                ("0.5",),
+                ("0.6",),
+                "The proposed interval is already narrow. Check for saved images before considering more generation.",
+            ),
+            "Prepare commands": (
+                "Refine weight · prepare manual commands",
+                ("0.5",),
+                ("0.2", "0.8"),
+                "No commands prepared yet. Preparing commands does not submit images.",
+            ),
+            "View commands": (
+                "Refine weight · manual commands",
+                ("0.5",),
+                ("0.2", "0.8"),
+                "Prepared PowerShell examples. Run real commands only if you intend to use generation credits.",
+            ),
+            "Plan refinement grid": (
+                "Plan refinement grid",
+                ("0", "0.5", "1"),
+                ("0.2", "0.8"),
+                "Reuse three saved anchors and generate only the two missing grid weights.",
+            ),
+            "Explore a boundary": (
+                "Explore a boundary",
+                ("0.5", "0.8"),
+                ("0.65",),
+                "Compare a new weight between the confirmed and rejected boundaries.",
+            ),
+        }[action]
+        title.setText(f"{mode} · {target}")
+        status.setText(explanation)
+        batch_selected = False
+        in_batch.setText("Add comparison to batch")
+        manual = action == "View commands"
+        commands = (
+            tuple(f"# Preview only: DT+ refinement for {target}, weight {value}" for value in missing) if manual else ()
+        )
+        while slot_layout.count():
+            slot_layout.takeAt(0).widget().deleteLater()
+        for value in sorted((*saved, *missing), key=float):
+            ready = value in saved
+            card = QGroupBox()
+            card.setProperty("role", "sectionCard")
+            card_column = QVBoxLayout(card)
+            card_column.setContentsMargins(12, 8, 12, 8)
+            caption = "Image ready" if ready else "Not linked"
+            card_column.addWidget(_label(f"Weight {value} · {caption}", "section"))
+            card_column.addWidget(
+                _label("Verified synthetic saved image linked." if ready else "No matching saved image.", "caption")
+            )
+            if manual and not ready:
+                command = commands[missing.index(value)]
+                details = QPlainTextEdit(command)
+                details.setReadOnly(True)
+                details.setFixedHeight(52)
+                controls = _row(card_column)
+                expand, copy = _button("PowerShell command"), _button("Copy command")
+                expand.setCheckable(True)
+                expand.setChecked(True)
+                expand.toggled.connect(details.setVisible)
+                copy.clicked.connect(lambda _checked=False, value=command: copy_commands((value,)))
+                controls.addWidget(expand)
+                controls.addWidget(copy)
+                controls.addStretch()
+                card_column.addWidget(details)
+            slot_layout.addWidget(card)
+        generate.setVisible(action != "Check for saved images")
+        in_batch.setVisible(action != "Check for saved images")
+        copy_all.setVisible(len(commands) > 1)
+        prepare.setVisible(action == "Prepare commands")
+        disclosure.setText(f"DT+ Cloud · {item_count()} · parallelism up to 2. Uses DT+ credits.")
+        weight_list.setText(" · ".join(f"{target} at {value}" for value in missing))
         set_confirmation(confirm)
         stack.setCurrentWidget(plan)
 
     generate.clicked.connect(toggle)
     cancel.clicked.connect(lambda: set_confirmation(False))
-    in_batch.clicked.connect(lambda: status.setText("Synthetic preview · comparison added to the draft batch."))
-    check.clicked.connect(lambda: status.setText("Synthetic preview · the 0.8 variant is still missing."))
-    set_confirmation(False)
+    in_batch.clicked.connect(set_batch)
+    check.clicked.connect(lambda: status.setText("Synthetic preview · no additional matching saved images."))
+    copy_all.clicked.connect(lambda: copy_commands(commands))
+    prepare.clicked.connect(lambda: show(current_target, "View commands"))
     if start_state in {"lora-study-refine-missing", "lora-study-generation-confirmation"}:
-        show("demo-ink-outline", start_state == "lora-study-generation-confirmation")
+        show("demo-ink-outline", confirm=start_state == "lora-study-generation-confirmation")
     return show
 
 
-def _follow_up(stack, results, open_queues):
+def _saved_case(stack, results):
+    page, column, title = _result_destination(stack, results, "Saved case")
+    summary = _label("")
+    column.addWidget(summary)
+    table = _table(
+        column,
+        "Recorded settings and answers",
+        ("Variant", "Target weight", "Prompt fidelity", "Companion effects"),
+        (),
+    )
+    column.addWidget(_label("Same prompt, checkpoint, seed 42 and companion stack across the comparison.", "caption"))
+    column.addStretch()
+
+    def show(case):
+        title.setText(f"Saved case · {case[0]}")
+        summary.setText(f"Target LoRA: {case[2]} · {case[-1]}")
+        _fill_table(table, CASE_EVIDENCE[case[0]])
+        stack.setCurrentWidget(page)
+
+    return show
+
+
+def _ready_vote(stack, results, artwork):
+    page, column, title = _result_destination(stack, results, "Refine weight")
+    column.addWidget(_label("Question 1 of 2 · Which images follow the prompt well enough?", "section"))
+    column.addWidget(_label("Prompt: Illustrated hills under a paper moon."))
+    strip = _row(column)
+    for letter in "ABC":
+        card = QGroupBox(letter)
+        card.setProperty("role", "sectionCard")
+        card_layout = QVBoxLayout(card)
+        canvas = QLabel()
+        canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        canvas.setPixmap(artwork(letter).scaled(190, 190, Qt.AspectRatioMode.KeepAspectRatio))
+        canvas.setAccessibleName(f"Synthetic variant {letter}")
+        card_layout.addWidget(canvas)
+        strip.addWidget(card, 1)
+    column.addWidget(_label("1–3 to select · Enter to save. The target weights are not shown.", "caption"))
+    answers = _row(column)
+    for text in ("1 · A", "2 · B", "3 · C", "None pass · N", "Tie · T", "Cannot tell · U", "Skip · S"):
+        answers.addWidget(_button(text))
+    save = _button("Save selection · Enter", primary=True)
+    save.setEnabled(False)
+    answers.addWidget(save)
+    column.addStretch()
+
+    def show(target):
+        title.setText(f"Refine weight · {target}")
+        stack.setCurrentWidget(page)
+
+    return show
+
+
+def _follow_up(stack, results, open_queues, start_vote):
     page = QWidget()
     stack.addWidget(page)
     column = QVBoxLayout(page)
@@ -450,7 +623,7 @@ def _follow_up(stack, results, open_queues):
     view = _button("View in Queues")
     vote = _button("Vote on ready refinement", primary=True)
     view.clicked.connect(open_queues)
-    vote.clicked.connect(lambda: explanation.setText("Synthetic preview · ready for blind voting."))
+    vote.clicked.connect(lambda: start_vote("demo-soft-light"))
     actions.addWidget(view)
     actions.addWidget(vote)
     actions.addStretch()
@@ -471,13 +644,15 @@ def _follow_up(stack, results, open_queues):
     return show
 
 
-def preview_results(page, state, *, open_queues, show_progress):
+def preview_results(page, state, *, open_queues, show_progress, artwork):
     stack = QStackedWidget(page)
     page.layout().addWidget(stack)
     results = QWidget()
     stack.addWidget(results)
     layout = QVBoxLayout(results)
-    follow_up = _follow_up(stack, results, open_queues)
+    start_vote = _ready_vote(stack, results, artwork)
+    inspect_case = _saved_case(stack, results)
+    follow_up = _follow_up(stack, results, open_queues, start_vote)
 
     def simulate_submission():
         follow_up("running")
@@ -510,12 +685,17 @@ def preview_results(page, state, *, open_queues, show_progress):
         grouped.sort(key=lambda pair: (not pair[1][2], pair[0] != "Blocked"))
 
     def activate(action, target):
-        if action in {"Find missing images", "Check for saved images"}:
-            plan(target)
-        elif action == "View in Queues":
+        if action == "View in Queues":
             open_queues()
+        elif action == "Vote on saved images":
+            start_vote(target)
+        elif action == "Inspect saved case":
+            inspect_case(CASES[0])
         else:
-            note.setText(f"Synthetic preview · {action}: {target}")
+            plan(target, action, confirm=action == "Plan refinement grid")
+
+    if state in ACTION_STATES:
+        activate(*ACTION_STATES[state])
 
     rendered = [
         (
@@ -534,13 +714,48 @@ def preview_results(page, state, *, open_queues, show_progress):
         for i, (category, item) in enumerate(grouped)
     ]
 
+    groups = {}
+    for category, items in GROUPS:
+        toggle = _button("")
+        toggle.setCheckable(True)
+        toggle.setChecked(True)
+        toggle.setProperty("controlVariant", "studyAction")
+        groups[category] = toggle, len(items)
+
+    def toggle_group(category, expanded):
+        toggle, count = groups[category]
+        marker = "▾" if expanded else "▸"
+        toggle.setText(f"{marker}  {category} ({count})")
+        for group, _, card in rendered:
+            if group == category:
+                card.setVisible(expanded or order.currentIndex() == 1)
+
+    for category, (toggle, _) in groups.items():
+        toggle.toggled.connect(lambda expanded, category=category: toggle_group(category, expanded))
+        toggle_group(category, True)
+
     def reorder(index):
-        items = sorted(rendered, key=lambda item: item[1]) if index else rendered
-        for position, (_, _, card) in enumerate(items):
+        for toggle, _ in groups.values():
+            card_layout.removeWidget(toggle)
+            toggle.hide()
+        for _, _, card in rendered:
             card_layout.removeWidget(card)
-            card_layout.insertWidget(position, card)
+        if index or compact:
+            items = sorted(rendered, key=lambda item: item[1]) if index else rendered
+            for _, _, card in items:
+                card_layout.addWidget(card)
+                card.show()
+            return
+        for category, (toggle, _) in groups.items():
+            card_layout.addWidget(toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+            toggle.show()
+            for group, _, card in rendered:
+                if group == category:
+                    card_layout.addWidget(card)
+                    card.setVisible(toggle.isChecked())
 
     order.currentIndexChanged.connect(reorder)
+    reorder(order.currentIndex())
 
     details_button = _button("Session details")
     details_button.setCheckable(True)
@@ -554,12 +769,30 @@ def preview_results(page, state, *, open_queues, show_progress):
     )
     detail_column.addWidget(_label("Blind comparisons · exact weight: 9 · relaxed weight: 2 · stack: 1"))
     detail_column.addWidget(_label("Legacy preference agreement · 4 same image / 3 different · 5 without two choices"))
-    _table(
-        detail_column,
-        "Triplet · Highest / Lighter / Zero",
-        ("Choice", "Prompt fidelity", "Companion effects"),
-        (("Highest", "3 / 7", "2 / 7"), ("Lighter", "3 / 7", "4 / 7"), ("Zero", "1 / 7", "1 / 7")),
+    detail_column.addWidget(
+        _label(
+            "Preference counts use answers completed before Reveal. Skip is an explicit answer; ties are not assigned to images.",
+            "caption",
+        )
     )
+    for title, roles in (
+        ("Pair · Highest / Zero", ("Highest", "Zero")),
+        ("Triplet · Highest / Lighter / Zero", ("Highest", "Lighter", "Zero")),
+        ("Four images · Highest / Lighter / Zero / Removed", ("Highest", "Lighter", "Zero", "Removed")),
+    ):
+        _table(
+            detail_column,
+            title,
+            ("Choice", "Prompt fidelity", "Companion effects"),
+            tuple((role, "1 / 4", "1 / 4") for role in roles)
+            + (
+                ("Tie", "0 / 4", "0 / 4"),
+                ("None fit", "0 / 4", "—"),
+                ("None visible", "—", "1"),
+                ("Cannot tell", "0 / 4", "0 / 4"),
+                ("Skip", "0 / 4", "0 / 4"),
+            ),
+        )
     _table(
         detail_column,
         "Discovery selections · cases completed before reveal",
@@ -589,18 +822,52 @@ def preview_results(page, state, *, open_queues, show_progress):
         CASES,
     )
 
+    case_actions = _row(detail_column)
+    inspect = _button("Inspect saved case")
+    more = _button("Show more cases")
+    case_actions.addWidget(inspect)
+    case_actions.addWidget(more)
+    case_actions.addStretch()
+    # Synthetic short page so the continuation control can be exercised without creating fake history at scale.
+    limit = 2
+    visible_cases = []
+
     def filter_cases():
-        rows = [
+        visible_cases[:] = [
             row
             for row in CASES
             if (not target.currentIndex() or row[2] == target.currentText())
             and (not companions.currentIndex() or row[3] == companions.currentText())
         ]
-        _fill_table(completed, rows)
-        counts.setText(f"Showing {len(rows)} of {len(rows)} completed cases.")
+        shown = visible_cases[:limit]
+        _fill_table(completed, shown)
+        counts.setText(f"Showing {len(shown)} of {len(visible_cases)} completed cases.")
+        inspect.setEnabled(bool(shown))
+        more.setVisible(len(shown) < len(visible_cases))
+        if shown:
+            completed.selectRow(0)
 
-    target.currentIndexChanged.connect(filter_cases)
-    companions.currentIndexChanged.connect(filter_cases)
+    def reset_filters():
+        nonlocal limit
+        limit = 2
+        filter_cases()
+
+    def show_more():
+        nonlocal limit
+        limit += 20
+        filter_cases()
+
+    def inspect_selected():
+        index = completed.currentRow()
+        if 0 <= index < min(limit, len(visible_cases)):
+            inspect_case(visible_cases[index])
+
+    completed.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+    completed.itemDoubleClicked.connect(lambda _item: inspect_selected())
+    inspect.clicked.connect(inspect_selected)
+    more.clicked.connect(show_more)
+    target.currentIndexChanged.connect(reset_filters)
+    companions.currentIndexChanged.connect(reset_filters)
     filter_cases()
     filtered = state == "lora-study-results-filtered"
     details.setVisible(filtered)

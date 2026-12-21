@@ -20,7 +20,7 @@ There are only two preview labels: `preview:PART` and `preview:ALL`. No per-cate
 
 Manual inputs are `pr`, `mode`, `category` and `workflow`. Empty `pr` uses the dispatch ref and requires category/all/workflow mode. Category is ignored outside category mode. A custom `workflow` path is used only in workflow mode; automatic requests and other modes use the bundled reference. Paths must stay inside the checkout, with no traversal, and the existing strict importer must accept the file. Workflow-specific application source/reference changes add the reference window/canvas capture alongside representative states; general tooling/style changes do not. Generic Workflows state screenshots and file-based captures remain distinct.
 
-Select `lora-study` in category mode to recapture only the native LoRA Study design review. Its synthetic data lives in the Preview fixture, not in Gallery or pilot state. The same selection is available locally with `uv run --frozen python tools/ui/preview_states.py --category lora-study --fast --out tmp/ui-previews/lora-study`.
+Select `lora-study` in category mode to recapture only the native LoRA Study design review. Its synthetic data lives in the Preview fixture, not in Gallery or pilot state. The [LoRA Study implementation handoff](lora-study-implementation.md) maps the Preview screens and action conditions to the follow-up issues. The same selection is available locally with `uv run --frozen python tools/ui/preview_states.py --category lora-study --fast --out tmp/ui-previews/lora-study`.
 
 ## Selection, cost and concurrency
 

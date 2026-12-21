@@ -159,6 +159,7 @@ def preview_lora_study(shell, out, state_names, capture):
                         name,
                         open_queues=shell._show_queue,
                         show_progress=lambda: _show_refinement_progress(shell),
+                        artwork=_art,
                     )
                 widget(QTabWidget, "studyTabs").setCurrentWidget(page)
                 explorer.pages.addWidget(root)
@@ -179,14 +180,21 @@ def preview_lora_study(shell, out, state_names, capture):
             editing = name == "lora-study-vote-edit"
             effect = name in {"lora-study-refine-effect", "lora-study-refine-compact"}
             refining = effect or name == "lora-study-refine-prompt"
-            companions = name == "lora-study-discovery-companions" or revealed
-            variants = "ABCDE" if refining else "ABCD"
-            selected = "BD" if effect or companions else "B" if editing else ""
+            stack_case = name == "lora-study-vote-stack"
+            pair_case = name == "lora-study-vote-pair"
+            companions = name == "lora-study-discovery-companions" or revealed or stack_case
+            variants = "ABCDE" if refining else "ABC" if stack_case else "AB" if pair_case else "ABCD"
+            selected = "BC" if stack_case else "BD" if effect or companions else "B" if editing else ""
             widget(QLabel, "caseStatus").setText("Refine weight" if refining else "Discovery · Case 1 of 4")
             widget(QLabel, "questionNumber").setText(f"Question {2 if effect or companions else 1} of 2")
+            if stack_case:
+                widget(QLabel, "caseStatus").setText("Discovery · LoRA stack comparison")
             if effect:
                 context = ("", "", "Fixed companions (not rated):", "demo-ink-outline")
                 chips = ("Target LoRA: demo-paper-grain",)
+            elif stack_case:
+                context = ("Shared LoRAs:", "", "", "")
+                chips = ("demo-ink-outline", "demo-soft-glow")
             elif companions:
                 context = ("Other LoRAs:", "", "Target LoRA:", "demo-paper-grain")
                 chips = ("demo-ink-outline", "demo-soft-glow")
@@ -209,11 +217,13 @@ def preview_lora_study(shell, out, state_names, capture):
                 chip.setTextFormat(Qt.TextFormat.PlainText)
                 chip.setProperty("role", "studyContextChip")
                 chip_row.addWidget(chip)
-            widget(QWidget, "secondaryContext").setVisible(effect or companions)
+            widget(QWidget, "secondaryContext").setVisible((effect or companions) and not stack_case)
             widget(QPushButton, "fullPrompt").setVisible(not effect and not companions)
             widget(QLabel, "voteQuestion").setText(
                 "Which images add enough of the intended target LoRA effect compared with the zero control?"
                 if effect
+                else "Which images best preserve the effects of the shared LoRAs?"
+                if stack_case
                 else "Which images preserve the companion LoRA effects?"
                 if companions
                 else "Which images follow the prompt well enough?"
@@ -221,7 +231,7 @@ def preview_lora_study(shell, out, state_names, capture):
             widget(QLabel, "keyboardHint").setText(
                 "1–5 (number row or numpad) or Ctrl+click to select · Enter saves · Only missing grades are recorded"
                 if refining
-                else "A–D answer directly · 1–4 (number row or numpad) or Ctrl+click select multiple · Enter saves"
+                else f"A–{variants[-1]} answer directly · 1–{len(variants)} (number row or numpad) or Ctrl+click select multiple · Enter saves"
             )
             previous = widget(QLabel, "previousAnswerStatus")
             previous.setText("Prompt fidelity: Image B")
@@ -300,8 +310,60 @@ def preview_lora_study(shell, out, state_names, capture):
                     button.setText("Hide revealed settings" if opening else "View revealed settings")
 
                 reveal_settings.clicked.connect(toggle_settings)
+            inspection = QGroupBox()
+            inspection.setProperty("role", "sectionCard")
+            inspection_layout = QVBoxLayout(inspection)
+            inspection_layout.setContentsMargins(12, 8, 12, 8)
+            inspection_header = QHBoxLayout()
+            inspection_layout.addLayout(inspection_header)
+            inspection_title = QLabel()
+            inspection_title.setProperty("textRole", "section")
+            inspection_header.addWidget(inspection_title, 1)
+            close_inspection = QPushButton("Close")
+            inspection_header.addWidget(close_inspection)
+            inspection_content = QLabel()
+            inspection_content.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            inspection_content.setWordWrap(True)
+            inspection_layout.addWidget(inspection_content)
+            inspection.hide()
+            vote_screen = widget(QWidget, "voteScreen")
+            vote_screen.layout().insertWidget(2, inspection)
+            cards_layout = widget(QHBoxLayout, "variantLayout")
+            cards = [cards_layout.itemAt(i).widget() for i in range(len(variants))]
+
+            def open_inspection(
+                letter, panel=inspection, title=inspection_title, content=inspection_content, cards=cards
+            ):
+                title.setText(f"Inspect {letter}" if letter else "Full prompt")
+                if letter:
+                    content.setPixmap(_art(letter).scaled(230, 230, Qt.AspectRatioMode.KeepAspectRatio))
+                    content.setAccessibleName(f"Synthetic variant {letter}")
+                else:
+                    content.setText("Illustrated hills under a paper moon.")
+                    content.setAccessibleName("")
+                for card in cards:
+                    card.hide()
+                panel.show()
+
+            def close_preview_inspection(_checked=False, panel=inspection, cards=cards):
+                panel.hide()
+                for card in cards:
+                    card.show()
+
+            for letter in variants:
+                widget(QPushButton, f"inspect{letter}").clicked.connect(
+                    lambda _checked=False, letter=letter, show=open_inspection: show(letter)
+                )
+            widget(QPushButton, "fullPrompt").clicked.connect(lambda _checked=False, show=open_inspection: show(None))
+            close_inspection.clicked.connect(close_preview_inspection)
             explorer.pages.addWidget(root)
             explorer.pages.setCurrentWidget(root)
+            if name in {"lora-study-vote-inspect", "lora-study-vote-full-prompt"}:
+                open_inspection("B" if name.endswith("inspect") else None)
+                QApplication.processEvents()
+                explorer.overlay.hide()
+                capture(shell.form, out, name)
+                continue
             if compact:
                 shell.form.resize(1050, 720)
             widget(QPushButton, "inspectB" if effect else "inspectC").setFocus(Qt.FocusReason.TabFocusReason)
