@@ -1,7 +1,7 @@
 """Synthetic Results and LoRAs-to-test fixtures for the native design review."""
 
 from PySide6.QtCore import QLineF, QRectF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
     QGroupBox,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dtflow.ui.rating_charts import palette
+from dtflow.ui.theme import load_tokens
 
 # One fixture per distinct readiness outcome; buttons are projections, not dispatch controls.
 GROUPS = (
@@ -110,23 +110,78 @@ def _fill_table(table, rows):
             table.setItem(i, j, QTableWidgetItem(value))
 
 
+def _accepted_bands(points, lane):
+    bands = []
+    current = None
+    for point in points:
+        weight, grade = point[0], point[lane]
+        if grade == "pass":
+            if current is None:
+                current = [weight, weight]
+                bands.append(current)
+            else:
+                current[1] = weight
+        elif grade in {"fail", "uncertain"}:
+            current = None
+    return bands
+
+
+def _mix(first, second, share):
+    return QColor.fromRgbF(
+        *(a * share + b * (1 - share) for a, b in zip(first.getRgbF()[:3], second.getRgbF()[:3], strict=True))
+    )
+
+
 class _WeightEvidence(QWidget):
-    """Two lanes on the pilot's common weight axis, with synthetic evidence only."""
+    """The pilot's two lanes, with explicit synthetic direct and Discovery signals."""
 
     def __init__(self, *, has_sweet_spot):
         super().__init__()
-        self._sweet_spot = has_sweet_spot
-        self.setFixedHeight(92)
-        self.setAccessibleName("Controlled LoRA weight evidence")
-        self.setAccessibleDescription(
-            "Prompt match confirmed from 0 to 0.65. "
-            + ("LoRA effect confirmed from 0.5 to 1." if has_sweet_spot else "LoRA effect confirmed at 1 only.")
-            + " Faded regions are estimates, not confirmed evidence."
+        self.setFixedHeight(100)
+        tokens = load_tokens()
+        self._colors = {
+            key: QColor(tokens[f"color.{key}"])
+            for key in (
+                "ratingFidelity5",
+                "ratingFidelitySplit",
+                "ratingQuality2",
+                "ratingQuality4",
+                "ratingQuality5",
+                "ratingQualitySplit",
+                "error",
+                "secondary",
+            )
+        }
+        points = (
+            (0, "pass", None),
+            (0.2, "pass", None),
+            (0.5, "pass", "pass" if has_sweet_spot else None),
+            (0.65, "pass", "pass" if has_sweet_spot else None),
+            (0.75, None, None),
+            (0.8, None, None),
+            (0.95, "fail", None),
+            (1, "fail", "pass"),
         )
-        self.setToolTip(self.accessibleDescription())
+        self._prompt = _accepted_bands(points, 1)
+        self._effect = _accepted_bands(points, 2)
+        self._overlap = [
+            (max(a, c), min(b, d)) for a, b in self._prompt for c, d in self._effect if max(a, c) <= min(b, d)
+        ]
+        self._ticks = [weight for weight, prompt, effect in points if prompt is not None or effect is not None]
+        self.setAccessibleName("Controlled LoRA weight evidence")
+        direct_effect = "0.5 to 1" if has_sweet_spot else "1 only"
+        overlap = "0.5 to 0.65" if has_sweet_spot else "none"
+        self.setAccessibleDescription(
+            f"Prompt match confirmed from 0 to 0.65. LoRA effect confirmed at {direct_effect}. "
+            f"Direct overlap: {overlap}. Estimated sweet spot: 0.8."
+        )
+        self.setToolTip(
+            "Blue halo: prompt preference. Lavender: visible companion effect. "
+            "Plum: companions preserved. Narrow halo: estimated sweet spot. Solid bands: direct refinement."
+        )
 
     def paintEvent(self, _event):
-        colors = palette()
+        c = self._colors
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -135,35 +190,82 @@ class _WeightEvidence(QWidget):
             def x(weight):
                 return start + (end - start) * weight / 1.5
 
-            for title, y, color, first, last in (
-                ("Prompt match", 8, colors["accent"], 0, 0.65),
-                ("LoRA effect", 32, colors["runStart"], 0.5 if self._sweet_spot else 1, 1),
+            def halos(y, height, opacity, signals):
+                # Compose within each lane before dimming it as a group, as in the pilot.
+                layer = QImage(self.width(), height, QImage.Format.Format_ARGB32_Premultiplied)
+                layer.fill(Qt.GlobalColor.transparent)
+                overlay = QPainter(layer)
+                try:
+                    for weight, count, color, stops, falloff in signals:
+                        if weight in stops:
+                            continue
+                        low = max(0, weight - 0.15, *(stop for stop in stops if stop < weight))
+                        high = min(1.5, weight + 0.15, *(stop for stop in stops if stop > weight))
+                        center = QColor(color)
+                        center.setAlphaF(1 - falloff**count)
+                        clear = QColor(color)
+                        clear.setAlpha(0)
+                        gradient = QLinearGradient(x(low), 0, x(high), 0)
+                        gradient.setColorAt(0, clear)
+                        gradient.setColorAt((weight - low) / (high - low), center)
+                        gradient.setColorAt(1, clear)
+                        overlay.fillRect(QRectF(x(low), 0, x(high) - x(low), height), gradient)
+                finally:
+                    overlay.end()
+                painter.save()
+                painter.setOpacity(opacity)
+                painter.drawImage(0, y, layer)
+                painter.restore()
+
+            band_height, overlap_height = 34, 10
+            prompt_y, effect_y = 0, band_height - overlap_height
+            for title, y, color in (
+                ("Prompt match", prompt_y, c["ratingFidelitySplit"]),
+                ("LoRA effect", effect_y, c["ratingQualitySplit"]),
             ):
-                painter.setPen(colors["text"])
-                painter.drawText(QRectF(0, y, start - 8, 24), Qt.AlignmentFlag.AlignVCenter, title)
-                painter.setPen(Qt.PenStyle.NoPen)
-                faded = QColor(color)
-                faded.setAlpha(100)
-                clear = QColor(color)
-                clear.setAlpha(0)
-                estimate = QLinearGradient(x(0.65), 0, x(0.95), 0)
-                estimate.setColorAt(0, clear)
-                estimate.setColorAt(0.55, faded)
-                estimate.setColorAt(1, clear)
-                painter.fillRect(QRectF(x(0.65), y, x(0.95) - x(0.65), 22), estimate)
+                painter.setPen(color)
+                painter.drawText(QRectF(0, y, start - 8, band_height), Qt.AlignmentFlag.AlignVCenter, title)
+
+            blue = c["ratingFidelity5"]
+            lavender = _mix(c["ratingQuality5"], c["ratingFidelitySplit"], 0.7)
+            plum = _mix(c["ratingQuality2"], c["error"], 0.6)
+            estimated = _mix(blue, c["ratingQualitySplit"], 0.4)
+            halos(prompt_y, band_height, 0.55, ((0.8, 3, blue, (0.95,), 0.5),))
+            halos(
+                effect_y,
+                band_height,
+                0.55,
+                (
+                    (0.8, 2, lavender, (0.95,), 0.35),
+                    (0.5, 2, plum, (0.65,), 0.35),
+                ),
+            )
+            halos(effect_y, overlap_height, 0.35, ((0.8, 3, estimated, (0.95,), 0.5),))
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            for bands, y, height, color, radius in (
+                (self._prompt, prompt_y, band_height, blue, 6),
+                (self._effect, effect_y, band_height, c["ratingQuality4"], 6),
+                (self._overlap, effect_y, overlap_height, _mix(c["ratingFidelitySplit"], c["ratingQuality5"], 0.35), 0),
+            ):
                 painter.setBrush(color)
-                painter.drawRoundedRect(QRectF(x(first), y, max(8, x(last) - x(first)), 22), 4, 4)
-            painter.setPen(colors["secondary"])
-            painter.drawLine(QLineF(start, 65, end, 65))
+                for low, high in bands:
+                    left = x(low) - 5 if low == high else x(low)
+                    width = 10 if low == high else x(high) - left
+                    painter.drawRoundedRect(QRectF(left, y, width, height), radius, radius)
+
+            axis = effect_y + band_height + 10
+            painter.setPen(c["secondary"])
+            painter.drawLine(QLineF(start, axis, end, axis))
             right = -1.0
-            for weight in (0, 0.2, 0.5, 0.65, 1):
+            for weight in self._ticks:
                 at = x(weight)
-                painter.drawLine(QLineF(at, 62, at, 68))
+                painter.drawLine(QLineF(at, axis - 3, at, axis + 4))
                 label = str(weight)
                 width = painter.fontMetrics().horizontalAdvance(label) + 4
                 left = at - width / 2
                 if left >= right:
-                    painter.drawText(QRectF(left, 69, width, 18), Qt.AlignmentFlag.AlignCenter, label)
+                    painter.drawText(QRectF(left, axis + 5, width, 18), Qt.AlignmentFlag.AlignCenter, label)
                     right = left + width
         finally:
             painter.end()
@@ -171,10 +273,13 @@ class _WeightEvidence(QWidget):
 
 def _target_card(parent, item, category, mount, activate, *, open_details=False, show_evidence=True):
     name, action, extras, verdict = item
-    card = QGroupBox(name)
+    card = QGroupBox()
     card.setProperty("role", "sectionCard")
+    card.setAccessibleName(name)
     column = QVBoxLayout(card)
+    column.setContentsMargins(16, 12, 16, 12)
     header = _row(column)
+    header.addWidget(_label(name, "section"))
     header.addWidget(_label(category, "caption"))
     header.addStretch()
 
@@ -192,7 +297,12 @@ def _target_card(parent, item, category, mount, activate, *, open_details=False,
     column.addWidget(_label(verdict, "section"))
     if show_evidence:
         column.addWidget(_WeightEvidence(has_sweet_spot=verdict.startswith("Sweet spot ·")))
-        column.addWidget(_label("Solid: confirmed · Faded: estimate · Ticks: directly judged weights", "caption"))
+        column.addWidget(
+            _label(
+                "Solid: confirmed · Shared band: directly confirmed for both · Halos: Discovery evidence · Ticks: judged weights",
+                "caption",
+            )
+        )
         column.addWidget(_label("Removed (not zero) · Prompt: pass · Effect: not judged", "caption"))
     details = _button("Details")
     details.setCheckable(True)
@@ -226,6 +336,7 @@ def _refine_plan(stack, results, start_state):
         card = QGroupBox()
         card.setProperty("role", "sectionCard")
         card_column = QVBoxLayout(card)
+        card_column.setContentsMargins(16, 12, 16, 12)
         card_column.addWidget(_label(name, "section"))
         card_column.addWidget(_label(message))
         column.addWidget(card)
