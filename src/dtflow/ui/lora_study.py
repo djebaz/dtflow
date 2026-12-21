@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from dtflow.services.lora_study.session import ReviewSession
 from dtflow.ui.image_ratings import _editing_text, _rating_key
-from dtflow.ui.lora_study_results import StudyResults, weight_text
+from dtflow.ui.lora_study_results import StudyResults, table as result_table, weight_text
 from dtflow.ui.lora_study_targets import TargetScope
 
 FORM = Path(__file__).with_name("forms") / "lora_study.ui"
@@ -434,24 +434,65 @@ class LoRAStudy(QObject):
         def loaded(result, *_):
             if not self.results_page.isVisible():
                 return
+            dialog = QDialog(self.root)
+            dialog.setWindowTitle("Saved comparison")
+            layout = QVBoxLayout(dialog)
+            title = _label(f"Saved case · {identity}")
+            title.setProperty("textRole", "section")
+            layout.addWidget(title)
             if not result["available"]:
-                data = {
-                    "case": identity,
-                    "target": result["target"],
-                    "note": result["note"],
-                    "status": "Original saved images are no longer available.",
-                }
+                detail = _label(f"{result['target']} · Original saved images are no longer available.")
+                detail.setWordWrap(True)
+                layout.addWidget(detail)
             else:
-                data = {
-                    "case": identity,
-                    "target": result["case"]["target"],
-                    "prompt": result["case"]["prompt"],
-                    "answers": result["state"]["answers"],
-                    "note": result["state"]["note"],
-                }
-                if result["state"]["revealed"]:
-                    data["revealed"] = result["details"]
-            self._show_text("Saved comparison", json.dumps(data, ensure_ascii=False, indent=2))
+                case, view = result["case"], result["state"]
+                detail = _label(f"Target LoRA: {case['target']}\nPrompt: {case['prompt']}")
+                detail.setWordWrap(True)
+                layout.addWidget(detail)
+                details = result["details"] or {}
+                weights = {item["label"]: item["target_weight"] for item in details.get("images", [])}
+                answers = view["answers"]
+
+                def cell(letter, answer):
+                    if answer["choice"] == "set":
+                        status = "Pass" if letter in answer["selected"] else "Fail"
+                    elif answer["choice"] and answer["choice"] in LETTERS:
+                        status = "Preferred" if answer["choice"] == letter else "—"
+                    else:
+                        status = self._caption(answer)
+                    return status
+
+                result_table(
+                    layout,
+                    "Recorded settings and answers",
+                    ("Variant", "Target weight", "Prompt fidelity", "Companion effects"),
+                    [
+                        (
+                            letter,
+                            weight if (weight := weights.get(letter)) is not None else "Hidden",
+                            *(cell(letter, answers[key]) for key in DISCOVERY),
+                        )
+                        for letter in (image["label"] for image in case["images"])
+                    ],
+                )
+                note = _label(view["note"])
+                note.setWordWrap(True)
+                note.setVisible(bool(view["note"]))
+                layout.addWidget(note)
+                if weights:
+                    self.button(
+                        "Recorded settings…",
+                        layout,
+                        lambda: self._show_text(
+                            "Recorded settings", json.dumps(details.get("settings", {}), indent=2, ensure_ascii=False)
+                        ),
+                    )
+                else:
+                    layout.addWidget(_label("Variant weights remain hidden. Use Reveal in Vote to disclose them."))
+            layout.addStretch()
+            self.button("Close", layout, dialog.accept)
+            dialog.resize(720, 390)
+            dialog.exec()
 
         self._submit(lambda: self.session.completed_case(identity), loaded, decode=False)
 
