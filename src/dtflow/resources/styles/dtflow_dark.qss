@@ -1602,6 +1602,19 @@ QWidget#LoRAStudy QPushButton {
   min-height: ${size.controlContent};
   padding: 3px 8px;
 }
+QWidget#LoRAStudy QPushButton#saveSelection:enabled {
+  background: ${color.runStart};
+  border-color: ${color.runStart};
+}
+QWidget#LoRAStudy QPushButton#saveSelection:hover:enabled {
+  border-color: ${color.ratingQualitySplit};
+}
+QWidget#LoRAStudy QPushButton#saveSelection:pressed:enabled {
+  background: ${color.ratingQuality4};
+}
+QWidget#LoRAStudy QPushButton#saveSelection[keyboardFocus="true"]:enabled {
+  border-color: ${color.focus};
+}
 QWidget#LoRAStudy QGroupBox[role="sectionCard"][selected="true"] {
   border-color: ${color.runStart};
 }
