@@ -197,7 +197,7 @@ class RefinementQueues:
         active = []
         if not history:
             return variants, active
-        saved_by_id = {row.identity: row for row in self.review.rows}
+        saved_by_id = {row.identity: row for row in self.review.rows_by_context.get(descriptor[1].key, ())}
         with closing(self._attempts()) as source:
             for handoff in history:
                 queue = self._queue(handoff.get("queue")) if include_queue else None

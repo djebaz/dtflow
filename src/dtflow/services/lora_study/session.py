@@ -50,6 +50,7 @@ class ReviewSession:
         self.image_paths = {}
         self.rows = []
         self.all_rows = []
+        self.refinement_rows = []
         self.rows_by_context = {}
         self.keys = {}
         self.refine_plan = None
@@ -58,8 +59,9 @@ class ReviewSession:
         self.refinement_queues = RefinementQueues(self)
 
     def _prepare(self):
+        self.refinement_rows = []
         if (self.state / "attempts.sqlite3").exists() and (self.state / "outputs").exists():
-            scanned = rules.outputs(self.state, Counter(), lambda: None, {}, None)
+            scanned = rules.outputs(self.state, Counter(), lambda: None, {}, None, refinement_rows=self.refinement_rows)
             self.all_rows = [row for row in scanned if rules.eligible_weights(item.weight for item in row.stack)]
         else:
             self.all_rows = []
@@ -76,6 +78,11 @@ class ReviewSession:
         self.rows_by_context = defaultdict(list)
         for row in self.rows:
             self.rows_by_context[row.key].append(row)
+        for row in self.refinement_rows:
+            if rules.eligible_weights(item.weight for item in row.stack) and (
+                selection is None or all(item.name in selection for item in row.stack)
+            ):
+                self.rows_by_context[row.key].append(row)
         self.cases, self.metadata, self.keys = rules.build_cases(self.rows)
         self.queue, _, _, _ = rules.prepare_review(
             self.path,
@@ -334,7 +341,7 @@ class ReviewSession:
         weights = [slot["weight"] for slot in offered]
         if not 2 <= len(weights) <= refine.max_refine_images or not rules.eligible_weights(weights):
             return None
-        rows = {row.identity: row for row in self.rows}
+        rows = {row.identity: row for row in self.rows_by_context.get(descriptor[1].key, ())}
         matches = self._matching_variants(descriptor)
         exploratory = False
         for slot in offered:

@@ -169,6 +169,7 @@ def snapshot(review):
             if pair in judgments and all(key in refinement.judgments(judgments[pair]) for key in refinement.criteria):
                 continue
             card["handoff"] = handoff
+            card["grid_available"] = card["explore_boundary"] = False
             if handoff["complete"]:
                 card.update(
                     analysis_group="vote",
