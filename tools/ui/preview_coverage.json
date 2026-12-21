@@ -2,7 +2,7 @@
   "schema_version": 1,
   "comment": "File-level component packs and small page/shared fallback samples. Packs start from fast states but include necessary populated/variant states outside -f. No automatic function, object or QSS-selector diff analysis. First matching component rule wins, then fallback page ownership. Samples are not exhaustive acceptance evidence.",
   "packs": {
-    "page.lora-study": ["lora-study-discovery", "lora-study-discovery-companions", "lora-study-refine-prompt", "lora-study-refine-effect", "lora-study-results", "lora-study-results-filtered", "lora-study-results-actions", "lora-study-refine-missing", "lora-study-generation-confirmation", "lora-study-targets"],
+    "page.lora-study": ["lora-study-discovery", "lora-study-discovery-companions", "lora-study-refine-prompt", "lora-study-refine-effect", "lora-study-results", "lora-study-results-filtered", "lora-study-results-actions", "lora-study-refine-missing", "lora-study-generation-confirmation", "lora-study-refine-running", "lora-study-refine-failed", "lora-study-refine-ready", "lora-study-targets"],
     "lora-downloads-details": ["lora-downloads-details"],
     "native-dropdowns": [
       "connection-07-connected",

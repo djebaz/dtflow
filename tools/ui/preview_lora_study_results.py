@@ -22,10 +22,16 @@ from PySide6.QtWidgets import (
 
 from dtflow.ui.theme import load_tokens
 
+FOLLOWUP_STATES = {
+    "lora-study-refine-running": "running",
+    "lora-study-refine-failed": "failed",
+    "lora-study-refine-ready": "ready",
+}
+
 # One fixture per distinct readiness outcome; buttons are projections, not dispatch controls.
 GROUPS = (
     ("Ready to vote", (("demo-paper-grain", "Vote on saved images", (), "Sweet spot · 0.5"),)),
-    ("Batch follow-up", (("demo-soft-light", "View batch progress", (), "2 of 4 images saved"),)),
+    ("Batch follow-up", (("demo-soft-light", "View in Queues", (), "2 of 3 variants ready"),)),
     (
         "Images needed",
         (
@@ -316,7 +322,7 @@ def _target_card(parent, item, category, mount, activate, *, open_details=False,
     return card
 
 
-def _refine_plan(stack, results, start_state):
+def _refine_plan(stack, results, start_state, submit_preview):
     plan = QWidget()
     stack.addWidget(plan)
     column = QVBoxLayout(plan)
@@ -378,7 +384,7 @@ def _refine_plan(stack, results, start_state):
     def toggle():
         if confirming:
             set_confirmation(False)
-            status.setText("Synthetic preview · no images submitted.")
+            submit_preview()
         else:
             set_confirmation(True)
 
@@ -399,41 +405,76 @@ def _refine_plan(stack, results, start_state):
     return show
 
 
-def preview_results(page, state):
+def _follow_up(stack, results, open_queues):
+    page = QWidget()
+    stack.addWidget(page)
+    column = QVBoxLayout(page)
+    header = _row(column)
+    header.addWidget(_label("Refine weight · demo-soft-light", "section"), 1)
+    back = _button("Back to Results")
+    header.addWidget(back)
+    back.clicked.connect(lambda: stack.setCurrentWidget(results))
+    column.addWidget(_label("Synthetic preview · no images will be submitted", "caption"))
+    card = QGroupBox()
+    card.setProperty("role", "sectionCard")
+    details = QVBoxLayout(card)
+    details.setContentsMargins(16, 12, 16, 12)
+    status = _label("", "section")
+    explanation = _label("")
+    details.addWidget(status)
+    details.addWidget(explanation)
+    actions = _row(details)
+    view = _button("View in Queues")
+    vote = _button("Vote on ready refinement", primary=True)
+    view.clicked.connect(open_queues)
+    vote.clicked.connect(lambda: explanation.setText("Synthetic preview · ready for blind voting."))
+    actions.addWidget(view)
+    actions.addWidget(vote)
+    actions.addStretch()
+    column.addWidget(card)
+    column.addStretch()
+
+    def show(state):
+        title, detail = {
+            "running": ("2 of 3 variants ready", "1 image is running. Follow generation in the activity bar below."),
+            "failed": ("2 of 3 variants ready · 1 failed", "Review the failure or retry the image in Queues."),
+            "ready": ("3 of 3 variants ready", "All variants are saved. The comparison is ready for blind voting."),
+        }[state]
+        status.setText(title)
+        explanation.setText(detail)
+        vote.setVisible(state == "ready")
+        stack.setCurrentWidget(page)
+
+    return show
+
+
+def preview_results(page, state, *, open_queues, show_progress):
     stack = QStackedWidget(page)
     page.layout().addWidget(stack)
     results = QWidget()
     stack.addWidget(results)
     layout = QVBoxLayout(results)
-    plan = _refine_plan(stack, results, state)
+    follow_up = _follow_up(stack, results, open_queues)
+
+    def simulate_submission():
+        follow_up("running")
+        show_progress()
+
+    plan = _refine_plan(stack, results, state, simulate_submission)
+    if state in FOLLOWUP_STATES:
+        follow_up(FOLLOWUP_STATES[state])
     header = _row(layout)
     header.addWidget(_label("LoRA weight evidence", "section"), 1)
     order = _adjacent_combo(header, "Order", ("Analysis priority", "Alphabetical (A–Z)"))
-    history = _button("Batch history")
+    queues = _button("View Queues")
+    queues.clicked.connect(open_queues)
     refresh = _button("Refresh")
-    header.addWidget(history)
+    header.addWidget(queues)
     header.addWidget(refresh)
     note = _label("Synthetic preview · no saved sessions or provider activity", "caption")
     layout.addWidget(note)
     refresh.clicked.connect(lambda: note.setText("Synthetic preview · results refreshed"))
     scroll, body = _scroll(layout)
-    history_panel = QGroupBox("Refinement batches")
-    history_layout = QVBoxLayout(history_panel)
-    history_row = _row(history_layout)
-    history_row.addWidget(_label("Demo batch · 2 saved, 1 failed, 1 cancelled"), 1)
-    for action in ("Vote on ready refinement", "Retry 1 failed image", "Remove from history"):
-        button = _button(action)
-        button.clicked.connect(lambda _checked=False, text=action: note.setText(f"Synthetic preview · {text}"))
-        history_row.addWidget(button)
-    running = _row(history_layout)
-    running.addWidget(_label("Demo batch · running · 1 of 3 images saved"), 1)
-    cancel = _button("Cancel batch")
-    cancel.clicked.connect(lambda: note.setText("Synthetic preview · Cancel batch"))
-    running.addWidget(cancel)
-    history_panel.setVisible(state == "lora-study-results-actions")
-    body.addWidget(history_panel)
-    history.clicked.connect(lambda: history_panel.setVisible(not history_panel.isVisible()))
-
     cards = QWidget()
     card_layout = QVBoxLayout(cards)
     body.addWidget(cards)
@@ -444,6 +485,8 @@ def preview_results(page, state):
     def activate(action, target):
         if action in {"Find missing images", "Check for saved images"}:
             plan(target)
+        elif action == "View in Queues":
+            open_queues()
         else:
             note.setText(f"Synthetic preview · {action}: {target}")
 

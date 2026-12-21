@@ -7,9 +7,11 @@ from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap, QPo
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QWidget
 
+from dtflow.ui.activity_strip import Aggregate
 from dtflow.ui.gallery_detail_preview import ASSETS
+from dtflow.ui.progress_model import ProgressSnapshot, QueueSnapshot, QueueTotals
 
-from preview_lora_study_results import preview_results, preview_targets
+from preview_lora_study_results import FOLLOWUP_STATES, preview_results, preview_targets
 
 FORM = Path(__file__).resolve().parents[2] / "src/dtflow/ui/forms/lora_study.ui"
 
@@ -45,6 +47,19 @@ def _art(variant):
     finally:
         painter.end()
     return art.copy(65, 0, 340, 340)
+
+
+def _show_refinement_progress(shell):
+    """Populate the shared queue bar without creating a queue or starting a job."""
+    totals = QueueTotals("preview-lora-refinement", settled=2, total=3, succeeded=2, running=1)
+    stages = (("Sampling", 1),)
+    steps, frames = (12, 24, 1), (0, 0, 0)
+    queue = QueueSnapshot(totals, (), stages, steps, frames, 0.5)
+    snapshot = ProgressSnapshot((queue,), 2, 3, (), stages, steps, frames)
+    strip = shell.progress_strip
+    strip.start("run", "Queue progress", total=3)
+    strip.update("run", 2, 3, detail="Synthetic LoRA refinement")
+    strip.set_aggregate(Aggregate(snapshot, elapsed="0:24", eta="~0:10 left"))
 
 
 def preview_lora_study(shell, out, state_names, capture):
@@ -83,18 +98,28 @@ def preview_lora_study(shell, out, state_names, capture):
                     raise RuntimeError(f"Missing LoRA Study object: {object_name}")
                 return child
 
-            if name.startswith("lora-study-results") or name in {
-                "lora-study-targets",
-                "lora-study-refine-missing",
-                "lora-study-generation-confirmation",
-            }:
+            if (
+                name.startswith("lora-study-results")
+                or name in FOLLOWUP_STATES
+                or name
+                in {
+                    "lora-study-targets",
+                    "lora-study-refine-missing",
+                    "lora-study-generation-confirmation",
+                }
+            ):
                 targets = name == "lora-study-targets"
                 page = widget(QWidget, "studyTargets" if targets else "studyResults")
                 scroll_to_details = False
                 if targets:
                     preview_targets(page)
                 else:
-                    scroll, scroll_to_details = preview_results(page, name)
+                    scroll, scroll_to_details = preview_results(
+                        page,
+                        name,
+                        open_queues=shell._show_queue,
+                        show_progress=lambda: _show_refinement_progress(shell),
+                    )
                 widget(QTabWidget, "studyTabs").setCurrentWidget(page)
                 explorer.pages.addWidget(root)
                 explorer.pages.setCurrentWidget(root)
@@ -103,6 +128,8 @@ def preview_lora_study(shell, out, state_names, capture):
                 if scroll_to_details:
                     scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
                     QApplication.processEvents()
+                if name == "lora-study-refine-running":
+                    _show_refinement_progress(shell)
                 capture(shell.form, out, name)
                 continue
 
@@ -226,5 +253,7 @@ def preview_lora_study(shell, out, state_names, capture):
             print(f"{name} artwork bounds: {' '.join(artwork)}", flush=True)
             capture(shell.form, out, name)
         finally:
+            shell.progress_strip.finish("run")
+            shell.progress_strip.set_aggregate(None)
             explorer.pages.removeWidget(root)
             root.deleteLater()
