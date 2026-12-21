@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QApplication, QGroupBox, QHBoxLayout, QLabel, QLin
 
 from dtflow.ui.gallery_detail_preview import ASSETS
 
+from preview_lora_study_results import preview_results, preview_targets
+
 FORM = Path(__file__).resolve().parents[2] / "src/dtflow/ui/forms/lora_study.ui"
 
 
@@ -80,6 +82,25 @@ def preview_lora_study(shell, out, state_names, capture):
                 if child is None:
                     raise RuntimeError(f"Missing LoRA Study object: {object_name}")
                 return child
+
+            if name.startswith("lora-study-results") or name == "lora-study-targets":
+                targets = name == "lora-study-targets"
+                page = widget(QWidget, "studyTargets" if targets else "studyResults")
+                scroll_to_details = False
+                if targets:
+                    preview_targets(page)
+                else:
+                    scroll, scroll_to_details = preview_results(page, name)
+                widget(QTabWidget, "studyTabs").setCurrentWidget(page)
+                explorer.pages.addWidget(root)
+                explorer.pages.setCurrentWidget(root)
+                QApplication.processEvents()
+                explorer.overlay.hide()
+                if scroll_to_details:
+                    scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+                    QApplication.processEvents()
+                capture(shell.form, out, name)
+                continue
 
             effect = name == "lora-study-refine-effect"
             refining = effect or name == "lora-study-refine-prompt"
