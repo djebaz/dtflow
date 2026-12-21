@@ -13,7 +13,7 @@ The design Preview for #718 (part of #714, following #652) is the visual referen
 
 - Keep Vote, Results and LoRAs to test as separate sub-tabs. Keep the question above the images and lock the artwork geometry within a case. Use the existing native focus/selection styles and display shortcut hints using the actual bindings. Scope vote shortcuts to the active Vote view without hijacking text entry or global shortcuts; include physical AZERTY number-row and numpad verification on Windows.
 - Preserve the pilot’s case matching, result ordering, questions and answer options, note handling, skip/tie semantics, edits and resume position. Do not expose variant identity or weight before reveal. In Refine’s target-effect question only, label the zero control; distinguish zero from removal. Reveal does not delete existing answers or stop further voting; judging after reveal must not count as blind evidence.
-- Reuse the pilot’s stable identities when resuming or importing existing sessions. Import idempotently without rewriting the standalone source. Keep draft actions separate from committed votes and preserve the original question-level evidence. Do not migrate per-image ratings into blind votes.
+- Reuse the pilot’s stable case and output identities for the native session. Store native votes separately in `<state>/lora-study.sqlite3`; native Review resumes the first unfinished case, or an unfinished saved refinement. Do not read, import, or modify standalone review files. Preserve the display order, committed question-level evidence and Reveal state across restarts. Do not migrate per-image ratings into blind votes.
 - Preserve the standalone workflow until native parity and Windows usability have been reviewed.
 
 ## #715: results and LoRAs to test
@@ -49,4 +49,4 @@ The local Preview is synthetic and checks visual and interaction coverage, not l
 uv run --frozen python tools/ui/preview_states.py --category lora-study --fast --out tmp/ui-previews/lora-study
 ```
 
-Compare the catalogued standard and compact states, inspect/reveal/edit, conditional Results destinations, checklist and in-progress/failed/ready follow-ups. For functional PRs, use the existing acceptance comments in #716, #715 and #717, with Windows verification of keyboard focus, imported sessions and explicit Queues handoff.
+Compare the catalogued standard and compact states, inspect/reveal/edit, conditional Results destinations, checklist and in-progress/failed/ready follow-ups. For functional PRs, use the existing acceptance comments in #716, #715 and #717, with Windows verification of keyboard focus, native vote resumption and explicit Queues handoff.

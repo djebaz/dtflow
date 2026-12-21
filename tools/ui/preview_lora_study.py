@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QFile, QIODevice, QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap, QPolygonF
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
     QApplication,
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
 )
 
 from dtflow.ui.activity_strip import Aggregate
-from dtflow.ui.gallery_detail_preview import ASSETS
 from dtflow.ui.progress_model import ProgressSnapshot, QueueSnapshot, QueueTotals
 
 from preview_lora_study_results import FOLLOWUP_STATES, preview_results, preview_targets
@@ -74,16 +73,7 @@ def _show_refinement_progress(shell):
 
 def preview_lora_study(shell, out, state_names, capture):
     explorer = shell.gallery.explorer
-    tabs = explorer.tab_buttons["triggers"].parentWidget().layout()
-    study = QPushButton("LoRA Study")
-    study.setProperty("role", "galleryMode")
-    study.setCheckable(True)
-    study.setIcon(QIcon(str(ASSETS / "flask-conical.svg")))
-    study.setIconSize(explorer.tab_buttons["triggers"].iconSize())
-    study.setSizePolicy(explorer.tab_buttons["triggers"].sizePolicy())
-    study.setMinimumWidth(explorer.tab_buttons["triggers"].minimumWidth())
-    explorer.tab_group.addButton(study)
-    tabs.insertWidget(tabs.count() - 1, study)
+    study = explorer.tab_buttons["study"]
     # The star-rating scope and drill-down controls do not apply to a controlled study.
     explorer.analyze.parentWidget().hide()
     explorer.info.parentWidget().hide()

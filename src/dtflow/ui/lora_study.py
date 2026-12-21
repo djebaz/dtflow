@@ -1,0 +1,737 @@
+"""Native LoRA Study voting page; image decoding and session I/O stay off Qt."""
+
+import asyncio
+from functools import partial
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
+from PySide6.QtGui import QGuiApplication, QImageReader, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from dtflow.services.lora_study.session import ReviewSession
+from dtflow.ui.image_ratings import _editing_text, _rating_key
+
+FORM = Path(__file__).with_name("forms") / "lora_study.ui"
+LETTERS = "ABCDEFGHIJ"
+DISCOVERY = ("prompt_fidelity", "other_loras")
+PROMPT_QUESTION = "Which images follow the prompt well enough?"
+QUESTIONS = {
+    "prompt_fidelity": PROMPT_QUESTION,
+    "other_loras": "Which images best preserve the effects of the companion LoRAs?",
+    "prompt": PROMPT_QUESTION,
+    "effect": "Which images add enough of the intended target LoRA effect compared with the zero control?",
+}
+CONTROLS = {
+    "nonePass": ("N", "none_fit"),
+    "tieAnswer": ("T", "tie"),
+    "cannotTell": ("U", "cannot_tell"),
+    "skipQuestion": ("S", "skip"),
+}
+
+
+def _label(text=""):
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    return widget
+
+
+def _restyle(widget, name, value):
+    if widget.property(name) != value:
+        widget.setProperty(name, value)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
+
+
+def _image(path, limit=None):
+    if not path or path.resolve() != path or not path.is_file():
+        return None
+    reader = QImageReader(str(path), b"png")
+    size = reader.size()
+    if not size.isValid() or size.width() * size.height() > 64_000_000:
+        return None
+    if limit is not None and max(size.width(), size.height()) > limit:
+        reader.setScaledSize(size.scaled(QSize(limit, limit), Qt.AspectRatioMode.KeepAspectRatio))
+    return reader.read()
+
+
+class LoRAStudy(QObject):
+    def __init__(self, host, gallery):
+        super().__init__(host)
+        from dtflow.ui.main_window import load_ui
+
+        self.gallery = gallery
+        self.session = ReviewSession(gallery.state_dir)
+        self.root = load_ui(FORM, host)
+        host.layout().addWidget(self.root)
+        self.tabs = self.root.findChild(QWidget, "studyTabs")
+        self.vote = self.w("voteScreen")
+        self.tab = self.w("studyVote")
+        self.status = _label()
+        self.status.setWordWrap(True)
+        self.status.setProperty("textRole", "supporting")
+        self.tab.layout().insertWidget(0, self.status)
+        self.toolbar = QHBoxLayout()
+        self.tab.layout().insertLayout(0, self.toolbar)
+        self.discovery = self.button("Discovery", self.toolbar, self._open_discovery)
+        self.refine = self.button("Refine saved images", self.toolbar, self._open_refine)
+        self.refresh = self.button("Refresh saved images", self.toolbar, self._load)
+        self.toolbar.addStretch(1)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.w("studyResults")), False)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.w("studyTargets")), False)
+        self.view = None
+        self.question = None
+        self.selected = set()
+        self.shortcuts = {}
+        self.pixmaps = {}
+        self.image_paths = {}
+        self.loaded_case = None
+        self.busy = False
+        self.active = False
+        self.editing = False
+        self.missing = False
+        self._cards = {}
+        self._chips = []
+        self.w("voteNote").setMaxLength(400)
+        for obj in (
+            "primaryContextValue",
+            "secondaryContextValue",
+            "revealWarning",
+            "previousAnswerStatus",
+            "selectionStatus",
+            "caseStatus",
+            "keyboardHint",
+            "voteQuestion",
+        ):
+            self.w(obj).setTextFormat(Qt.TextFormat.PlainText)
+        for obj, fn in (
+            ("previousCase", lambda: self._navigate(-1)),
+            ("nextCase", lambda: self._navigate(1)),
+            ("backToResults", self._open_discovery),
+            ("saveNote", lambda: self._save_discovery("note")),
+            ("revealSettings", self._reveal),
+            ("fullPrompt", lambda: self._show_text("Prompt", self.view["case"]["prompt"])),
+            ("saveSelection", self._save_selection),
+            ("editPreviousAnswer", self._edit_or_keep),
+        ):
+            self.w(obj).clicked.connect(fn)
+        for obj in CONTROLS:
+            self.w(obj).clicked.connect(lambda _checked=False, name=obj: self._action_button(name))
+        self.w("editPreviousAnswer").setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.edit_second = QPushButton("Edit answer 2")
+        layout = self.root.findChild(QHBoxLayout, "selectionLayout")
+        layout.insertWidget(layout.count() - 1, self.edit_second)
+        self.edit_second.clicked.connect(lambda: self._edit(DISCOVERY[1]))
+        for letter in LETTERS:
+            self._add_variant(letter)
+        self.vote.hide()
+        QApplication.instance().installEventFilter(self)
+
+    def w(self, name):
+        return self.root.findChild(QWidget, name)
+
+    @staticmethod
+    def button(text, layout, action):
+        button = QPushButton(text)
+        button.clicked.connect(action)
+        layout.addWidget(button)
+        return button
+
+    def _add_variant(self, letter):
+        grid = self.root.findChild(QHBoxLayout, "variantLayout")
+        row = self.root.findChild(QHBoxLayout, "answersLayout")
+        if letter <= "E":
+            card, label, inspect, answer, mark, control = (
+                self.w(name)
+                for name in (
+                    f"variant{letter}Card",
+                    f"variant{letter}",
+                    f"inspect{letter}",
+                    f"answer{letter}",
+                    f"selected{letter}",
+                    f"control{letter}",
+                )
+            )
+        else:
+            card = QGroupBox()
+            card.setProperty("role", "sectionCard")
+            column = QVBoxLayout(card)
+            badge = QHBoxLayout()
+            column.addLayout(badge)
+            chip, mark, control = _label(letter), _label("✓ Selected"), _label("Zero control")
+            chip.setProperty("role", "studyVariantBadge")
+            mark.setProperty("role", "studySelectionMark")
+            control.setProperty("textRole", "caption")
+            badge.addWidget(chip)
+            badge.addWidget(control)
+            badge.addStretch(1)
+            badge.addWidget(mark)
+            label = _label()
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            column.addWidget(label, 1)
+            inspect = QPushButton(f"Inspect {letter}")
+            column.addWidget(inspect)
+            answer = QPushButton()
+            grid.addWidget(card, 1)
+            row.insertWidget(row.count() - len(CONTROLS), answer)
+        label.setAccessibleName(f"Image {letter}")
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        label.setMinimumSize(18, 18)
+        policy = mark.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        mark.setSizePolicy(policy)
+        inspect.setProperty("controlVariant", "studyAction")
+        answer.setProperty("controlVariant", "studyAction")
+        inspect.clicked.connect(lambda _checked=False, label=letter: self._inspect(label))
+        answer.clicked.connect(lambda _checked=False, label=letter: self._answer_variant(label))
+        self._cards[letter] = (card, label, inspect, answer, mark, control)
+        card.hide()
+        answer.hide()
+
+    def activate(self):
+        self.active = True
+        if self.view is None and not self.busy:
+            self._load()
+
+    def deactivate(self):
+        self.active = False
+
+    def _in_vote(self):
+        return self.active and self.vote.isVisible() and self.tabs.currentWidget() is self.tab
+
+    def _submit(self, operation, done=None, *, decode=True, label="Working…"):
+        if self.busy or self.gallery.runner.closed:
+            return
+        self.busy = True
+        self.vote.setEnabled(False)
+        for button in (self.discovery, self.refine, self.refresh):
+            button.setEnabled(False)
+        self.status.setText(label)
+        current_case = self.loaded_case
+
+        def work():
+            result = operation()
+            identity = (result.get("case") or {}).get("id") if decode and result else None
+            if identity is not None and identity != current_case:
+                paths = {item["label"]: self.session.image_paths.get(item["url"]) for item in result["case"]["images"]}
+                return result, paths, {letter: _image(path, 1200) for letter, path in paths.items()}
+            return result, None, None
+
+        def finished(payload, error):
+            self.busy = False
+            self.vote.setEnabled(True)
+            for button in (self.discovery, self.refine, self.refresh):
+                button.setEnabled(True)
+            if error is not None:
+                self.status.setText("LoRA Study could not complete this action. Existing saved votes were kept.")
+                return
+            result, paths, images = payload
+            self.status.clear()
+            if done is not None:
+                done(result, paths, images)
+            else:
+                self._present(result, paths, images)
+
+        self.gallery.runner.submit(asyncio.to_thread(work), finished)
+
+    def _load(self):
+        self._submit(self.session.load, label="Finding saved LoRA comparisons…")
+
+    def _open_discovery(self):
+        if self.view is None:
+            self._load()
+        elif self.view["case"] is None and self.view["total"]:
+            self._submit(lambda: self.session.open(self.view["total"] - 1))
+        else:
+            self._save_note_then(self.session.open)
+
+    def _open_refine(self):
+        def prepared(result, paths, images):
+            if result is None:
+                self.status.setText("No refinements have all required saved images. No generation was started.")
+            else:
+                self._present(result, paths, images)
+
+        self._save_note_then(self.session.start_refinement, done=prepared, label="Checking saved refinement images…")
+
+    def _note_action(self, kind, **fields):
+        return {
+            "kind": kind,
+            "case_id": self.view["case"]["id"],
+            "revision": self.view["state"]["revision"],
+            "note": self.w("voteNote").text(),
+            **fields,
+        }
+
+    def _save_note_then(self, operation, *, done=None, label="Opening comparison…"):
+        note = None
+        if self.view and self.view["case"] and not self.view.get("refine"):
+            if self.w("voteNote").text() != self.view["state"]["note"]:
+                note = self._note_action("note")
+
+        def work():
+            if note:
+                self.session.save(note)
+            return operation()
+
+        self._submit(work, done, label=label)
+
+    def _navigate(self, offset):
+        index = self.view["index"] + offset
+        self._save_note_then(lambda: self.session.open(index))
+
+    def _remaining(self):
+        answers = self.view["state"]["answers"]
+        if self.view.get("refine"):
+            return next((question for question in self.view["questions"] if question not in answers), None)
+        return next((question for question in DISCOVERY if answers[question]["choice"] is None), None)
+
+    def _present(self, result, paths=None, images=None, *, keep_question=False, keep_selection=False):
+        if result is None:
+            return
+        previous = (self.view.get("case") or {}).get("id") if self.view else None
+        self.view = result
+        case = result["case"]
+        if case is None:
+            self.loaded_case = None
+            self.pixmaps.clear()
+            self.image_paths.clear()
+            self.vote.hide()
+            text = "No eligible saved comparisons are available."
+            if result["total"]:
+                text = "All Discovery comparisons are reviewed."
+            self.status.setText(text)
+            self.discovery.setText("Review previous cases" if result["total"] else "Discovery")
+            return
+        self.discovery.setText("Discovery")
+        if paths is not None:
+            self.loaded_case = case["id"]
+            self.image_paths = paths
+            self.pixmaps = {
+                letter: QPixmap.fromImage(image)
+                for letter, image in images.items()
+                if image is not None and not image.isNull()
+            }
+        self.missing = len(self.pixmaps) != len(case["images"])
+        if self.missing:
+            self.status.setText("One or more original images could not be opened. Refresh before voting.")
+        refining = result.get("refine", False)
+        self.w("voteNote").setText(result["state"]["note"])
+        self.w("previousCase").setVisible(not refining)
+        self.w("previousCase").setEnabled(result["index"] > 0)
+        self.w("nextCase").setVisible(not refining)
+        self.w("nextCase").setEnabled(self._remaining() is None)
+        self.w("backToResults").setVisible(refining)
+        self.w("backToResults").setText("Back to Discovery")
+        for name in ("voteNote", "saveNote", "revealWarning", "revealSettings"):
+            self.w(name).setVisible(not refining)
+        self.w("revealWarning").setText(
+            "Answers entered after Reveal are not blind."
+            if result["state"]["revealed"]
+            else "Revealing ends blind voting for this case."
+        )
+        self.w("revealSettings").setText(
+            "View revealed settings" if result["state"]["revealed"] else "Reveal weights and settings"
+        )
+        kind = case.get("discovery_kind")
+        label = "Refine weight" if refining else f"Discovery · Case {result['index'] + 1} of {result['total']}"
+        if result.get("exploratory") or kind in ("relaxed", "stack"):
+            label += " · Exploratory"
+        self.w("caseStatus").setText(label)
+        self.vote.show()
+        if not keep_question or previous != case["id"]:
+            self.question = self._remaining()
+            self.editing = False
+        if not keep_selection:
+            self.selected.clear()
+        self._paint_question()
+
+    def _paint_question(self):
+        case, result = self.view["case"], self.view
+        refining = result.get("refine", False)
+        multi = result.get("multi", False)
+        images = [image["label"] for image in case["images"]]
+        question = self.question
+        active = question is not None
+        self.shortcuts = {}
+        if result.get("complete"):
+            text = "Refinement judgments saved."
+        elif question == "other_loras" and case.get("discovery_kind") == "stack":
+            text = "Which images best preserve the effects of the shared LoRAs?"
+        elif not active:
+            text = "Case reviewed"
+        else:
+            text = QUESTIONS[question]
+        self.w("voteQuestion").setText(text)
+        self.w("questionNumber").setText(
+            "Question 1 of 2" if question in ("prompt", "prompt_fidelity") else "Question 2 of 2" if active else ""
+        )
+        self._paint_context()
+        control_label = result.get("control") if question == "effect" and not self.editing else None
+        grid = self.root.findChild(QHBoxLayout, "variantLayout")
+        for i, (letter, parts) in enumerate(self._cards.items()):
+            card, label, inspect, answer, _, control = parts
+            offered = letter in images
+            card.setVisible(offered)
+            grid.setStretch(i, int(offered))
+            control.setVisible(offered and letter == control_label)
+            inspect.setEnabled(letter in self.pixmaps)
+            answer.setVisible(offered and active and (not refining or multi or i < 2))
+            answer.setEnabled(not self.missing and letter != control_label)
+            answer.setText(
+                f"{(i + 1) % 10} · {letter}"
+                if refining and multi
+                else f"{letter} · Image {letter}"
+                if not refining
+                else f"{letter} only"
+            )
+            if offered and active and not multi:
+                self.shortcuts[letter] = lambda v=letter: self._answer_variant(v)
+            self._fit(letter)
+        options = dict(CONTROLS)
+        if refining:
+            options.update(
+                {
+                    "nonePass": ("N", "set" if multi else "neither"),
+                    "tieAnswer": ("T", None if multi else "both"),
+                    "cannotTell": ("U", "uncertain"),
+                    "skipQuestion": ("S", None),
+                }
+            )
+        elif question == "other_loras":
+            options["nonePass"] = (
+                "N",
+                "none_visible" if any(not inactive for _, inactive in case["companions"]) else None,
+            )
+        for name, (key, choice) in options.items():
+            button = self.w(name)
+            button.setVisible(active and choice is not None)
+            button.setEnabled(not self.missing)
+            if name == "nonePass":
+                button.setText(
+                    {
+                        "none_visible": "None visible · N",
+                        "none_fit": "None fit · N",
+                        "neither": "Neither · N",
+                        "set": "None pass · N",
+                    }.get(choice, "")
+                )
+            if name == "tieAnswer":
+                button.setText("Both · T" if refining else "Tie · T")
+            if choice is not None and active:
+                self.shortcuts[key] = lambda value=choice: self._answer(value)
+        self.w("keyboardHint").setText(
+            "Number row or numpad / Ctrl+click to select · Enter to save"
+            if active and (multi or not refining)
+            else "A or B to answer · Click an image to inspect"
+            if active
+            else ""
+        )
+        answers = result["state"]["answers"]
+        labels = {
+            "prompt": "Prompt fidelity",
+            "prompt_fidelity": "Prompt fidelity",
+            "effect": "Target effect",
+            "other_loras": "Companion effects",
+        }
+        self.w("previousAnswerStatus").setText(
+            " · ".join(
+                f"{labels[key]}: {self._caption(value)}"
+                for key, value in answers.items()
+                if value.get("choice") is not None
+            )
+        )
+        first = self.w("editPreviousAnswer")
+        first.setText("Keep current answer" if self.editing else "Edit answer 1")
+        key = "prompt" if refining else DISCOVERY[0]
+        first.setVisible(
+            self.editing
+            or (
+                answers.get(key, {}).get("choice") is not None
+                and (question == "effect" if refining else question != key)
+            )
+        )
+        self.edit_second.setVisible(not refining and not self.editing and answers[DISCOVERY[1]]["choice"] is not None)
+        self.w("saveSelection").setVisible(active and (multi or not refining))
+        self.w("saveSelection").setText("Update answer · Enter" if self.editing else "Save selection · Enter")
+        self._paint_selection()
+        if self._in_vote():
+            self.w("voteQuestion").setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.w("voteQuestion").setFocus()
+
+    def _paint_context(self):
+        case, question = self.view["case"], self.question
+        viewing_prompt = question in ("prompt", "prompt_fidelity")
+        stack = case.get("discovery_kind") == "stack"
+        for chip in self._chips:
+            chip.hide()
+            chip.deleteLater()
+        self._chips = []
+        names = [name for name, inactive in case["companions"] if not inactive]
+        primary, value, secondary, other = ("", "", "", "")
+        chips = []
+        if viewing_prompt:
+            primary, value = "Prompt:", case["prompt"]
+            value = " ".join(value.split())
+            if len(value) > 90:
+                value = value[:87] + "…"
+        elif question == "other_loras":
+            primary = "Shared LoRAs:" if stack else "Other LoRAs:"
+            chips = names
+            value = "" if names else "No active companions"
+            if not stack:
+                secondary, other = "Target LoRA:", case["target"]
+        elif question == "effect":
+            chips = [f"Target LoRA: {case['target']}"]
+            secondary, other = "Fixed companions:", ", ".join(names)
+        for widget, text in zip(
+            ("primaryContextLabel", "primaryContextValue", "secondaryContextLabel", "secondaryContextValue"),
+            (primary, value, secondary, other),
+            strict=True,
+        ):
+            self.w(widget).setText(text[:110])
+            self.w(widget).setVisible(bool(text))
+        self.w("fullPrompt").setVisible(viewing_prompt)
+        self.w("secondaryContext").setVisible(bool(secondary))
+        layout = self.root.findChild(QHBoxLayout, "primaryContextLayout")
+        for name in chips:
+            chip = _label(name[:45])
+            chip.setToolTip(name)
+            chip.setProperty("role", "studyContextChip")
+            self._chips.append(chip)
+            layout.addWidget(chip)
+
+    @staticmethod
+    def _caption(answer):
+        if answer["choice"] == "set":
+            return ", ".join(answer["selected"]) or "None pass"
+        return answer["choice"].replace("_", " ")
+
+    def _fit(self, letter):
+        label = self._cards[letter][1]
+        pixmap = self.pixmaps.get(letter)
+        if pixmap is not None:
+            dpr = label.devicePixelRatioF()
+            scaled = pixmap.scaled(
+                label.size() * dpr, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+            scaled.setDevicePixelRatio(dpr)
+            label.setPixmap(scaled)
+        else:
+            label.clear()
+            label.setText("Image unavailable")
+
+    def _paint_selection(self):
+        for letter, (card, _, _, _, mark, _) in self._cards.items():
+            on = letter in self.selected
+            _restyle(card, "selected", on)
+            mark.setVisible(on)
+        counter = self.w("selectionStatus")
+        counter.setText(
+            f"{len(self.selected)} selected · {', '.join(sorted(self.selected))}"
+            if self.selected
+            else "No images selected"
+        )
+        _restyle(counter, "nonzero", bool(self.selected))
+        self.w("saveSelection").setEnabled(bool(self.selected) and not self.missing)
+
+    def _toggle(self, letter):
+        if self.busy or not self.question or self.missing or letter not in self.pixmaps:
+            return
+        if self.question == "effect" and letter == self.view.get("control"):
+            return
+        if letter in self.selected:
+            self.selected.remove(letter)
+        else:
+            self.selected.add(letter)
+        self._paint_selection()
+
+    def _answer_variant(self, letter):
+        if self.view.get("refine"):
+            if self.view["multi"]:
+                self._toggle(letter)
+            else:
+                self._answer(letter.lower())
+        else:
+            self._answer(letter)
+
+    def _action_button(self, name):
+        callback = self.shortcuts.get(CONTROLS[name][0])
+        if callback:
+            callback()
+
+    def _save_selection(self):
+        if self.selected:
+            self._answer("set", sorted(self.selected))
+
+    def _answer(self, choice, selected=None):
+        if self.busy or self.question is None or self.missing:
+            return
+        if self.view.get("refine"):
+            question, revision, editing = self.question, self.view["state"]["revision"], self.editing
+            self._submit(lambda: self.session.save_refinement(question, choice, selected or [], revision, edit=editing))
+        else:
+            fields = {"question": self.question, "choice": choice}
+            if choice == "set":
+                fields["selected"] = selected
+            self._save_discovery("answer", **fields)
+
+    def _save_discovery(self, kind, **fields):
+        action = self._note_action(kind, **fields)
+        index = self.view["index"]
+
+        def work():
+            saved = self.session.save(action)
+            if kind == "answer" and all(item["choice"] is not None for item in saved["state"]["answers"].values()):
+                return self.session.open(index + 1)
+            return saved
+
+        def done(result, paths, images):
+            self._present(result, paths, images, keep_question=kind != "answer", keep_selection=kind != "answer")
+            if kind == "reveal" and self._in_vote():
+                self._show_text(
+                    "Revealed weights and settings", json.dumps(result["details"], indent=2, ensure_ascii=False)
+                )
+
+        self._submit(work, done, label="Saving review…")
+
+    def _reveal(self):
+        if self.view["state"]["revealed"]:
+            self._show_text(
+                "Revealed weights and settings", json.dumps(self.view["details"], indent=2, ensure_ascii=False)
+            )
+        else:
+            self._save_discovery("reveal")
+
+    def _edit(self, question):
+        answer = self.view["state"]["answers"].get(question)
+        if not answer or self.busy:
+            return
+        self.question, self.editing = question, True
+        self.selected = set(answer.get("selected", []))
+        self._paint_question()
+
+    def _edit_or_keep(self):
+        if self.editing:
+            self.editing = False
+            self.question = self._remaining()
+            self.selected.clear()
+            self._paint_question()
+        else:
+            self._edit("prompt" if self.view.get("refine") else DISCOVERY[0])
+
+    def _show_text(self, title, content):
+        from PySide6.QtWidgets import QPlainTextEdit
+
+        dialog = QDialog(self.root)
+        dialog.setWindowTitle(title)
+        layout = QVBoxLayout(dialog)
+        display = QPlainTextEdit(content)
+        display.setReadOnly(True)
+        layout.addWidget(display)
+        self.button("Close", layout, dialog.accept)
+        dialog.resize(640, 450)
+        dialog.exec()
+
+    def _inspect(self, letter):
+        path = self.image_paths.get(letter)
+        if path is None:
+            return
+
+        def show(image, _paths, _images):
+            if not self._in_vote() or image is None or image.isNull():
+                return
+            dialog = QDialog(self.root)
+            dialog.setWindowTitle(f"Inspect image {letter}")
+            layout = QVBoxLayout(dialog)
+            toolbar = QHBoxLayout()
+            layout.addLayout(toolbar)
+            display = _label()
+            display.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            scroll = QScrollArea()
+            scroll.setWidget(display)
+            layout.addWidget(scroll, 1)
+            pixmap = QPixmap.fromImage(image)
+
+            def zoom(actual=False):
+                shown = (
+                    pixmap
+                    if actual
+                    else pixmap.scaled(
+                        scroll.viewport().size(),
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+                display.setPixmap(shown)
+                display.resize(shown.size())
+
+            self.button("Fit", toolbar, lambda: zoom())
+            self.button("100%", toolbar, lambda: zoom(True))
+            toolbar.addStretch(1)
+            self.button("Close", toolbar, dialog.accept)
+            dialog.resize(820, 640)
+            QTimer.singleShot(0, dialog, zoom)
+            dialog.exec()
+
+        self._submit(lambda: _image(path), show, decode=False, label="Opening image…")
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        for letter, (_, label, *_rest) in self._cards.items():
+            if watched is label:
+                if kind == QEvent.Type.Resize:
+                    self._fit(letter)
+                elif kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                    if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                        if not self.view.get("refine") or self.view["multi"]:
+                            self._toggle(letter)
+                    else:
+                        self._inspect(letter)
+                    return True
+                break
+        if kind not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride) or not self._in_vote():
+            return False
+        focus = QApplication.focusWidget()
+        if (
+            focus is None
+            or not self.vote.isAncestorOf(focus)
+            or _editing_text(focus)
+            or QApplication.activeModalWidget() is not None
+            or self.busy
+            or self.question is None
+        ):
+            return False
+        flags = event.modifiers()
+        if flags & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
+        ):
+            return False
+        key = event.key()
+        action = self.shortcuts.get(event.text().upper()) if not flags & Qt.KeyboardModifier.ShiftModifier else None
+        multi = not self.view.get("refine") or self.view["multi"]
+        digit = _rating_key(event, QGuiApplication.platformName()) if multi else None
+        if digit is not None:
+            letter = LETTERS[(digit - 1) % 10]
+            if letter in self.pixmaps:
+                action = partial(self._toggle, letter)
+        elif multi and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.selected:
+            action = self._save_selection
+        if action is None:
+            return False
+        event.accept()
+        if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            action()
+        return True

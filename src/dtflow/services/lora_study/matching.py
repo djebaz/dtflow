@@ -484,6 +484,7 @@ def prepare_review(
     target=None,
     priority_reasons=None,
     check_create=None,
+    application_id=REVIEW_DB_APP,
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(review_connection(path, create=True, check_create=check_create)) as db, db:
@@ -491,7 +492,7 @@ def prepare_review(
         app = db.execute("PRAGMA application_id").fetchone()[0]
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if (app, version) == (0, 0) and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-            db.execute(f"PRAGMA application_id={REVIEW_DB_APP}")
+            db.execute(f"PRAGMA application_id={application_id}")
             db.execute(f"PRAGMA user_version={REVIEW_DB_VERSION}")
             db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, queue TEXT NOT NULL)")
             db.execute("""CREATE TABLE votes (
@@ -500,7 +501,7 @@ def prepare_review(
                 last_action TEXT, PRIMARY KEY (session, case_id)
             )""")
             db.execute("CREATE INDEX votes_completed ON votes (complete, case_id)")
-        elif (app, version) != (REVIEW_DB_APP, REVIEW_DB_VERSION):
+        elif (app, version) != (application_id, REVIEW_DB_VERSION):
             raise ValueError("Unrecognized review database; existing state was left untouched.")
         if discovery_info is not None and keys is not None:
             restore_discovery_cases(db, session, fresh, cases, discovery_info, rows, keys, target)
