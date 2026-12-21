@@ -312,7 +312,26 @@ def _target_card(parent, item, category, mount, activate, *, open_details=False,
         column.addWidget(_label("Removed (not zero) · Prompt: pass · Effect: not judged", "caption"))
     details = _button("Details")
     details.setCheckable(True)
-    detail = _label(f"LoRA identifier: {name} · Case ID: demo-07 · Companion stack: demo-ink-outline @ 0.7")
+    detail = QWidget()
+    evidence = QVBoxLayout(detail)
+    evidence.setContentsMargins(0, 0, 0, 0)
+    evidence.addWidget(_label(f"LoRA identifier: {name} · Case ID: demo-07 · Companion stack: demo-ink-outline @ 0.7"))
+    if show_evidence:
+        evidence.addWidget(_label("Discovery estimates and vote provenance", "section"))
+        evidence.addWidget(_label("Weight 0.8 · demo context · Prompt: vote 12 / B · Visible companion: vote 13 / B"))
+        _table(
+            evidence,
+            "Answers on all offered images",
+            ("Criterion", "Weight", "Result", "Case", "Output"),
+            (("Prompt match", "0.5", "Pass", "demo-07", "B"), ("Companion effects", "0.5", "Pass", "demo-07", "B")),
+        )
+        _table(
+            evidence,
+            "Evidence attributed to this LoRA",
+            ("Weight", "Criterion", "Result", "Case", "Output"),
+            (("0.5", "Companions preserved", "Pass", "demo-07", "B"),),
+        )
+        evidence.addWidget(_label("Recorded settings · demo checkpoint · seed 42 · companion fixed", "caption"))
     detail.setVisible(open_details)
     details.setChecked(open_details)
     details.toggled.connect(detail.setVisible)
@@ -479,8 +498,12 @@ def preview_results(page, state, *, open_queues, show_progress):
     card_layout = QVBoxLayout(cards)
     body.addWidget(cards)
     overview = state == "lora-study-results"
-    action_review = state == "lora-study-results-actions"
+    compact = state == "lora-study-results-compact"
+    action_review = state == "lora-study-results-actions" or compact
     grouped = [(category, item) for category, items in GROUPS for item in items]
+    if compact:
+        # Keep the two multi-action cards and the no-action blocked case in-frame.
+        grouped.sort(key=lambda pair: (not pair[1][2], pair[0] != "Blocked"))
 
     def activate(action, target):
         if action in {"Find missing images", "Check for saved images"}:

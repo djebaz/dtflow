@@ -5,7 +5,17 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QIODevice, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap, QPolygonF
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from dtflow.ui.activity_strip import Aggregate
 from dtflow.ui.gallery_detail_preview import ASSETS
@@ -81,6 +91,8 @@ def preview_lora_study(shell, out, state_names, capture):
     explorer.overlay.hide()
     study.setChecked(True)
     for name in state_names:
+        size = shell.form.size()
+        compact = name.endswith("-compact")
         form = QFile(str(FORM))
         if not form.open(QIODevice.OpenModeFlag.ReadOnly):
             raise RuntimeError("Could not open LoRA Study design form.")
@@ -97,6 +109,34 @@ def preview_lora_study(shell, out, state_names, capture):
                 if child is None:
                     raise RuntimeError(f"Missing LoRA Study object: {object_name}")
                 return child
+
+            if name == "lora-study-vote-empty":
+                widget(QWidget, "voteScreen").hide()
+                empty = QWidget()
+                layout = QVBoxLayout(empty)
+                layout.setContentsMargins(16, 16, 16, 16)
+                title = QLabel("No cases available")
+                title.setProperty("textRole", "section")
+                layout.addWidget(title)
+                label = QLabel("No eligible saved comparisons match the current LoRA selection.")
+                label.setWordWrap(True)
+                layout.addWidget(label)
+                button = QPushButton("LoRAs to test")
+                tabs = widget(QTabWidget, "studyTabs")
+                target_page = widget(QWidget, "studyTargets")
+                preview_targets(target_page)
+                button.clicked.connect(
+                    lambda _checked=False, tabs=tabs, target_page=target_page: tabs.setCurrentWidget(target_page)
+                )
+                layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+                layout.addStretch()
+                widget(QWidget, "studyVote").layout().addWidget(empty)
+                explorer.pages.addWidget(root)
+                explorer.pages.setCurrentWidget(root)
+                QApplication.processEvents()
+                explorer.overlay.hide()
+                capture(shell.form, out, name)
+                continue
 
             if (
                 name.startswith("lora-study-results")
@@ -123,6 +163,8 @@ def preview_lora_study(shell, out, state_names, capture):
                 widget(QTabWidget, "studyTabs").setCurrentWidget(page)
                 explorer.pages.addWidget(root)
                 explorer.pages.setCurrentWidget(root)
+                if compact:
+                    shell.form.resize(1050, 720)
                 QApplication.processEvents()
                 explorer.overlay.hide()
                 if scroll_to_details:
@@ -133,11 +175,13 @@ def preview_lora_study(shell, out, state_names, capture):
                 capture(shell.form, out, name)
                 continue
 
-            effect = name == "lora-study-refine-effect"
+            revealed = name == "lora-study-vote-revealed"
+            editing = name == "lora-study-vote-edit"
+            effect = name in {"lora-study-refine-effect", "lora-study-refine-compact"}
             refining = effect or name == "lora-study-refine-prompt"
             companions = name == "lora-study-discovery-companions"
             variants = "ABCDE" if refining else "ABCD"
-            selected = "BD" if effect or companions else ""
+            selected = "BD" if effect or companions else "B" if editing else ""
             widget(QLabel, "caseStatus").setText("Refine weight" if refining else "Discovery · Case 1 of 4")
             widget(QLabel, "questionNumber").setText(f"Question {2 if effect or companions else 1} of 2")
             if effect:
@@ -181,24 +225,34 @@ def preview_lora_study(shell, out, state_names, capture):
             )
             previous = widget(QLabel, "previousAnswerStatus")
             previous.setText("Prompt fidelity: Image B")
-            previous.setVisible(companions)
+            previous.setVisible(companions or editing)
+            if editing:
+                widget(QLabel, "caseStatus").setText("Discovery · Case 1 of 4 · Editing saved vote")
+                previous.setText("Current answer: B · Companion effects: B, D")
             selection = widget(QLabel, "selectionStatus")
             selection.setText(f"{len(selected)} selected · {', '.join(selected)}" if selected else "No images selected")
             selection.setProperty("nonzero", bool(selected))
             selection.style().unpolish(selection)
             selection.style().polish(selection)
-            widget(QPushButton, "editPreviousAnswer").setVisible(companions or effect)
+            edit_button = widget(QPushButton, "editPreviousAnswer")
+            edit_button.setVisible(companions or effect or editing)
+            if editing:
+                edit_button.setText("Keep current answer")
+                widget(QPushButton, "saveSelection").setText("Update answer · Enter")
+                widget(QPushButton, "revealSettings").setText("Reveal weights and settings")
             widget(QPushButton, "saveSelection").setEnabled(bool(selected))
             widget(QPushButton, "nonePass").setText(
                 "None pass · N" if refining else "None visible · N" if companions else "None fit · N"
             )
+            variant_layout = widget(QHBoxLayout, "variantLayout")
             for position, variant in enumerate("ABCDE", start=1):
+                variant_layout.setStretch(position - 1, int(variant in variants))
                 card = widget(QGroupBox, f"variant{variant}Card")
                 card.setVisible(variant in variants)
                 card.setProperty("selected", variant in selected)
                 mark = widget(QLabel, f"selected{variant}")
                 policy = mark.sizePolicy()
-                policy.setRetainSizeWhenHidden(True)
+                policy.setRetainSizeWhenHidden(not (compact and effect and variant == "A"))
                 mark.setSizePolicy(policy)
                 mark.setVisible(variant in selected)
                 widget(QLabel, f"control{variant}").setVisible(effect and variant == "A")
@@ -222,16 +276,37 @@ def preview_lora_study(shell, out, state_names, capture):
                 widget(QGroupBox, "variantACard").setAccessibleName("Image A, zero control")
                 widget(QPushButton, "answerA").setEnabled(False)
                 widget(QPushButton, "answerA").setText("A · Zero control")
+            if revealed:
+                vote = widget(QWidget, "voteScreen")
+                widget(QLabel, "questionNumber").setText("Settings revealed")
+                widget(QLabel, "voteQuestion").setText("Answers entered after Reveal are not blind.")
+                for object_name in ("keyboardHint", "selectionStatus", "revealWarning"):
+                    widget(QLabel, object_name).hide()
+                for object_name in ("saveSelection", "revealSettings"):
+                    widget(QPushButton, object_name).hide()
+                for i in range(widget(QHBoxLayout, "answersLayout").count()):
+                    widget(QHBoxLayout, "answersLayout").itemAt(i).widget().hide()
+                panel = QGroupBox("Revealed weights and settings")
+                panel_layout = QVBoxLayout(panel)
+                panel_layout.setContentsMargins(16, 14, 16, 12)
+                panel_layout.addWidget(QLabel("Target LoRA: demo-paper-grain · Checkpoint: demo-checkpoint"))
+                panel_layout.addWidget(QLabel("A: 1.0    B: 0.5    C: 0    D: Removed"))
+                panel_layout.addWidget(QLabel("Prompt fidelity: B · Companion effects: B, D"))
+                vote.layout().insertWidget(vote.layout().count() - 1, panel)
             explorer.pages.addWidget(root)
             explorer.pages.setCurrentWidget(root)
+            if compact:
+                shell.form.resize(1050, 720)
             widget(QPushButton, "inspectB" if effect else "inspectC").setFocus(Qt.FocusReason.TabFocusReason)
             QApplication.processEvents()
-            for variant in variants:
-                canvas = widget(QLabel, f"variant{variant}")
+            canvases = [widget(QLabel, f"variant{variant}") for variant in variants]
+            artwork_width = min(canvas.width() for canvas in canvases) - 24
+            artwork_height = min(canvas.height() for canvas in canvases) - 24
+            for variant, canvas in zip(variants, canvases, strict=True):
                 canvas.setPixmap(
                     _art(variant).scaled(
-                        canvas.width() - 24,
-                        canvas.height() - 24,
+                        artwork_width,
+                        artwork_height,
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
@@ -249,6 +324,7 @@ def preview_lora_study(shell, out, state_names, capture):
                 inset = QPoint((canvas.width() - pixmap.width()) // 2, (canvas.height() - pixmap.height()) // 2)
                 at = canvas.mapTo(shell.form, inset)
                 artwork.append(f"{variant}=({at.x()},{at.y()},{pixmap.width()},{pixmap.height()})")
+            print(f"{name} window: {shell.form.width()}×{shell.form.height()}", flush=True)
             print(f"{name} card bounds: {' '.join(bounds)}", flush=True)
             print(f"{name} artwork bounds: {' '.join(artwork)}", flush=True)
             capture(shell.form, out, name)
@@ -257,3 +333,5 @@ def preview_lora_study(shell, out, state_names, capture):
             shell.progress_strip.set_aggregate(None)
             explorer.pages.removeWidget(root)
             root.deleteLater()
+            if compact:
+                shell.form.resize(size)
