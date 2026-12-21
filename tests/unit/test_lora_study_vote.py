@@ -158,8 +158,9 @@ def test_saved_refine_keeps_one_context_and_persists_pending_question(tmp_path):
     assert restarted.resume_refinement() is None
 
 
-def test_native_qt_vote_shortcuts_focus_and_reopen(qtbot, tmp_path):
-    from PySide6.QtCore import Qt
+def test_native_qt_vote_shortcuts_focus_and_reopen(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QGuiApplication, QKeyEvent
     from PySide6.QtWidgets import QVBoxLayout, QWidget
     from types import SimpleNamespace
 
@@ -180,7 +181,12 @@ def test_native_qt_vote_shortcuts_focus_and_reopen(qtbot, tmp_path):
         assert not study.view["state"]["revealed"]
         question = study.w("voteQuestion")
         question.setFocus()
-        qtbot.keyClick(question, Qt.Key.Key_1)
+        # A Windows AZERTY symbol is still the physical Digit1 key. The Qt
+        # keypad event must remain distinct and select the second image.
+        modifiers = Qt.KeyboardModifier.NoModifier
+        monkeypatch.setattr(QGuiApplication, "platformName", lambda: "windows")
+        azerty = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Ampersand, modifiers, 0x02, 0x31, 0, "&")
+        assert study.eventFilter(question, azerty)
         qtbot.keyClick(question, Qt.Key.Key_2, Qt.KeyboardModifier.KeypadModifier)
         assert study.selected == {"A", "B"}
         note = study.w("voteNote")
@@ -196,12 +202,19 @@ def test_native_qt_vote_shortcuts_focus_and_reopen(qtbot, tmp_path):
         qtbot.waitUntil(lambda: not study.busy, timeout=10000)
         assert study.question == "other_loras"
         assert study.w("voteNote").text() == "3"
+        dialogs = []
+        monkeypatch.setattr(study, "_show_text", lambda *args: dialogs.append(args))
+        study.w("revealSettings").click()
+        qtbot.waitUntil(lambda: len(dialogs) == 1, timeout=10000)
+        assert study.question == "other_loras" and study.view["state"]["revealed"]
+        assert study.view["state"]["answers"]["prompt_fidelity"]["revealed_before_vote"] is False
         question.setFocus()
         qtbot.keyClick(question, Qt.Key.Key_N)
         qtbot.waitUntil(lambda: study.view["case"] is None, timeout=10000)
         study.discovery.click()
         qtbot.waitUntil(lambda: study.view["case"] is not None and not study.busy)
         assert study.view["state"]["answers"]["other_loras"]["choice"] == "none_visible"
+        assert study.view["state"]["answers"]["other_loras"]["revealed_before_vote"] is True
     finally:
         runner.shutdown()
 

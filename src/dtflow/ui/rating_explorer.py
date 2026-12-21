@@ -357,6 +357,7 @@ class RatingExplorer(QObject):
             self.study.activate()
         elif self.study is not None:
             self.study.deactivate()
+        self.gallery._sync_canvas_loading()
         self._sync_overlay()
 
     @staticmethod

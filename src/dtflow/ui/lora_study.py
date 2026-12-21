@@ -2,6 +2,7 @@
 
 import asyncio
 from functools import partial
+from html import escape
 import json
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from PySide6.QtGui import QGuiApplication, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -104,6 +106,9 @@ class LoRAStudy(QObject):
         self.missing = False
         self._cards = {}
         self._chips = []
+        self.fit_timer = QTimer(self)
+        self.fit_timer.setSingleShot(True)
+        self.fit_timer.timeout.connect(self._fit_all)
         self.w("voteNote").setMaxLength(400)
         for obj in (
             "primaryContextValue",
@@ -128,6 +133,7 @@ class LoRAStudy(QObject):
         ):
             self.w(obj).clicked.connect(fn)
         for obj in CONTROLS:
+            _restyle(self.w(obj), "controlVariant", "studyAction")
             self.w(obj).clicked.connect(lambda _checked=False, name=obj: self._action_button(name))
         self.w("editPreviousAnswer").setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.edit_second = QPushButton("Edit answer 2")
@@ -136,6 +142,7 @@ class LoRAStudy(QObject):
         self.edit_second.clicked.connect(lambda: self._edit(DISCOVERY[1]))
         for letter in LETTERS:
             self._add_variant(letter)
+        self._scroll_wide_rows()
         self.vote.hide()
         QApplication.instance().installEventFilter(self)
 
@@ -192,13 +199,37 @@ class LoRAStudy(QObject):
         policy = mark.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         mark.setSizePolicy(policy)
-        inspect.setProperty("controlVariant", "studyAction")
-        answer.setProperty("controlVariant", "studyAction")
+        _restyle(inspect, "controlVariant", "studyAction")
+        _restyle(answer, "controlVariant", "studyAction")
         inspect.clicked.connect(lambda _checked=False, label=letter: self._inspect(label))
         answer.clicked.connect(lambda _checked=False, label=letter: self._answer_variant(label))
         self._cards[letter] = (card, label, inspect, answer, mark, control)
         card.hide()
         answer.hide()
+
+    def _scroll_wide_rows(self):
+        # The pilot can offer up to ten images. Leave both rows in the normal
+        # layout for compact five-image cases and scroll only when needed.
+        self._strips = []
+        vote_layout = self.vote.layout()
+        for name, stretch in (("variantLayout", 1), ("answersLayout", 0)):
+            row = self.root.findChild(QHBoxLayout, name)
+            index = next(i for i in range(vote_layout.count()) if vote_layout.itemAt(i).layout() is row)
+            vote_layout.takeAt(index)
+            row.setParent(None)
+            body = QWidget()
+            body.setLayout(row)
+            area = QScrollArea()
+            area.setFrameShape(QFrame.Shape.NoFrame)
+            area.setWidgetResizable(True)
+            area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            area.setWidget(body)
+            area.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding if stretch else QSizePolicy.Policy.Fixed
+            )
+            row.setSizeConstraint(QHBoxLayout.SizeConstraint.SetNoConstraint)
+            vote_layout.insertWidget(index, area, stretch)
+            self._strips.append((area, body, row))
 
     def activate(self):
         self.active = True
@@ -211,7 +242,7 @@ class LoRAStudy(QObject):
     def _in_vote(self):
         return self.active and self.vote.isVisible() and self.tabs.currentWidget() is self.tab
 
-    def _submit(self, operation, done=None, *, decode=True, label="Working…"):
+    def _submit(self, operation, done=None, *, decode=True, force_decode=False, label="Working…"):
         if self.busy or self.gallery.runner.closed:
             return
         self.busy = True
@@ -224,7 +255,7 @@ class LoRAStudy(QObject):
         def work():
             result = operation()
             identity = (result.get("case") or {}).get("id") if decode and result else None
-            if identity is not None and identity != current_case:
+            if identity is not None and (force_decode or identity != current_case):
                 paths = {item["label"]: self.session.image_paths.get(item["url"]) for item in result["case"]["images"]}
                 return result, paths, {letter: _image(path, 1200) for letter, path in paths.items()}
             return result, None, None
@@ -247,7 +278,7 @@ class LoRAStudy(QObject):
         self.gallery.runner.submit(asyncio.to_thread(work), finished)
 
     def _load(self):
-        self._submit(self.session.load, label="Finding saved LoRA comparisons…")
+        self._save_note_then(self.session.load, force_decode=True, label="Finding saved LoRA comparisons…")
 
     def _open_discovery(self):
         if self.view is None:
@@ -275,7 +306,7 @@ class LoRAStudy(QObject):
             **fields,
         }
 
-    def _save_note_then(self, operation, *, done=None, label="Opening comparison…"):
+    def _save_note_then(self, operation, *, done=None, force_decode=False, label="Opening comparison…"):
         note = None
         if self.view and self.view["case"] and not self.view.get("refine"):
             if self.w("voteNote").text() != self.view["state"]["note"]:
@@ -286,7 +317,7 @@ class LoRAStudy(QObject):
                 self.session.save(note)
             return operation()
 
-        self._submit(work, done, label=label)
+        self._submit(work, done, force_decode=force_decode, label=label)
 
     def _navigate(self, offset):
         index = self.view["index"] + offset
@@ -380,13 +411,17 @@ class LoRAStudy(QObject):
         )
         self._paint_context()
         control_label = result.get("control") if question == "effect" and not self.editing else None
-        grid = self.root.findChild(QHBoxLayout, "variantLayout")
+        grid = self._strips[0][2]
         for i, (letter, parts) in enumerate(self._cards.items()):
-            card, label, inspect, answer, _, control = parts
+            card, label, inspect, answer, mark, control = parts
             offered = letter in images
             card.setVisible(offered)
+            card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
             grid.setStretch(i, int(offered))
             control.setVisible(offered and letter == control_label)
+            policy = mark.sizePolicy()
+            policy.setRetainSizeWhenHidden(letter != control_label)
+            mark.setSizePolicy(policy)
             inspect.setEnabled(letter in self.pixmaps)
             answer.setVisible(offered and active and (not refining or multi or i < 2))
             answer.setEnabled(not self.missing and letter != control_label)
@@ -399,7 +434,7 @@ class LoRAStudy(QObject):
             )
             if offered and active and not multi:
                 self.shortcuts[letter] = lambda v=letter: self._answer_variant(v)
-            self._fit(letter)
+        self.fit_timer.start(0)
         options = dict(CONTROLS)
         if refining:
             options.update(
@@ -467,6 +502,13 @@ class LoRAStudy(QObject):
         self.w("saveSelection").setVisible(active and (multi or not refining))
         self.w("saveSelection").setText("Update answer · Enter" if self.editing else "Save selection · Enter")
         self._paint_selection()
+        _area, artwork, _row = self._strips[0]
+        artwork.setMinimumWidth(len(images) * 145 if len(images) > 5 else 0)
+        area, answers, row = self._strips[1]
+        answers.setMinimumWidth(row.minimumSize().width() if len(images) > 5 else 0)
+        area.setFixedHeight(
+            row.sizeHint().height() + (area.horizontalScrollBar().sizeHint().height() if len(images) > 5 else 0)
+        )
         if self._in_vote():
             self.w("voteQuestion").setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.w("voteQuestion").setFocus()
@@ -508,7 +550,7 @@ class LoRAStudy(QObject):
         layout = self.root.findChild(QHBoxLayout, "primaryContextLayout")
         for name in chips:
             chip = _label(name[:45])
-            chip.setToolTip(name)
+            chip.setToolTip(f"<span>{escape(name)}</span>")
             chip.setProperty("role", "studyContextChip")
             self._chips.append(chip)
             layout.addWidget(chip)
@@ -519,19 +561,23 @@ class LoRAStudy(QObject):
             return ", ".join(answer["selected"]) or "None pass"
         return answer["choice"].replace("_", " ")
 
-    def _fit(self, letter):
-        label = self._cards[letter][1]
-        pixmap = self.pixmaps.get(letter)
-        if pixmap is not None:
-            dpr = label.devicePixelRatioF()
-            scaled = pixmap.scaled(
-                label.size() * dpr, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-            )
-            scaled.setDevicePixelRatio(dpr)
-            label.setPixmap(scaled)
-        else:
-            label.clear()
-            label.setText("Image unavailable")
+    def _fit_all(self):
+        canvases = [(letter, parts[1]) for letter, parts in self._cards.items() if not parts[0].isHidden()]
+        if not canvases:
+            return
+        size = QSize(min(label.width() for _, label in canvases), min(label.height() for _, label in canvases))
+        for letter, label in canvases:
+            pixmap = self.pixmaps.get(letter)
+            if pixmap is not None:
+                dpr = label.devicePixelRatioF()
+                scaled = pixmap.scaled(
+                    size * dpr, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+                scaled.setDevicePixelRatio(dpr)
+                label.setPixmap(scaled)
+            else:
+                label.clear()
+                label.setText("Image unavailable")
 
     def _paint_selection(self):
         for letter, (card, _, _, _, mark, _) in self._cards.items():
@@ -693,7 +739,7 @@ class LoRAStudy(QObject):
         for letter, (_, label, *_rest) in self._cards.items():
             if watched is label:
                 if kind == QEvent.Type.Resize:
-                    self._fit(letter)
+                    self.fit_timer.start(0)
                 elif kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
                     if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
                         if not self.view.get("refine") or self.view["multi"]:
