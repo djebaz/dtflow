@@ -10,6 +10,7 @@ import uuid
 
 from . import analysis, discovery, native_results
 from . import matching as rules
+from .refinement_queues import RefinementQueues
 from . import refinement as refine
 
 NATIVE_DB = "lora-study.sqlite3"
@@ -53,6 +54,8 @@ class ReviewSession:
         self.keys = {}
         self.refine_plan = None
         self.votes_since_refresh = 0
+        self.refine_pending_schema = REFINE_TABLES[REFINE_PENDING][0]
+        self.refinement_queues = RefinementQueues(self)
 
     def _prepare(self):
         if (self.state / "attempts.sqlite3").exists() and (self.state / "outputs").exists():
