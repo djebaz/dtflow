@@ -428,6 +428,7 @@ class GalleryPage(QObject):
         export_callback=None,
         recycle_callback=None,
         ratings=None,
+        open_refinement_queue=None,
     ):
         super().__init__(page)
         self.page = page
@@ -440,6 +441,7 @@ class GalleryPage(QObject):
         self._export_callback = export_callback
         self._recycle_callback = recycle_callback
         self._ratings = ratings
+        self.open_refinement_queue = open_refinement_queue
         self.explorer = None
         self._inspect: tuple[tuple[str, ...], str] | None = None
         self._analysis_document: dict = {}

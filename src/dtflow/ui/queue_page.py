@@ -1315,6 +1315,12 @@ class QueuePage:
         if self._detail is not None and self._detail["queue_id"] != queue_id:
             self._detail = None
 
+    def focus_refinement_queue(self, queue_id: str) -> None:
+        """Focus a native refinement handoff, even before the next list read."""
+        self._select_after = queue_id
+        self.select_queue(queue_id)
+        self.refresh()
+
     def select_queue(self, queue_id: str) -> None:
         item = next((item for item in self.queue_items() if item.data(ITEM_ID_ROLE) == queue_id), None)
         if item is not None:

@@ -730,6 +730,7 @@ class QueueMixin:
                     "position": item["position"],
                     "previous_attempt_id": attempt["attempt_id"] if attempt else None,
                     "previous_request_id": previous,
+                    "request_id": json.loads(encoded)["request_id"],
                 },
             )
 
@@ -933,6 +934,7 @@ class QueueMixin:
                     "previous_state": ATTEMPT_TO_ITEM.get(attempt["state"], "unknown") if attempt else "failed",
                     "previous_attempt_id": attempt["attempt_id"] if attempt else None,
                     "previous_request_id": previous,
+                    "request_id": json.loads(encoded)["request_id"],
                     "automatic": True,
                 },
             )
@@ -1109,7 +1111,7 @@ class QueueMixin:
         anything could be submitted and returns to pending. Every live queue is restored paused.
         """
         for item in db.execute(
-            "SELECT item_id, queue_id, request_json FROM queue_items WHERE state='running'"
+            "SELECT item_id, queue_id, position, request_json FROM queue_items WHERE state='running'"
         ).fetchall():
             record = json.loads(item["request_json"])
             if is_workflow_record(record):
@@ -1140,7 +1142,14 @@ class QueueMixin:
                     item["queue_id"],
                     "item_returned",
                     now,
-                    {"item_id": item["item_id"], "previous_attempt_id": attempt["attempt_id"], "recovered": True},
+                    {
+                        "item_id": item["item_id"],
+                        "position": item["position"],
+                        "previous_attempt_id": attempt["attempt_id"],
+                        "previous_request_id": request_id,
+                        "request_id": record["request_id"],
+                        "recovered": True,
+                    },
                 )
             else:
                 db.execute(
@@ -1388,6 +1397,7 @@ def retry_item(directory: Path, queue_id: str, position: int) -> str:
                     "previous_state": item["state"],
                     "previous_attempt_id": item["attempt_id"],
                     "previous_request_id": previous,
+                    "request_id": request.request_id,
                 },
             )
             others = connection.execute(

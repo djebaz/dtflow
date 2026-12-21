@@ -6,6 +6,8 @@ Changes through the 6.6.2 release candidate are consolidated in [DTFlow 6.6.2](v
 
 ## Added
 
+- Propose missing LoRA refinement variants from saved evidence and create a paused DT+ queue after reviewing the batch. Start and retry through Queues; return to blind voting only when the recorded variants are saved and verified (#717).
+
 - Browse native LoRA Study evidence with weight charts, vote details and filters, and choose which LoRAs to include as targets and companions without deleting past votes (#715).
 
 - Review saved LoRA comparisons in Images → Analysis → LoRA Study, with native blind voting and session resumption. Standalone pilot sessions remain separate; this does not add generation or import (#716).

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dtflow.services.lora_study.refinement_queues import RefinementError
 from dtflow.services.lora_study.session import ReviewSession
 from dtflow.ui.image_ratings import _editing_text, _rating_key
 from dtflow.ui.lora_study_results import StudyResults, table as result_table, weight_text
@@ -107,6 +108,9 @@ class LoRAStudy(QObject):
         self._results_dirty = True
         self._targets_loaded = False
         self._return_to_results = False
+        self._refinement_poll = QTimer(self)
+        self._refinement_poll.setInterval(2500)
+        self._refinement_poll.timeout.connect(self._poll_refinements)
         self.tabs.currentChanged.connect(self._tab_changed)
         self.view = None
         self.question = None
@@ -256,11 +260,12 @@ class LoRAStudy(QObject):
 
     def deactivate(self):
         self.active = False
+        self._refinement_poll.stop()
 
     def _in_vote(self):
         return self.active and self.vote.isVisible() and self.tabs.currentWidget() is self.tab
 
-    def _submit(self, operation, done=None, *, decode=True, force_decode=False, label="Working…"):
+    def _submit(self, operation, done=None, *, decode=True, force_decode=False, asynchronous=False, label="Working…"):
         if self.busy or self.gallery.runner.closed:
             return
         self.busy = True
@@ -290,7 +295,11 @@ class LoRAStudy(QObject):
             for button in (self.discovery, self.refine, self.refresh):
                 button.setEnabled(True)
             if error is not None:
-                self.status.setText("LoRA Study could not complete this action. Existing saved votes were kept.")
+                self.status.setText(
+                    str(error)
+                    if isinstance(error, RefinementError)
+                    else "LoRA Study could not complete this action. Existing saved votes were kept."
+                )
                 if self.tabs.currentWidget() is self.results_page:
                     self.results.status.setText(self.status.text())
                 elif self.tabs.currentWidget() is self.targets_page:
@@ -303,7 +312,12 @@ class LoRAStudy(QObject):
             else:
                 self._present(result, paths, images)
 
-        self.gallery.runner.submit(asyncio.to_thread(work), finished)
+        async def run():
+            if asynchronous:
+                return await operation(), None, None
+            return await asyncio.to_thread(work)
+
+        self.gallery.runner.submit(run(), finished)
 
     def _load(self):
         self._save_note_then(self.session.load, force_decode=True, label="Finding saved LoRA comparisons…")
@@ -347,6 +361,10 @@ class LoRAStudy(QObject):
         if self.busy or not self.active:
             return
         current = self.tabs.currentWidget()
+        if current is not self.results_page:
+            self._refinement_poll.stop()
+        elif self.results.snapshot is not None:
+            self._sync_refinement_poll(self.results.snapshot)
         if current is self.tab and self.view is None:
             self._load()
         elif current is self.results_page and self._results_dirty:
@@ -372,6 +390,7 @@ class LoRAStudy(QObject):
                 self.view = None
                 self.vote.hide()
             self.results.present(result)
+            self._sync_refinement_poll(result)
 
         self.results.status.setText("Reading saved votes…")
         self._save_note_then(lambda: self.session.results(refresh=refresh), done=loaded, decode=False)
@@ -394,20 +413,66 @@ class LoRAStudy(QObject):
             label="Applying the LoRA selection…",
         )
 
-    def _result_action(self, card):
-        if card["action"] != "Vote on saved images":
-            key = {"Plan refinement grid": "grid_weights", "Explore a boundary": "boundary_weights"}.get(
-                card["action"], "required"
-            )
-            requested = card.get(key, ())
-            saved = set(card["saved_weights"])
-            required = ", ".join(weight_text(weight) for weight in requested)
-            missing = ", ".join(weight_text(weight) for weight in requested if weight not in saved)
+    def _sync_refinement_poll(self, snapshot):
+        running = any(
+            (card.get("handoff") or {}).get("status") in ("running", "queued", "paused") for card in snapshot["targets"]
+        )
+        if running and self.active and self.results_page.isVisible():
+            if not self._refinement_poll.isActive():
+                self._refinement_poll.start()
+        else:
+            self._refinement_poll.stop()
 
-            self._show_text(
-                card["action"],
-                f"{card['target']}\nRequired: {required or '—'}\nMissing: {missing or '—'}\n\n"
-                "Refresh Results after saving matching images. Generation is not available in this phase.",
+    def _poll_refinements(self):
+        if self.tabs.currentWidget() is not self.results_page or not self.results_page.isVisible():
+            self._refinement_poll.stop()
+            return
+        if self.busy:
+            return
+
+        def loaded(snapshot, *_):
+            if snapshot != self.results.snapshot:
+                previous = self.results.scroll.verticalScrollBar().value()
+                self.results.present(snapshot)
+                self.results.scroll.verticalScrollBar().setValue(previous)
+            self._sync_refinement_poll(snapshot)
+
+        self._submit(self.session.results, loaded, decode=False, label="Checking saved refinement variants…")
+
+    def _open_handoff_queue(self, queue_id):
+        callback = getattr(self.gallery, "open_refinement_queue", None)
+        if callback is not None:
+            callback(queue_id)
+        else:
+            self.results.status.setText(f"Paused queue {queue_id[:8]} is available in Queues.")
+
+    def _result_action(self, card):
+        queues = self.session.refinement_queues
+        action = card["action"]
+        handoff = card.get("handoff")
+        if action == "View in Queues" and handoff:
+            self._open_handoff_queue(handoff["queue"])
+            return
+        if action == "Resume queue setup" and handoff:
+            self._show_refinement_proposal(handoff, queue_only=True)
+            return
+        if action == "Check for saved images":
+            self._load_results(refresh=True)
+            return
+        if action == "View commands" and handoff:
+            self._submit(
+                lambda: queues.manual_commands(card["context"], handoff["pair"]),
+                lambda commands, *_: self._show_text("Prepared PowerShell commands", "\n\n".join(commands)),
+                decode=False,
+            )
+            return
+        if action != "Vote on saved images":
+            mode = {"Plan refinement grid": "grid", "Explore a boundary": "boundary"}.get(action, "refine")
+            self._submit(
+                lambda: queues.proposal(card["context"], mode),
+                lambda proposal, *_: self._show_refinement_proposal(proposal),
+                decode=False,
+                label="Checking saved variants and recorded controls…",
             )
             return
 
@@ -420,7 +485,89 @@ class LoRAStudy(QObject):
             self.tabs.setCurrentWidget(self.tab)
             self.w("voteQuestion").setFocus()
 
-        self._save_note_then(lambda: self.session.start_refinement(card["target"], card["context"]), done=opened)
+        def start():
+            if handoff:
+                return queues.open_ready(card["context"], handoff["pair"])
+            return self.session.start_refinement(card["target"], card["context"])
+
+        self._save_note_then(start, done=opened)
+
+    def _show_refinement_proposal(self, proposal, *, queue_only=False):
+        # Proposal refreshes the saved scope; never reuse an old Vote model afterward.
+        self.view = None
+        self.loaded_case = None
+        self.vote.hide()
+        if not self.results_page.isVisible():
+            return
+        if not proposal["missing"]:
+            self._load_results()
+            return
+        dialog = QDialog(self.root)
+        dialog.setWindowTitle("Refinement proposal")
+        layout = QVBoxLayout(dialog)
+        title = _label(proposal["target"])
+        title.setProperty("textRole", "section")
+        layout.addWidget(title)
+        layout.addWidget(_label(proposal["reason"]))
+        saved = dict(proposal["saved"])
+        result_table(
+            layout,
+            "Variants",
+            ("Weight", "Availability"),
+            [
+                (weight_text(weight), "Saved image reused" if weight in saved else "New image required")
+                for weight in proposal["weights"]
+            ],
+        )
+        notice = _label(
+            f"{len(proposal['missing'])} new images · DT+ Cloud · up to {proposal['cap']} in parallel.\n"
+            "Creating the paused queue costs nothing. Starting it in Queues can consume DT+ credits "
+            "and may prepare the exact recorded LoRA assets."
+        )
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        row.addStretch()
+        self.button("Cancel", row, dialog.reject)
+        manual = self.button("Prepare PowerShell commands", row, lambda: dialog.done(2))
+        create = self.button("Create paused queue", row, dialog.accept)
+        create.setProperty("role", "primary")
+        create.setEnabled(bool(proposal["missing"]))
+        manual.setVisible(not queue_only and proposal.get("manual_eligible", False))
+        manual.setEnabled(bool(proposal["missing"]))
+        dialog.resize(640, 320)
+        outcome = dialog.exec()
+        queues = self.session.refinement_queues
+
+        def created(queue_id, *_):
+            self._results_dirty = True
+            self._open_handoff_queue(queue_id)
+
+        def commands_ready(commands, *_):
+            self._results_dirty = True
+            self._show_text(
+                "Prepared PowerShell commands",
+                "These commands have not been run. Running them may consume DT+ credits.\n\n" + "\n\n".join(commands),
+            )
+            if self.results_page.isVisible():
+                self._load_results()
+
+        if outcome == QDialog.DialogCode.Accepted:
+            self._submit(
+                lambda: queues.create_paused(proposal),
+                created,
+                decode=False,
+                asynchronous=True,
+                label="Saving the paused refinement queue…",
+            )
+        elif outcome == 2:
+            self._submit(
+                lambda: queues.prepare_manual(proposal),
+                commands_ready,
+                decode=False,
+                label="Preparing recorded configuration files…",
+            )
 
     def _back_from_refinement(self):
         if not self._return_to_results:

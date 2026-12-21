@@ -327,6 +327,7 @@ class MainWindow:
             export_callback=self._open_checked_export,
             recycle_callback=self._request_gallery_recycle if trash_supported() else None,
             ratings=ratings.attach(gallery_ratings),
+            open_refinement_queue=self._open_refinement_queue,
         )
         startup.mark("images page controller")
         self.gallery.delete_button.setToolTip(f"Move eligible checked originals to {TRASH_NAME} after confirmation.")
@@ -1025,6 +1026,10 @@ class MainWindow:
         elif self._downloads_line:
             self._downloads_line = False
             strip.finish("download")
+
+    def _open_refinement_queue(self, queue_id: str) -> None:
+        self._show_queue()
+        self.queue.focus_refinement_queue(queue_id)
 
     def _open_workflow_run(self, queue_id: str) -> None:
         """Show a workflow queue's run in Workflows: its steps, Retry and waiting branches."""

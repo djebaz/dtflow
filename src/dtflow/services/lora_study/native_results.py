@@ -113,8 +113,13 @@ def snapshot(review):
             if _table(db, pending)
             else {}
         )
+        history = defaultdict(list)
+        for handoff in review.refinement_queues._handoffs(db):
+            history[handoff["context"]].append(handoff)
+        anchors = {key: rows[-1]["anchor"] for key, rows in history.items()}
+        anchors.update({key: value.get("anchor") for key, value in plans.items()})
         selected, contexts, by_context, attribution = analysis.index_contexts(
-            review.cases, review.metadata, review.rows, {key: value.get("anchor") for key, value in plans.items()}
+            review.cases, review.metadata, review.rows, anchors
         )
         records = defaultdict(dict)
         if _table(db, table):
@@ -136,12 +141,14 @@ def snapshot(review):
             eligible_cases=review.cases if prefs["selected"] is not None else None,
         )
     support, blocked = analysis.estimate_support(signals, signed, records, contexts, by_context)
-    visible = _case_order(contexts, by_context, selected, signals, support, records, plans)
+    display_plans = {key: rows[-1] for key, rows in history.items()}
+    display_plans.update(plans)
+    visible = _case_order(contexts, by_context, selected, signals, support, records, display_plans)
     cards = []
     for target, identity in visible.items():
         descriptor = contexts[identity]
         context = descriptor[-1]
-        variants = review._matching_variants(descriptor)
+        variants, handoffs = review.refinement_queues.context_snapshot(descriptor, history.get(context, ()))
         judgments = records.get(context, {})
         card = analysis.projection(
             identity,
@@ -156,5 +163,34 @@ def snapshot(review):
         )
         card["context"] = context
         card["saved_weights"] = sorted(variants, key=lambda value: (value is None, value))
-        cards.append(_with_readiness(card, variants, judgments, plans.get(context)))
+        card = _with_readiness(card, variants, judgments, plans.get(context))
+        for handoff in reversed(handoffs):
+            pair = handoff["pair"]
+            if pair in judgments and all(key in refinement.judgments(judgments[pair]) for key in refinement.criteria):
+                continue
+            card["handoff"] = handoff
+            card["grid_available"] = card["explore_boundary"] = False
+            if handoff["complete"]:
+                card.update(
+                    analysis_group="vote",
+                    action="Vote on saved images",
+                    analysis_priority=4,
+                    analysis_hint="All requested variants are verified",
+                    notice="",
+                )
+            elif handoff["kind"] == "manual":
+                card.update(analysis_group="missing", action="View commands", notice="")
+            elif handoff["queue"]:
+                status = handoff["status"]
+                card.update(
+                    analysis_group="batch",
+                    action="View in Queues"
+                    if status != "queue unavailable"
+                    else ("Resume queue setup" if handoff.get("recover_setup") else "Check for saved images"),
+                    notice=(
+                        f"Queue: {status} · {len(handoff['verified'])} of {len(handoff['weights'])} variants verified"
+                    ),
+                )
+            break
+        cards.append(card)
     return {**summary, "targets": cards, "order": prefs["order"], "session": review.session}

@@ -298,6 +298,7 @@ class StudyResults:
         for option_name, enabled in (
             ("Plan refinement grid", card.get("grid_available")),
             ("Explore a boundary", card.get("explore_boundary")),
+            ("Check for saved images", card.get("action") in ("View commands", "View missing images")),
         ):
             if enabled:
                 control = button(option_name)

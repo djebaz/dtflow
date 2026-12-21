@@ -10,6 +10,7 @@ import uuid
 
 from . import analysis, discovery, native_results
 from . import matching as rules
+from .refinement_queues import RefinementQueues
 from . import refinement as refine
 
 NATIVE_DB = "lora-study.sqlite3"
@@ -49,14 +50,18 @@ class ReviewSession:
         self.image_paths = {}
         self.rows = []
         self.all_rows = []
+        self.refinement_rows = []
         self.rows_by_context = {}
         self.keys = {}
         self.refine_plan = None
         self.votes_since_refresh = 0
+        self.refine_pending_schema = REFINE_TABLES[REFINE_PENDING][0]
+        self.refinement_queues = RefinementQueues(self)
 
     def _prepare(self):
+        self.refinement_rows = []
         if (self.state / "attempts.sqlite3").exists() and (self.state / "outputs").exists():
-            scanned = rules.outputs(self.state, Counter(), lambda: None, {}, None)
+            scanned = rules.outputs(self.state, Counter(), lambda: None, {}, None, refinement_rows=self.refinement_rows)
             self.all_rows = [row for row in scanned if rules.eligible_weights(item.weight for item in row.stack)]
         else:
             self.all_rows = []
@@ -73,6 +78,11 @@ class ReviewSession:
         self.rows_by_context = defaultdict(list)
         for row in self.rows:
             self.rows_by_context[row.key].append(row)
+        for row in self.refinement_rows:
+            if rules.eligible_weights(item.weight for item in row.stack) and (
+                selection is None or all(item.name in selection for item in row.stack)
+            ):
+                self.rows_by_context[row.key].append(row)
         self.cases, self.metadata, self.keys = rules.build_cases(self.rows)
         self.queue, _, _, _ = rules.prepare_review(
             self.path,
@@ -331,7 +341,7 @@ class ReviewSession:
         weights = [slot["weight"] for slot in offered]
         if not 2 <= len(weights) <= refine.max_refine_images or not rules.eligible_weights(weights):
             return None
-        rows = {row.identity: row for row in self.rows}
+        rows = {row.identity: row for row in self.rows_by_context.get(descriptor[1].key, ())}
         matches = self._matching_variants(descriptor)
         exploratory = False
         for slot in offered:
@@ -390,6 +400,11 @@ class ReviewSession:
                 context
                 for (context,) in db.execute(f"SELECT context FROM {REFINE_PENDING} WHERE session=?", (self.session,))
             }
+        active_contexts = {
+            record["context"]
+            for record in self.refinement_queues._handoffs(db)
+            if record["pair"] not in self._refine_records(db, record["context"])
+        }
         seen = set()
         for identity, descriptor in self._contexts():
             name, *_, context = descriptor
@@ -400,8 +415,8 @@ class ReviewSession:
             ):
                 continue
             seen.add(name)
-            if context in pending:
-                continue  # never replace a frozen pilot comparison
+            if context in pending or context in active_contexts:
+                continue  # existing native queue or frozen comparison stays authoritative
             variants = self._matching_variants(descriptor)
             records = self._refine_records(db, context)
             weights, reason = refine.refinement_offer(variants, records)

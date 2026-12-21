@@ -186,7 +186,10 @@ def cached_output(entry, attempt, image, fingerprint):
         return None
 
 
-def outputs(state, counts, progress, previous_cache, refreshed_cache):
+def outputs(state, counts, progress, previous_cache, refreshed_cache, *, refinement_rows=None):
+    """Scan eligible Discovery outputs; optionally collect follow-ups for exact reuse only."""
+    if refinement_rows is not None and (previous_cache or refreshed_cache is not None):
+        raise ValueError("The Discovery scan cache does not include refinement outputs.")
     root = (state / "outputs").resolve()
     if root != state / "outputs" or not root.is_dir():
         raise ValueError("Expected a non-redirected outputs directory.")
@@ -214,12 +217,14 @@ def outputs(state, counts, progress, previous_cache, refreshed_cache):
                 if entry is not None and entry["fingerprint"][0] != db_fingerprint:
                     entry = None
                 request = None
+                refinement_output = False
                 if entry is None:
                     request = json.loads(raw_request)
-                    if any(
+                    refinement_output = any(
                         key == "config_file" and value.startswith(refinement.PREFIX)
                         for key, value in request.get("resolution_evidence", [])
-                    ):
+                    )
+                    if refinement_output and refinement_rows is None:
                         continue
                     if (
                         request["operation"] != "txt2img"
@@ -268,7 +273,10 @@ def outputs(state, counts, progress, previous_cache, refreshed_cache):
                             "stack": [[item.name, item.wire, item.digest, item.weight] for item in row.stack],
                         }
                 counts["usable"] += 1
-                yield row
+                if refinement_output:
+                    refinement_rows.append(row)
+                else:
+                    yield row
             except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError):
                 counts["incomplete"] += 1
             finally:

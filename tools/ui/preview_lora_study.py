@@ -148,7 +148,6 @@ def preview_lora_study(shell, out, state_names, capture):
                         page,
                         name,
                         open_queues=shell._show_queue,
-                        show_progress=lambda: _show_refinement_progress(shell),
                         artwork=_art,
                     )
                 widget(QTabWidget, "studyTabs").setCurrentWidget(page)

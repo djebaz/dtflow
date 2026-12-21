@@ -22,7 +22,7 @@ The design Preview for #718 (part of #714, following #652) is the visual referen
 - Render Prompt match and LoRA effect on the same axis. Directly judged accepted bands, direct overlap, separate Discovery halos and estimated sweet spots are distinct evidence. Rejected/uncertain grades interrupt confirmed runs; Discovery barriers clip halos. Axis ticks are judged weights. Keep an estimate visually distinct from acceptance, and keep removal outside the numeric axis.
 - Use the existing pilot projection for counts, denominators, coverage and ordering. The same saved session and filters should produce the same results. Preserve star-rating charts separately; opening LoRA Study must not rewrite them.
 - Match the checklist: filter names, check or uncheck all, apply or reset a draft. Unchecked LoRAs are excluded as targets **and companions**; saved votes remain intact. Applying changes updates eligibility and the results projection. Do not silently drop votes when the scope changes.
-- Results read the native review session only, with one result per case identity; standalone votes and sessions remain in the standalone tool. A saved case can be inspected without silently revealing the variant mapping. Saved-image voting is live; missing-image, grid and boundary views are read-only until #717 owns preparation/dispatch.
+- Results read the native review session only, with one result per case identity; standalone votes and sessions remain in the standalone tool. A saved case can be inspected without silently revealing the variant mapping. Saved-image voting is live. Refinement proposals and queue-backed handoffs follow the rules below.
 
 ## #717: refinement and Queues
 
@@ -39,8 +39,8 @@ Project enabled actions from the actual pilot state and recorded engine. Do not 
 | Grid or boundary eligible | Show this action only when the pilot’s rule applies. Preview proposed weights, reuse saved anchors, and require explicit confirmation for missing variants. |
 
 - Keep the effective prompt, seed, checkpoint, companion stack and other recorded controls fixed within each comparison. Prefer eligible saved images; vary only the target according to the pilot’s rules.
-- Confirmation shows image count, engine, credit implications and any applicable asset handling before submission. Use existing queue APIs and safeguards; never dispatch from opening a view, importing votes, checking for saved images, or running Preview.
-- Return to the blind vote only when the required outputs are verified. Preserve retry/unknown-outcome distinctions; do not silently resubmit a slot that may already have run.
+- Confirmation shows image count, engine, credit implications and applicable asset handling. **Create paused queue** creates no generation request to the provider and opens the exact lot. Only **Start** in Queues permits dispatch. Never dispatch from opening a view, checking saved images, preparing PowerShell commands, or running Preview.
+- Return to the blind vote only when the required outputs are verified. The native review database pins the queue ID and the original slot requests; in-place retries and variants returned to pending before submission retain the slot, including on restart. Only the matching committed PNG and sidecar from its current request can unlock its vote. A missing queue or an unknown outcome is not permission to recreate a batch. Standalone review files stay separate.
 
 ## Review and validation
 
