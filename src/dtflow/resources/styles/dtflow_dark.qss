@@ -1598,10 +1598,6 @@ QFrame[role="usageRow"] {
 }
 QFrame[role="usageRow"] QLabel { background: transparent; }
 QLabel#usageCount { font-size: ${type.section}; }
-QWidget#LoRAStudy QPushButton {
-  min-height: ${size.controlContent};
-  padding: 3px 8px;
-}
 QWidget#LoRAStudy QPushButton#saveSelection:enabled {
   background: ${color.runStart};
   border-color: ${color.runStart};
@@ -1624,7 +1620,7 @@ QWidget#LoRAStudy QLabel[role="studySelectionMark"] {
   border: 1px solid ${color.sectionBorder};
   border-radius: ${size.inputRadius};
   color: ${color.text};
-  font-size: 8pt;
+  font-size: ${type.small};
   font-weight: ${type.weightStrong};
   padding: 3px 9px;
 }

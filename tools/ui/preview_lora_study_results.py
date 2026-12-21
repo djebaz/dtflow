@@ -77,6 +77,7 @@ def _row(layout):
 def _adjacent_combo(row, title, values):
     label = _label(title)
     combo = QComboBox()
+    combo.setProperty("comboVariant", "toolbar")
     combo.addItems(values)
     label.setBuddy(combo)
     row.addWidget(label)
