@@ -354,3 +354,57 @@ def test_results_refresh_can_open_the_exact_saved_refinement(qtbot, tmp_path):
         assert study.tabs.currentWidget() is study.results_page
     finally:
         runner.shutdown()
+
+
+def test_results_cards_display_and_order_pilot_names_without_merging_identifiers(qtbot):
+    from PySide6.QtCore import QLocale
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from dtflow.ui.lora_study_results import StudyResults, display_result_name, ordered_cards
+
+    assert display_result_name(r"Z:\models\Éclat_bleu.SAFETENSORS") == "Éclat bleu"
+    assert display_result_name("/saved/Alpha_ink.ckpt") == "Alpha ink"
+    assert display_result_name("/saved/no_extension") == "no extension"
+    assert display_result_name("root/") == "root/"
+
+    def card(identifier, priority):
+        return {
+            "target": identifier,
+            "model": "/checkpoints/Base_model.ckpt",
+            "stack": [],
+            "points": [],
+            "discovery_signals": {},
+            "discovery_stops": {},
+            "estimated_weights": [],
+            "estimate_support": [],
+            "context": identifier,
+            "analysis_group": "vote",
+            "analysis_priority": priority,
+            "action": "Vote on saved images",
+        }
+
+    alpha = card("/z/Alpha_ink.ckpt", 1)
+    duplicate = card("/a/Alpha_ink.safetensors", 1)
+    accent = card(r"A:\Éclat_bleu.safetensors", 1)
+    zed = card("/a/Zulu.safetensors", 3)
+    cards = [zed, alpha, accent, duplicate]
+    expected = [duplicate["target"], alpha["target"], accent["target"], zed["target"]]
+    assert [item["target"] for item in ordered_cards(cards, locale=QLocale("fr_FR"))] == expected
+
+    host = QWidget()
+    QVBoxLayout(host)
+    qtbot.addWidget(host)
+    actions, saved = [], []
+    results = StudyResults(host, lambda: None, saved.append, actions.append, lambda _: None)
+    results.present({"targets": cards, "order": "alphabetical"})
+    assert [results.cards.itemAt(i).widget().accessibleName() for i in range(4)] == expected
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    first = results.cards.itemAt(0).widget()
+    assert first.findChildren(QLabel)[0].text() == "Alpha ink"
+    first.findChildren(QPushButton)[0].click()
+    assert actions == [duplicate]
+
+    results.order.setCurrentIndex(results.order.findData("priority"))
+    group = results.cards.itemAt(1).widget().layout()
+    assert [group.itemAt(i).widget().accessibleName() for i in range(4)] == [zed["target"], *expected[:-1]]
+    assert saved == ["priority"]

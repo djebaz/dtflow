@@ -3,8 +3,10 @@
 from functools import partial
 from html import escape
 import json
+import re
+import unicodedata
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QCollator, QLocale, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -45,6 +47,31 @@ LABELS = {
     "companion_group": "Companion effects",
 }
 QUESTIONS = ("prompt_fidelity", "other_loras")
+
+
+def display_result_name(identifier):
+    """Match the standalone cards without altering stored scope identifiers."""
+    basename = re.split(r"[/\\]", identifier)[-1]
+    return re.sub(r"\.(ckpt|safetensors)$", "", basename, flags=re.IGNORECASE).replace("_", " ") or identifier
+
+
+def ordered_cards(cards, *, locale=None):
+    """Pilot order: localized visible name (base sensitivity), then full ID."""
+    locale = QLocale.system() if locale is None else locale
+    if locale.language() == QLocale.Language.C:
+        locale = QLocale(QLocale.Language.English)
+    visible = QCollator(locale)
+    identifier = QCollator(locale)
+    visible.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+
+    def key(card):
+        raw = card["target"]
+        base = "".join(
+            char for char in unicodedata.normalize("NFD", display_result_name(raw)) if not unicodedata.combining(char)
+        )
+        return visible.sortKey(base), identifier.sortKey(raw)
+
+    return sorted(cards, key=key)
 
 
 def label(text, role=None):
@@ -212,7 +239,7 @@ class StudyResults:
         self._batch.stop()
         self._pending_cards.clear()
         wipe(self.cards)
-        items = sorted(self.snapshot["targets"], key=lambda card: (card["target"].casefold(), card["target"]))
+        items = ordered_cards(self.snapshot["targets"])
         if not items:
             self.cards.addWidget(label("No comparable saved LoRA stacks in this gallery."))
             return
@@ -259,7 +286,9 @@ class StudyResults:
         layout.setContentsMargins(16, 12, 16, 12)
         top = QHBoxLayout()
         layout.addLayout(top)
-        top.addWidget(label(card["target"], "section"), 1)
+        target = label(display_result_name(card["target"]), "section")
+        target.setToolTip(f"<span>{escape(card['target'])}</span>")
+        top.addWidget(target, 1)
         if show_group:
             top.addWidget(label(GROUPS[card["analysis_group"]], "caption"))
         if action := card.get("action"):
@@ -274,9 +303,13 @@ class StudyResults:
                 control = button(option_name)
                 control.clicked.connect(partial(self.open_action, {**card, "action": option_name}))
                 top.addWidget(control)
-        companions = ", ".join(name for name, weight in card["stack"] if weight)
+        companions = ", ".join(display_result_name(name) for name, weight in card["stack"] if weight)
         layout.addWidget(
-            label(f"{card['model']} · " + (f"With {companions}" if companions else "No active companions"), "caption")
+            label(
+                f"{display_result_name(card['model'])} · "
+                + (f"With {companions}" if companions else "No active companions"),
+                "caption",
+            )
         )
         if notice := card.get("notice") or card.get("analysis_hint"):
             layout.addWidget(label(notice, "caption"))
